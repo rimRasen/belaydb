@@ -1,0 +1,107 @@
+     Running benches\storage.rs (target\release\deps\storage-25d3affd0b560d9b.exe)
+Benchmarking single_writer_latency/full
+Benchmarking single_writer_latency/full: Warming up for 1.0000 s
+Benchmarking single_writer_latency/full: Collecting 20 samples in estimated 5.1279 s (1890 iterations)
+Benchmarking single_writer_latency/full: Analyzing
+single_writer_latency/full
+                        time:   [648.50 µs 709.31 µs 824.36 µs]
+                        thrpt:  [1.2131 Kelem/s 1.4098 Kelem/s 1.5420 Kelem/s]
+SUMMARY single_writer_latency/full: n=1000 p50=544.5µs p90=682.7µs p99=1.1901ms max=5.9621ms
+Benchmarking single_writer_latency/normal
+Benchmarking single_writer_latency/normal: Warming up for 1.0000 s
+Benchmarking single_writer_latency/normal: Collecting 20 samples in estimated 5.0204 s (31k iterations)
+Benchmarking single_writer_latency/normal: Analyzing
+single_writer_latency/normal
+                        time:   [160.46 µs 172.04 µs 181.59 µs]
+                        thrpt:  [5.5070 Kelem/s 5.8126 Kelem/s 6.2320 Kelem/s]
+SUMMARY single_writer_latency/normal: n=1000 p50=111.8µs p90=181.1µs p99=756.5µs max=8.2043ms
+
+Benchmarking throughput/full/1
+Benchmarking throughput/full/1: Warming up for 1.0000 s
+Benchmarking throughput/full/1: Collecting 10 samples in estimated 4.0044 s (6580 iterations)
+Benchmarking throughput/full/1: Analyzing
+throughput/full/1       time:   [637.87 µs 662.48 µs 683.16 µs]
+                        thrpt:  [1.4638 Kelem/s 1.5095 Kelem/s 1.5677 Kelem/s]
+Found 2 outliers among 10 measurements (20.00%)
+  1 (10.00%) low severe
+  1 (10.00%) high mild
+SUMMARY throughput/full/1: operations=8627 batches=8627 avg_batch=1.00 largest_batch_so_far=1 failed_batches=0
+Benchmarking throughput/full/4
+Benchmarking throughput/full/4: Warming up for 1.0000 s
+Benchmarking throughput/full/4: Collecting 10 samples in estimated 4.0001 s (1330 iterations)
+Benchmarking throughput/full/4: Analyzing
+throughput/full/4       time:   [4.1989 ms 4.2904 ms 4.3914 ms]
+                        thrpt:  [910.86  elem/s 932.32  elem/s 952.63  elem/s]
+SUMMARY throughput/full/4: operations=9412 batches=4660 avg_batch=2.02 largest_batch_so_far=4 failed_batches=0
+Benchmarking throughput/full/16
+Benchmarking throughput/full/16: Warming up for 1.0000 s
+Benchmarking throughput/full/16: Collecting 10 samples in estimated 4.0245 s (860 iterations)
+Benchmarking throughput/full/16: Analyzing
+throughput/full/16      time:   [4.7079 ms 4.8508 ms 5.0007 ms]
+                        thrpt:  [3.1996 Kelem/s 3.2985 Kelem/s 3.3985 Kelem/s]
+SUMMARY throughput/full/16: operations=17840 batches=2137 avg_batch=8.35 largest_batch_so_far=16 failed_batches=0
+Benchmarking throughput/full/64
+Benchmarking throughput/full/64: Warming up for 1.0000 s
+Benchmarking throughput/full/64: Collecting 10 samples in estimated 4.0167 s (620 iterations)
+Benchmarking throughput/full/64: Analyzing
+throughput/full/64      time:   [6.6882 ms 7.2039 ms 7.7482 ms]
+                        thrpt:  [8.2600 Kelem/s 8.8841 Kelem/s 9.5691 Kelem/s]
+SUMMARY throughput/full/64: operations=56000 batches=1254 avg_batch=44.66 largest_batch_so_far=64 failed_batches=0
+Benchmarking throughput/normal/1
+Benchmarking throughput/normal/1: Warming up for 1.0000 s
+Benchmarking throughput/normal/1: Collecting 10 samples in estimated 4.0011 s (19k iterations)
+Benchmarking throughput/normal/1: Analyzing
+throughput/normal/1     time:   [197.36 µs 207.42 µs 217.68 µs]
+                        thrpt:  [4.5939 Kelem/s 4.8212 Kelem/s 5.0669 Kelem/s]
+SUMMARY throughput/normal/1: operations=26991 batches=26991 avg_batch=1.00 largest_batch_so_far=1 failed_batches=0
+Benchmarking throughput/normal/4
+Benchmarking throughput/normal/4: Warming up for 1.0000 s
+Benchmarking throughput/normal/4: Collecting 10 samples in estimated 4.0031 s (8930 iterations)
+Benchmarking throughput/normal/4: Analyzing
+throughput/normal/4     time:   [472.14 µs 515.20 µs 570.10 µs]
+                        thrpt:  [7.0163 Kelem/s 7.7640 Kelem/s 8.4721 Kelem/s]
+Found 2 outliers among 10 measurements (20.00%)
+  1 (10.00%) high mild
+  1 (10.00%) high severe
+SUMMARY throughput/normal/4: operations=52100 batches=22102 avg_batch=2.36 largest_batch_so_far=4 failed_batches=0
+Benchmarking throughput/normal/16
+Benchmarking throughput/normal/16: Warming up for 1.0000 s
+Benchmarking throughput/normal/16: Collecting 10 samples in estimated 4.0088 s (3200 iterations)
+Benchmarking throughput/normal/16: Analyzing
+throughput/normal/16    time:   [1.1249 ms 1.1879 ms 1.2334 ms]
+                        thrpt:  [12.972 Kelem/s 13.469 Kelem/s 14.223 Kelem/s]
+Found 3 outliers among 10 measurements (30.00%)
+  1 (10.00%) low severe
+  1 (10.00%) low mild
+  1 (10.00%) high mild
+SUMMARY throughput/normal/16: operations=67568 batches=6116 avg_batch=11.05 largest_batch_so_far=16 failed_batches=0
+Benchmarking throughput/normal/64
+Benchmarking throughput/normal/64: Warming up for 1.0000 s
+Benchmarking throughput/normal/64: Collecting 10 samples in estimated 4.0126 s (1270 iterations)
+Benchmarking throughput/normal/64: Analyzing
+throughput/normal/64    time:   [3.4242 ms 3.6347 ms 3.8271 ms]
+                        thrpt:  [16.723 Kelem/s 17.608 Kelem/s 18.691 Kelem/s]
+SUMMARY throughput/normal/64: operations=113984 batches=2128 avg_batch=53.56 largest_batch_so_far=64 failed_batches=0
+
+Benchmarking max_batch/full_16_threads/1
+Benchmarking max_batch/full_16_threads/1: Warming up for 1.0000 s
+Benchmarking max_batch/full_16_threads/1: Collecting 10 samples in estimated 4.1115 s (110 iterations)
+Benchmarking max_batch/full_16_threads/1: Analyzing
+max_batch/full_16_threads/1
+                        time:   [31.759 ms 33.157 ms 34.885 ms]
+                        thrpt:  [458.65  elem/s 482.56  elem/s 503.80  elem/s]
+Found 1 outliers among 10 measurements (10.00%)
+  1 (10.00%) high mild
+SUMMARY max_batch/full_16_threads/1: operations=2256 batches=2256 avg_batch=1.00 largest_batch_so_far=1 failed_batches=0
+Benchmarking max_batch/full_16_threads/256
+Benchmarking max_batch/full_16_threads/256: Warming up for 1.0000 s
+Benchmarking max_batch/full_16_threads/256: Collecting 10 samples in estimated 4.0475 s (830 iterations)
+Benchmarking max_batch/full_16_threads/256: Analyzing
+max_batch/full_16_threads/256
+                        time:   [4.6961 ms 4.9844 ms 5.3250 ms]
+                        thrpt:  [3.0047 Kelem/s 3.2100 Kelem/s 3.4071 Kelem/s]
+Found 2 outliers among 10 measurements (20.00%)
+  1 (10.00%) high mild
+  1 (10.00%) high severe
+SUMMARY max_batch/full_16_threads/256: operations=17360 batches=2010 avg_batch=8.64 largest_batch_so_far=16 failed_batches=0
+
