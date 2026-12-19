@@ -1,0 +1,48 @@
+# Guarantees (draft v0, 2026-12-19)
+
+This is the contract the engine makes. Every guarantee gets at least one test that checks it (unit, model-based, simulator, power-loss or crash-loop), and the test names reference the ID. Wording will tighten as the implementation teaches us; changes after v0.1 are breaking changes.
+
+## Definitions
+
+- **Returns** means the call returned success to the caller. A call that errored or never returned promises nothing.
+- **Crash** means any of: process killed (`SIGKILL`, `TerminateProcess`), panic, OS crash, or power loss.
+- **Run** means one execution of a workflow, identified by its workflow ID.
+- **Step index** is the position of a step call within a run, counted from 0 in call order.
+
+## Assumptions (outside these, guarantees G1 and G3 are void)
+
+- **A1** The database file is on a local disk whose fsync really persists data. Disks or virtual machines that acknowledge fsync without persisting are out of scope; the `doctor` command (planned) will try to detect them.
+- **A2** `synchronous=FULL` (the default). With `NORMAL`, the last committed transactions may be lost on power loss (but not on process crash).
+- **A3** The file is not on a network file system (NFS, SMB). The engine refuses known network paths.
+- **A4** Processes sharing one database file run on the same host and the host's clocks do not jump by more than the lease length (default 30 s). Clock jumps larger than that may let two workers run the same workflow concurrently; G6 states the precise bound.
+- **A5** Workflow code is deterministic in which steps it calls and in what order, given the same inputs and step results. Violations are detected by G10, not silently accepted.
+
+## Guarantees
+
+| ID | Name | Statement |
+|---|---|---|
+| G1 | Durable start | Once `start_workflow` returns, the run exists after any crash. |
+| G2 | Idempotent start | Starting a workflow ID that already exists never creates a second run; the caller learns the existing run's status. |
+| G3 | Checkpoint durability | Once `record_step` returns for (run, index), that step's code is never executed again for that run; later lookups return the recorded outcome byte-for-byte. |
+| G4 | At-least-once steps | A step whose outcome was not recorded may execute again after a crash, any number of times. Each execution receives the same stable idempotency key derived from (workflow ID, step index) for use with external systems. |
+| G5 | Exactly-once transactional steps | A transactional step's own database writes and its checkpoint commit atomically: after any crash, either both are present or neither is. |
+| G6 | Single owner | Under A4, at most one worker holds a valid lease on a run at any instant, and a worker whose lease expired cannot record a step for that run. |
+| G7 | One terminal state | A run reaches at most one terminal state (completed, failed, cancelled), and once reached it never changes. |
+| G8 | Durable timers | A durable sleep never wakes before its deadline (wall-clock), and is never lost across crashes. Wake latency after the deadline is bounded while a worker is running; the bound is documented and measured. |
+| G9 | Messages (v0.2) | Once `send` returns, the message is never lost; it is consumed by at most one `recv` step of the destination run; sends with the same idempotency key are delivered once. |
+| G10 | Divergence detection | If on resume a step call's name differs from the name recorded at that index, the engine raises a divergence error and never returns another step's outcome. |
+| G11 | Unsupported setups are loud | Configurations that void G1/G3 (A1–A3) produce a warning or refusal at open time, never silent acceptance. |
+
+## Not guaranteed (stated so nobody assumes otherwise)
+
+- Exactly-once effects in external systems. Use the G4 idempotency key.
+- Ordering between different runs.
+- Throughput or latency numbers; those are benchmarks, not guarantees.
+- Durability of the last transactions under `synchronous=NORMAL` and power loss.
+- Survival of the database file itself (disk failure). Backups and replication (planned, v0.3) address that with a documented recovery point.
+
+## Open questions
+
+- G6: exact lease-expiry rule when the wall clock jumps backward (monotonic check in-process plus persisted wall-clock expiry?).
+- G8: what to do with timers whose deadline is far in the past after a long outage (fire all at once, or rate-limit?).
+- Whether G5 is in v0.1 or v0.2 (it needs the SDK to share the engine's transaction).

@@ -1,0 +1,32 @@
+# Working name "engine" is a placeholder until the project is named (PLAN.md §13).
+[workspace]
+resolver = "3"
+members = [
+    "crates/engine-core",
+    "crates/engine-storage",
+    "crates/engine-sim",
+    "crates/engine-cli",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+engine-core = { path = "crates/engine-core" }
+engine-storage = { path = "crates/engine-storage" }
+engine-sim = { path = "crates/engine-sim" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"

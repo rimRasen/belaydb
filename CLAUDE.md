@@ -1,0 +1,33 @@
+# CLAUDE.md
+
+Rigor-first durable execution engine on SQLite: Rust core, Python then TypeScript bindings.
+Full plan: `PLAN.md`. Current state and next task: `PROGRESS.md`. Promises we make: `spec/guarantees.md`.
+
+## Start of every session
+1. Read `PROGRESS.md` and pick the next task listed there. One task per session.
+2. Leave the repo green: `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test --workspace` all pass.
+3. Update `PROGRESS.md` (done, next, open questions) before stopping.
+
+## Commands
+- Build: `cargo build --workspace`
+- Test: `cargo test --workspace`
+- Lint: `cargo clippy --workspace --all-targets` (CI runs it with `-D warnings`)
+- Format: `cargo fmt --all`
+- Licences/advisories: `cargo deny check` (needs `cargo install cargo-deny`)
+
+## Architecture rules (do not break)
+- `engine-core` does no I/O. Time only via `engine_core::Clock`, randomness only via `engine_core::RandomSource`. `clippy.toml` bans `SystemTime::now`, `Instant::now` and `thread::sleep` elsewhere. The only exemptions are the sanctioned implementations, marked with `#[allow(clippy::disallowed_methods)]` and a comment.
+- The Rust core never calls user code. SDKs run user functions and report results to the core (PLAN.md §5.2).
+- Payloads are opaque bytes plus an encoding tag; the core never interprets them.
+- No `unsafe` (workspace lint `unsafe_code = "forbid"`). Revisit only for the fault-injecting VFS, with a written justification.
+- No telemetry, no network calls, no logging of payloads.
+
+## Testing rules
+- Every guarantee in `spec/guarantees.md` must end up with at least one test that checks it; reference the guarantee ID (G1..G11) in the test name or doc comment.
+- Write the test first when fixing a bug. Every simulator-found bug gets its seed checked in as a regression test.
+- Any randomized test must print its seed on failure.
+
+## Style
+- Explain *why* in comments where the reason is not obvious from the code (durability and ordering decisions especially).
+- Prefer returning errors over panicking; `unwrap` is linted.
+- Working crate names `engine-*` are placeholders until the project is named; keep the prefix consistent so a rename is one search-and-replace.
