@@ -11,7 +11,7 @@ requests, discussions and any other project channel.
 ## Reporting
 
 Report unacceptable behaviour to the project maintainers at
-**[CONTACT EMAIL TO BE ADDED]**. All reports will be reviewed and
+**hany.sohi@gmail.com**. All reports will be reviewed and
 investigated promptly and fairly, and the reporter's privacy will be
 respected.
 

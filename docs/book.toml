@@ -1,6 +1,6 @@
 [book]
-title = "engine (working name): durable execution on SQLite"
-authors = ["engine contributors"]
+title = "belaydb: durable execution on SQLite"
+authors = ["belaydb contributors"]
 language = "en"
 src = "src"
 

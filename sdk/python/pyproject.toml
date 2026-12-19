@@ -1,10 +1,9 @@
-# Working name "engine" is a placeholder until the project is named (PLAN.md §13).
 [build-system]
 requires = ["maturin>=1.9.4,<2"]
 build-backend = "maturin"
 
 [project]
-name = "engine"
+name = "belaydb"
 description = "Rigor-first durable execution on SQLite (Python SDK, pre-alpha)."
 readme = "README.md"
 requires-python = ">=3.9"
@@ -17,17 +16,17 @@ classifiers = [
     "Typing :: Typed",
 ]
 # Version comes from the Rust crate (workspace.package.version), so the wheel
-# and `engine.version()` can never disagree.
+# and `belaydb.version()` can never disagree.
 dynamic = ["version"]
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
 
 [tool.maturin]
-# Mixed Rust/Python layout: Python sources live in python/engine/, the native
-# module is built into that package as engine._native.
+# Mixed Rust/Python layout: Python sources live in python/belaydb/, the native
+# module is built into that package as belaydb._native.
 python-source = "python"
-module-name = "engine._native"
+module-name = "belaydb._native"
 manifest-path = "Cargo.toml"
 # abi3 (stable ABI, CPython >= 3.9) is enabled in Cargo.toml, so plain cargo
 # builds and maturin builds compile the same code.

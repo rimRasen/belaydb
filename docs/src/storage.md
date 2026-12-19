@@ -1,6 +1,6 @@
 # Storage design
 
-The storage layer is the `engine-storage` crate (milestone M1, done). It owns
+The storage layer is the `belaydb-storage` crate (milestone M1, done). It owns
 the SQLite file: opening it safely, the schema, and every write and read.
 Everything on this page describes the code as it is today; the rationale is
 logged in `DECISIONS.md` (D19–D31).

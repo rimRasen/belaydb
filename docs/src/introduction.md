@@ -3,7 +3,7 @@
 > **Status: pre-alpha. Nothing here is usable yet.** There is no release, no
 > Python or TypeScript package, and no stable API. Do not build on it.
 
-"engine" is a working name; the project has not been named yet.
+The project is called **belaydb**: a belay is the rope system that catches a climber who falls.
 
 ## What it is
 

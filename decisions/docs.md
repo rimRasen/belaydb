@@ -35,7 +35,7 @@ re-checked with citations before v0.1 (M7).
 
 **DOC6. Storage page written from the code, not the plan.**
 Every pragma, default, refusal, error variant and schema column was checked
-against `crates/engine-storage/src/`. Where the code and PLAN.md's schema
+against `crates/belaydb-storage/src/`. Where the code and PLAN.md's schema
 sketch differ (for example no `running` status, no `error` column, steps rows
 only for finished steps), the page follows the code.
 

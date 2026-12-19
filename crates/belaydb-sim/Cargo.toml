@@ -1,0 +1,16 @@
+[package]
+name = "belaydb-sim"
+description = "Deterministic simulator and fault-injecting SQLite VFS for testing the engine."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+belaydb-core.workspace = true
+belaydb-storage.workspace = true
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

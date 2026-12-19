@@ -46,7 +46,7 @@ own language and reports results back. This keeps the foreign-function
 interface (FFI) thin and avoids Rust having to call Python or JavaScript
 callbacks.
 
-The core API as built in M2 (`engine_core::Engine`; every call is one
+The core API as built in M2 (`belaydb_core::Engine`; every call is one
 transaction):
 
 ```text
@@ -106,7 +106,7 @@ simple.
 
 Deterministic simulation testing only works if nothing in the engine reads
 real time or real randomness behind the simulator's back. So all of it goes
-through two traits in `engine-core`:
+through two traits in `belaydb-core`:
 
 - **`Clock`** with two methods: `now_unix_ms()` for wall-clock time (persisted;
   may jump) and `monotonic()` for in-process durations (never goes backward).
@@ -128,7 +128,7 @@ date) and a `SplitMix64` from one seed, so one number reproduces a whole run.
 
 ## Other rules the code follows
 
-- `engine-core` reaches the outside world only through `engine-storage` and the two traits.
+- `belaydb-core` reaches the outside world only through `belaydb-storage` and the two traits.
 - No `unsafe` code (`unsafe_code = "forbid"` for the whole workspace). The
   only planned exception is the fault-injecting VFS, which will need a written
   justification.
@@ -138,15 +138,15 @@ date) and a `SplitMix64` from one seed, so one number reproduces a whole run.
 
 ## Crate layout
 
-Crate names use the placeholder prefix `engine-` until the project is named.
+Crates are named `belaydb-*`.
 
 | Path | Purpose | State |
 |---|---|---|
-| `crates/engine-core` | `Engine` state machine, `Clock`, `RandomSource` | Done (M2) |
-| `crates/engine-storage` | SQLite schema, migrations, writer thread, readers | Done (M1) |
-| `crates/engine-sim` | Deterministic simulator and fault-injecting VFS. Today: `SimEnv` | Scaffold; filled in M3 |
-| `crates/engine-cli` | Operator CLI (list, inspect, cancel, retry) | Placeholder; M6 |
-| `crates/engine-crashtest` | Real-process kill loop checking acknowledged writes survive | Done |
+| `crates/belaydb-core` | `Engine` state machine, `Clock`, `RandomSource` | Done (M2) |
+| `crates/belaydb-storage` | SQLite schema, migrations, writer thread, readers | Done (M1) |
+| `crates/belaydb-sim` | Deterministic simulator and fault-injecting VFS. Today: `SimEnv` | Scaffold; filled in M3 |
+| `crates/belaydb-cli` | Operator CLI (list, inspect, cancel, retry) | Placeholder; M6 |
+| `crates/belaydb-crashtest` | Real-process kill loop checking acknowledged writes survive | Done |
 | `sdk/python` | PyO3 bindings and Pythonic API | Packaging scaffold done; API in M5 |
 | `sdk/typescript` | napi-rs bindings and TypeScript API | Placeholder; M9 |
 | `spec/` | Guarantees spec (optionally a TLA+ model later) | Draft v1 |

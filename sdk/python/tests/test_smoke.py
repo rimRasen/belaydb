@@ -2,14 +2,14 @@
 
 import re
 
-import engine
-from engine import _native
+import belaydb
+from belaydb import _native
 
 SEMVER = re.compile(r"^\d+\.\d+\.\d+")
 
 
 def test_version_is_semver() -> None:
-    v = engine.version()
+    v = belaydb.version()
     assert isinstance(v, str)
     assert SEMVER.match(v), v
 
@@ -18,11 +18,11 @@ def test_version_matches_package_metadata() -> None:
     # The wheel's version is taken from the Rust crate; they must agree.
     from importlib.metadata import version as dist_version
 
-    assert dist_version("engine") == engine.version()
+    assert dist_version("belaydb") == belaydb.version()
 
 
 def test_sqlite_version_is_bundled_sqlite3() -> None:
-    v = engine.sqlite_version()
+    v = belaydb.sqlite_version()
     assert isinstance(v, str)
     assert SEMVER.match(v), v
     # The engine bundles SQLite 3.x; anything else means the wrong library.
@@ -30,6 +30,6 @@ def test_sqlite_version_is_bundled_sqlite3() -> None:
 
 
 def test_reexports_are_the_native_functions() -> None:
-    assert engine.version is _native.version
-    assert engine.sqlite_version is _native.sqlite_version
-    assert set(engine.__all__) == {"sqlite_version", "version"}
+    assert belaydb.version is _native.version
+    assert belaydb.sqlite_version is _native.sqlite_version
+    assert set(belaydb.__all__) == {"sqlite_version", "version"}

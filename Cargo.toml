@@ -1,13 +1,12 @@
-# Working name "engine" is a placeholder until the project is named (PLAN.md §13).
 [workspace]
 resolver = "3"
 members = [
-    "crates/engine-core",
-    "crates/engine-storage",
-    "crates/engine-sim",
-    "crates/engine-cli",
-    "crates/engine-crashtest",
-    "crates/engine-bench",
+    "crates/belaydb-core",
+    "crates/belaydb-storage",
+    "crates/belaydb-sim",
+    "crates/belaydb-cli",
+    "crates/belaydb-crashtest",
+    "crates/belaydb-bench",
     "sdk/python",
 ]
 
@@ -19,9 +18,9 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [workspace.dependencies]
-engine-core = { path = "crates/engine-core" }
-engine-storage = { path = "crates/engine-storage" }
-engine-sim = { path = "crates/engine-sim" }
+belaydb-core = { path = "crates/belaydb-core" }
+belaydb-storage = { path = "crates/belaydb-storage" }
+belaydb-sim = { path = "crates/belaydb-sim" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

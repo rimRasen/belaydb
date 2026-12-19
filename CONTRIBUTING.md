@@ -63,7 +63,7 @@ as a regression test.
 **Architecture rules** (details in `CLAUDE.md` and the Architecture page of
 the book):
 
-- `engine-core` does no I/O. Time only through the `Clock` trait, randomness
+- `belaydb-core` does no I/O. Time only through the `Clock` trait, randomness
   only through `RandomSource`. Clippy bans `SystemTime::now`, `Instant::now`
   and `thread::sleep` elsewhere.
 - The Rust core never calls user code; SDKs run user functions and report

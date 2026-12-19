@@ -1,5 +1,5 @@
 [package]
-name = "engine-py"
+name = "belaydb-py"
 description = "Python bindings (PyO3) for the engine. Built into a wheel by maturin."
 version.workspace = true
 edition.workspace = true
@@ -8,7 +8,7 @@ license.workspace = true
 publish.workspace = true
 
 [lib]
-# The native module is imported as `engine._native` (see pyproject.toml).
+# The native module is imported as `belaydb._native` (see pyproject.toml).
 name = "_native"
 crate-type = ["cdylib"]
 # No Rust unit tests here: the bindings are tested from Python (tests/). A Rust
@@ -18,7 +18,7 @@ test = false
 doctest = false
 
 [dependencies]
-engine-storage.workspace = true
+belaydb-storage.workspace = true
 # abi3-py39: one wheel per OS/arch that works on CPython 3.9 and every later
 # version, instead of one wheel per Python minor version.
 pyo3 = { version = "0.30.1", features = ["abi3-py39"] }

@@ -5,19 +5,19 @@ asyncio support) arrives in milestone M5; see PLAN.md §7 and §10. Today the
 package exposes two functions that prove the Rust → wheel → Python pipeline:
 
 ```python
-import engine
-engine.version()         # version of the native extension, e.g. "0.0.0"
-engine.sqlite_version()  # SQLite bundled into the engine, e.g. "3.53.2"
+import belaydb
+belaydb.version()         # version of the native extension, e.g. "0.0.0"
+belaydb.sqlite_version()  # SQLite bundled into the engine, e.g. "3.53.2"
 ```
 
 ## Layout
 
 ```
 sdk/python/
-  Cargo.toml          Rust crate `engine-py` (cdylib, PyO3, stable ABI abi3-py39)
-  src/lib.rs          native module `engine._native`
+  Cargo.toml          Rust crate `belaydb-py` (cdylib, PyO3, stable ABI abi3-py39)
+  src/lib.rs          native module `belaydb._native`
   pyproject.toml      maturin build config (mixed Rust/Python layout)
-  python/engine/      pure-Python package: __init__.py, _native.pyi stubs, py.typed
+  python/belaydb/     pure-Python package: __init__.py, _native.pyi stubs, py.typed
   tests/              pytest suite, run against the built package
 ```
 
@@ -37,7 +37,7 @@ cd sdk/python
 python3 -m venv .venv
 . .venv/bin/activate
 pip install maturin pytest
-maturin develop          # builds the extension and installs `engine` into .venv
+maturin develop          # builds the extension and installs `belaydb` into .venv
 pytest
 ```
 
@@ -56,7 +56,7 @@ On Windows, if a global `CC` environment variable points at gcc, remove it for
 the session (`Remove-Item Env:CC`): it breaks the bundled SQLite build.
 
 Re-run `maturin develop` after changing Rust code. Python-only changes under
-`python/engine/` are picked up immediately (editable install).
+`python/belaydb/` are picked up immediately (editable install).
 
 ## Build distributable artifacts
 

@@ -30,6 +30,66 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
+name = "belaydb-bench"
+version = "0.0.0"
+dependencies = [
+ "belaydb-storage",
+ "criterion",
+ "tempfile",
+]
+
+[[package]]
+name = "belaydb-cli"
+version = "0.0.0"
+
+[[package]]
+name = "belaydb-core"
+version = "0.0.0"
+dependencies = [
+ "belaydb-storage",
+ "proptest",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
+name = "belaydb-crashtest"
+version = "0.0.0"
+dependencies = [
+ "belaydb-core",
+ "belaydb-storage",
+ "tempfile",
+]
+
+[[package]]
+name = "belaydb-py"
+version = "0.0.0"
+dependencies = [
+ "belaydb-storage",
+ "pyo3",
+]
+
+[[package]]
+name = "belaydb-sim"
+version = "0.0.0"
+dependencies = [
+ "belaydb-core",
+ "belaydb-storage",
+ "tempfile",
+]
+
+[[package]]
+name = "belaydb-storage"
+version = "0.0.0"
+dependencies = [
+ "nix",
+ "proptest",
+ "rusqlite",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -178,66 +238,6 @@ name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
-
-[[package]]
-name = "engine-bench"
-version = "0.0.0"
-dependencies = [
- "criterion",
- "engine-storage",
- "tempfile",
-]
-
-[[package]]
-name = "engine-cli"
-version = "0.0.0"
-
-[[package]]
-name = "engine-core"
-version = "0.0.0"
-dependencies = [
- "engine-storage",
- "proptest",
- "tempfile",
- "thiserror",
-]
-
-[[package]]
-name = "engine-crashtest"
-version = "0.0.0"
-dependencies = [
- "engine-core",
- "engine-storage",
- "tempfile",
-]
-
-[[package]]
-name = "engine-py"
-version = "0.0.0"
-dependencies = [
- "engine-storage",
- "pyo3",
-]
-
-[[package]]
-name = "engine-sim"
-version = "0.0.0"
-dependencies = [
- "engine-core",
- "engine-storage",
- "tempfile",
-]
-
-[[package]]
-name = "engine-storage"
-version = "0.0.0"
-dependencies = [
- "nix",
- "proptest",
- "rusqlite",
- "tempfile",
- "thiserror",
-]
 
 [[package]]
 name = "errno"

@@ -6,8 +6,8 @@ Decisions are logged in `DECISIONS.md` (agents' full entries in `decisions/`). M
 - **M0 Foundations.** Open items need the owner: GitHub repo + push (CI has never run), project name.
 - **M1 Storage layer.** Writer thread with group commit, savepoints, migrations, refusals.
 - **M2 Core state machine.** `Engine` with lease fencing; model-based property test.
-- **M3 part 1: seeded simulator.** `engine-sim::workload` with crashing workers, clock jumps, cancellation; checks G3/G6/G7/G10 and liveness. 1,000 seeds pass.
-- **Agent work, merged:** crash-loop harness (`engine-crashtest`), docs site (`docs/`), Python packaging scaffold (`sdk/python`), storage benchmarks (`crates/engine-bench`, `bench/README.md`).
+- **M3 part 1: seeded simulator.** `belaydb-sim::workload` with crashing workers, clock jumps, cancellation; checks G3/G6/G7/G10 and liveness. 1,000 seeds pass.
+- **Agent work, merged:** crash-loop harness (`belaydb-crashtest`), docs site (`docs/`), Python packaging scaffold (`sdk/python`), storage benchmarks (`crates/belaydb-bench`, `bench/README.md`).
 - Workspace: 45 Rust tests + 4 Python tests; fmt and clippy `-D warnings` clean.
 
 ## Next (in order)

@@ -54,7 +54,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # Proves the source distribution includes the path dependencies on
-      # crates/ (engine-storage) so it can build outside the repo.
+      # crates/ (belaydb-storage) so it can build outside the repo.
       - uses: PyO3/maturin-action@v1
         with:
           working-directory: sdk/python
@@ -93,6 +93,6 @@ jobs:
           name: wheel-${{ matrix.os }}
           path: sdk/python/dist
       - run: python -m pip install pytest dist/*.whl
-      # Run from a directory where python/engine/ is not importable, so the
+      # Run from a directory where python/belaydb/ is not importable, so the
       # tests can only see the installed wheel.
       - run: python -m pytest -v

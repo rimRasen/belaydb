@@ -30,7 +30,7 @@ Every decision made on the project, newest section last. Each entry: what, why, 
 
 ## Process and tooling (2026-12-19)
 
-**D12. Placeholder crate names `engine-*`.** Naming is still open; consistent prefix makes the rename one search-and-replace.
+**D12. Placeholder crate names `engine-*`** (superseded by D64: renamed to `belaydb-*`). Naming is still open; consistent prefix makes the rename one search-and-replace.
 
 **D13. Licence: dual MIT / Apache-2.0.** Rust ecosystem norm; Apache adds a patent grant.
 
@@ -78,7 +78,7 @@ Every decision made on the project, newest section last. Each entry: what, why, 
 
 ## Core state machine, M2 (2026-12-19)
 
-**D33. `engine-core` talks to `engine-storage` directly; no storage trait.** The simulator must test real SQLite (via a fault-injecting file layer later), so an abstract storage interface would only hide what we need to test. Time and randomness stay behind traits. Rejected: an in-memory storage implementation for tests (would test the fake, not SQLite).
+**D33. `belaydb-core` talks to `belaydb-storage` directly; no storage trait.** The simulator must test real SQLite (via a fault-injecting file layer later), so an abstract storage interface would only hide what we need to test. Time and randomness stay behind traits. Rejected: an in-memory storage implementation for tests (would test the fake, not SQLite).
 
 **D34. `Store::write_with` added: write closures may fail with the caller's error type.** Any `Err` rolls back that operation, so engine-level errors (LeaseLost, Divergence) never leave partial writes. `write` keeps its signature, so other crates were unaffected.
 
@@ -150,3 +150,11 @@ Full entries, with reasons and rejected options, are in `decisions/`: `crashtest
 - Group commit works: 16 threads with `synchronous=FULL` go from about 500 to about 3,500 writes/s when batching is on (6.6-7.6×).
 - Batches come out at about half the thread count, because the writer never waits (D20) and callers rejoin the queue only after their batch commits, so they split into two alternating groups. A tiny bounded wait could double batch size; deferred until we have latency targets, since it trades latency for throughput.
 - On this Windows machine one FULL commit costs either ~0.6 ms or ~2 ms, varying between runs for unknown reasons. Treat FULL numbers from here as accurate to about 3×.
+
+## Name and repository (2026-12-19)
+
+**D64. Project name: belaydb.** Checked 27 candidates against crates.io, PyPI and npm; 11 were free on all three. Chose `belaydb`: free on all registries including every sub-crate name (`belaydb-core`, `-storage`, `-sim`, `-cli`), no GitHub repository with that name, and a web search found no software using it. Meaning: a belay is the rope system that catches a climber who falls, which is what the engine does for a crashed workflow. Rejected: `duralite` (descriptive, but 4 GitHub repos already use it), `steplite` (5 repos), and taken names such as `cairn`, `ratchet`, `keel`, `belay`. Not done: a formal trademark search. Crates, folders, the Python package and docs were renamed; crate names inside older entries of this log were updated to match the code.
+
+**D65. Code of Conduct contact: hany.sohi@gmail.com** (given by you for this purpose).
+
+**D66. GitHub repository created private.** Publishing the code is easy to do later and hard to undo; a private repo still runs CI. Make it public when you are ready (Settings → General → Change visibility, or `gh repo edit --visibility public --accept-visibility-change-consequences`).

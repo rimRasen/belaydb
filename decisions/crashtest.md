@@ -1,8 +1,8 @@
-# Decisions: real-process crash-loop harness (`crates/engine-crashtest`)
+# Decisions: real-process crash-loop harness (`crates/belaydb-crashtest`)
 
 PLAN.md §9 item 5. Decided by Claude (crashtest agent) on 2026-12-19 under the standing instruction to keep working without asking. Each entry: what, why, what was rejected.
 
-**C1. Separate crate `engine-crashtest` with a `crash-writer` binary and one integration test.** The test needs a real child process to kill, and `env!("CARGO_BIN_EXE_crash-writer")` only exists for binaries of the same package. Rejected: putting the binary in `engine-storage` (adds a binary to a library crate users depend on), or in `engine-cli` (that is the operator tool, not a test fixture).
+**C1. Separate crate `belaydb-crashtest` with a `crash-writer` binary and one integration test.** The test needs a real child process to kill, and `env!("CARGO_BIN_EXE_crash-writer")` only exists for binaries of the same package. Rejected: putting the binary in `belaydb-storage` (adds a binary to a library crate users depend on), or in `belaydb-cli` (that is the operator tool, not a test fixture).
 
 **C2. Only acknowledged ids count, and only complete lines.** The writer prints an id strictly after `Store::write` returned `Ok`, as one write of `"w{n}\n"` under the stdout lock, then flushes. The parent counts a line only if it ends in `\n`; a line cut by the kill was never acknowledged. Rows committed but not yet printed may or may not exist; the test ignores them. This is exactly the G1/G3 promise: "once it returns, it survives".
 

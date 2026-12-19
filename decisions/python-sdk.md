@@ -12,16 +12,16 @@ do not need); `abi3-py310`+ (3.9 is end-of-life since Oct 2025 and could be
 dropped later, but the brief asked for 3.9 and it costs nothing today).
 
 **PY2. maturin, mixed Rust/Python layout with `python-source = "python"`.**
-The pure-Python package lives in `sdk/python/python/engine/`; the native module
-is `engine._native`. The M5 decorator API will be ordinary Python on top of a
+The pure-Python package lives in `sdk/python/python/engine/` (now `belaydb/`, D64); the native module
+is `belaydb._native`. The M5 decorator API will be ordinary Python on top of a
 small native layer, so it needs a real Python package. Putting the package in a
 `python/` subfolder (not next to `pyproject.toml`) stops `import engine` from
 picking up the uncompiled source tree when tests run from `sdk/python/`.
 Rejected: setuptools-rust (more config, less maintained path for PyO3);
 pure-Rust layout (no place for Python code).
 
-**PY3. Crate `engine-py`, library name `_native`, distribution name `engine`.**
-Keeps the `engine-*` placeholder prefix (D12) so the rename stays one
+**PY3. Crate `belaydb-py`, library name `_native`, distribution name `engine`.**
+Keeps the `belaydb-*` placeholder prefix (D12) so the rename stays one
 search-and-replace. The leading underscore marks the native module as private:
 users import `engine`, which re-exports.
 

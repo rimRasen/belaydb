@@ -1,13 +1,13 @@
-# Decisions: storage benchmarks (`crates/engine-bench`)
+# Decisions: storage benchmarks (`crates/belaydb-bench`)
 
 Made by the benchmark agent on 2026-12-19, for the lead to merge into
 DECISIONS.md. Numbered B1.. to avoid clashing with D-numbers.
 
-**B1. Separate crate `engine-bench`, benches only, plus a tiny fixture lib.**
+**B1. Separate crate `belaydb-bench`, benches only, plus a tiny fixture lib.**
 The fixture (`BenchDb`: temp dir + store + parent workflow + `write_step`)
 lives in `src/lib.rs` so it is unit-tested by `cargo test` (two tests check
 it really inserts the rows the benches claim to measure). Rejected: benches
-inside `engine-storage` (the lead owns that crate and is changing it; would
+inside `belaydb-storage` (the lead owns that crate and is changing it; would
 also add criterion to its dev-dependencies).
 
 **B2. criterion 0.7, not the latest 0.8.2.** criterion 0.8 declares
@@ -31,7 +31,7 @@ updates (real checkpoints are inserts).
 randomness and not zeros.** Zeros could be compressed by a drive controller
 and flatter results; a seed keeps runs writing identical data and keeps the
 fixture free of real randomness (CLAUDE.md determinism rule, even though the
-bench crate is outside `engine-core`). The same 1 KiB buffer is reused for
+bench crate is outside `belaydb-core`). The same 1 KiB buffer is reused for
 every row (an `Arc` clone per write), so payload generation is not measured.
 
 **B5. Fresh database per configuration, not just per group.** Stronger than

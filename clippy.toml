@@ -1,9 +1,9 @@
 # Enforces the determinism rule (CLAUDE.md, PLAN.md §5.5): real time,
-# real sleeping and real randomness only through engine_core's Clock and
+# real sleeping and real randomness only through belaydb_core's Clock and
 # RandomSource traits. The sanctioned implementations opt out with
 # #[allow(clippy::disallowed_methods)] and a comment.
 disallowed-methods = [
-    { path = "std::time::SystemTime::now", reason = "use engine_core::Clock" },
-    { path = "std::time::Instant::now", reason = "use engine_core::Clock" },
-    { path = "std::thread::sleep", reason = "use engine_core::Clock; the simulator cannot control real sleeps" },
+    { path = "std::time::SystemTime::now", reason = "use belaydb_core::Clock" },
+    { path = "std::time::Instant::now", reason = "use belaydb_core::Clock" },
+    { path = "std::thread::sleep", reason = "use belaydb_core::Clock; the simulator cannot control real sleeps" },
 ]

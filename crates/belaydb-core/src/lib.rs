@@ -1,0 +1,22 @@
+//! Core of the durable execution engine: the workflow state machine.
+//!
+//! Architecture rule: nondeterminism enters only through the [`Clock`] and
+//! [`RandomSource`] traits, and storage only through `belaydb-storage`, so
+//! the deterministic simulator (`belaydb-sim`) can drive the engine with fake
+//! time and seeded randomness against real SQLite. `clippy.toml` bans the
+//! std calls that would bypass the traits. (DECISIONS D9, D33.)
+
+pub mod clock;
+mod engine;
+mod error;
+pub mod rng;
+mod types;
+
+pub use clock::{Clock, ManualClock, SystemClock};
+pub use engine::{Engine, EngineConfig};
+pub use error::{EngineError, EngineResult};
+pub use rng::{RandomSource, SplitMix64};
+pub use types::{
+    Lease, MAX_ID_LEN, Outcome, Payload, StartOutcome, WorkerId, WorkflowId, WorkflowInfo,
+    WorkflowStatus, step_idempotency_key,
+};

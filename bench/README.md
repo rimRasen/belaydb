@@ -1,6 +1,6 @@
 # Storage benchmarks
 
-What these numbers are: how fast `engine-storage` can durably write step
+What these numbers are: how fast `belaydb-storage` can durably write step
 checkpoints on **one particular Windows laptop**, measured three times in a
 row on 2026-12-19. They are a baseline for spotting regressions in our own
 code and for seeing whether group commit works. They are **not** a claim about
@@ -21,7 +21,7 @@ how fast the engine is in general.
 ## How to run
 
 ```
-cargo bench -p engine-bench
+cargo bench -p belaydb-bench
 ```
 
 The whole suite takes about 70 seconds of benchmarking (plus compile time).
@@ -34,8 +34,8 @@ variable removed, because a global `CC=gcc` breaks the bundled SQLite build.
 
 ## Method
 
-Code: `crates/engine-bench/benches/storage.rs`, fixture in
-`crates/engine-bench/src/lib.rs`.
+Code: `crates/belaydb-bench/benches/storage.rs`, fixture in
+`crates/belaydb-bench/src/lib.rs`.
 
 **What one write is.** One call of `Store::write` that inserts one row into
 `steps` (the checkpoint table) with a 1 KiB payload, under a single parent
@@ -99,8 +99,8 @@ detected; Windows reported 14 cores and 20 logical processors.
 
 ## Results
 
-Three consecutive runs of `cargo bench -p engine-bench --bench storage`
-(run 1 via `cargo bench -p engine-bench`).
+Three consecutive runs of `cargo bench -p belaydb-bench --bench storage`
+(run 1 via `cargo bench -p belaydb-bench`).
 
 ### Single-writer latency (one thread, sequential)
 
