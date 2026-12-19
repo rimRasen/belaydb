@@ -3,7 +3,7 @@
 Decisions are logged in `DECISIONS.md` (agents' full entries in `decisions/`). Milestones are in `PLAN.md` §10.
 
 ## Done
-- **M0 Foundations.** Open items need the owner: GitHub repo + push (CI has never run), project name.
+- **M0 Foundations.** Named **belaydb**; private repo https://github.com/rimRasen/belaydb. CI green on Linux/macOS/Windows, Rust 1.89 (MSRV) and stable, cargo-deny, Python wheels (3.11 and latest), docs.
 - **M1 Storage layer.** Writer thread with group commit, savepoints, migrations, refusals.
 - **M2 Core state machine.** `Engine` with lease fencing; model-based property test.
 - **M3 part 1: seeded simulator.** `belaydb-sim::workload` with crashing workers, clock jumps, cancellation; checks G3/G6/G7/G10 and liveness. 1,000 seeds pass.
@@ -21,9 +21,7 @@ Decisions are logged in `DECISIONS.md` (agents' full entries in `decisions/`). M
 - FULL commit cost on this machine varies 0.6-2 ms between runs (D63).
 
 ## Needs the owner
-- Project name (PyPI name `engine` is very likely taken).
-- GitHub repository to push to.
-- Contact email for `CODE_OF_CONDUCT.md`.
+- Decide when to make the repository public (D66).
 
 ## Open questions
 - G8: handling of long-overdue timers after an outage. G5 in v0.1 or v0.2.
