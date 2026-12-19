@@ -1,0 +1,31 @@
+name: Feature request
+description: Suggest a feature or a change to the guarantees.
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please check PLAN.md (scope by release and non-goals) and the roadmap in the docs first. Multi-machine clusters, a Postgres backend and a hosted service are out of scope before v1.0.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What are you trying to do, and what stops you today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: What would you like the engine or an SDK to do?
+    validations:
+      required: true
+  - type: textarea
+    id: guarantees
+    attributes:
+      label: Effect on the guarantees
+      description: Would this add, change or weaken anything in spec/guarantees.md? Leave empty if unsure.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered

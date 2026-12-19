@@ -1,0 +1,57 @@
+name: Bug report
+description: Something does not work as documented, or a guarantee was violated.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. **Security problems: do not file here**; follow SECURITY.md instead.
+        Do not attach database files unless you are sure they hold no secrets: workflow inputs and step results are stored in them as-is.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: How to reproduce
+      description: Smallest code or steps that show the problem. For randomized or simulator tests, include the seed.
+    validations:
+      required: true
+  - type: input
+    id: guarantee
+    attributes:
+      label: Guarantee affected (if any)
+      description: ID from spec/guarantees.md, for example G3. Leave empty if unsure.
+      placeholder: G3
+  - type: input
+    id: version
+    attributes:
+      label: Engine version or commit
+      placeholder: 0.0.0 / commit abc1234
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and file system
+      description: The file system matters for durability, for example "Ubuntu 24.04, ext4" or "Windows 11, NTFS".
+    validations:
+      required: true
+  - type: dropdown
+    id: synchronous
+    attributes:
+      label: synchronous setting
+      options:
+        - FULL (default)
+        - NORMAL
+        - Not sure
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output
+      description: Error messages or backtraces. Remove any secrets first.
+      render: text
