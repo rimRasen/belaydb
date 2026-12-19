@@ -1,0 +1,12 @@
+[book]
+title = "engine (working name): durable execution on SQLite"
+authors = ["engine contributors"]
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+create-missing = false
+
+[output.html]
+# Edit links and repository URL are added once the public repository exists.
