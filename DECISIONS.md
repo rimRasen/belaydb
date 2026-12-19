@@ -168,3 +168,5 @@ The first CI run on GitHub passed on Linux, macOS and Windows (fmt, clippy, all 
 **D68. Python floor raised from 3.9 to 3.11 (`abi3-py311`).** 3.9 and 3.10 are end-of-life, and GitHub's Ubuntu 26.04 runner no longer offers 3.9. The oldest-Python test job runs on `ubuntu-24.04` so it does not break again when the default image drops another version.
 
 **D69. Model test uses the `entry` API.** Clippy in Rust 1.89 flags `contains_key` followed by `insert`; newer clippy did not. CI's minimum-version job exists to catch exactly this.
+
+**D70. Repository made public (you, 2026-12-19).** Supersedes the private default in D66. Checked first: no uncommitted work, no credentials in any commit, and the only email in files and commit authors is the contact address you chose.
