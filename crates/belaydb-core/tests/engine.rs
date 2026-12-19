@@ -647,8 +647,13 @@ mod model {
     //! Reference model: the guarantees written as the simplest possible
     //! in-memory code. Random operation sequences must give the same
     //! results on the model and on the real engine.
+    //!
+    //! Covers G3, G6, G7, G10 (M2) and, since M4, G8: durable sleep, retries
+    //! with backoff, timers, `next_wake_at` and wall-clock jumps in both
+    //! directions (decisions/model-m4.md).
 
     use super::*;
+    use belaydb_core::SLEEP_ENCODING;
     use proptest::prelude::*;
     use std::collections::BTreeMap;
 
@@ -656,13 +661,52 @@ mod model {
     const WORKERS: [&str; 2] = ["alice", "bob"];
     const STEP_NAMES: [&str; 2] = ["fetch", "send"];
 
+    /// Retry policies the `Fail` op picks from. Backoffs are small enough
+    /// that one or two `Advance` ops (up to 40 s each) cross them, so runs
+    /// both wake up and stay asleep. The last one is invalid on purpose.
+    fn policy(choice: usize) -> RetryPolicy {
+        let p = |max, initial_ms, cap_ms| RetryPolicy {
+            max_attempts: max,
+            initial_backoff: Duration::from_millis(initial_ms),
+            max_backoff: Duration::from_millis(cap_ms),
+        };
+        match choice {
+            0 => p(1, 0, 0),          // never retry
+            1 => p(2, 0, 0),          // retry with zero delay: timer due at once
+            2 => p(3, 1_000, 4_000),  // 0.5..1 s, then 1..2 s
+            3 => p(4, 5_000, 12_000), // 2.5..5 s, 5..10 s, 6..12 s (capped)
+            _ => p(0, 1_000, 1_000),  // invalid: max_attempts 0
+        }
+    }
+    const POLICIES: usize = 5;
+
+    /// Bounds of the engine's equal-jitter delay after failure number
+    /// `failures` (1-based): `[full/2, full]`, where `full` is the doubled
+    /// initial backoff capped at `max_backoff`. Reproduced here because
+    /// `RetryPolicy::delay_ms` is crate-private; written independently of it.
+    fn delay_bounds(p: &RetryPolicy, failures: u32) -> (u64, u64) {
+        let initial = u64::try_from(p.initial_backoff.as_millis()).unwrap();
+        let cap = u64::try_from(p.max_backoff.as_millis()).unwrap();
+        let mut full = initial;
+        for _ in 1..failures {
+            full = full.saturating_mul(2).min(cap);
+        }
+        let full = full.min(cap);
+        (full / 2, full)
+    }
+
     #[derive(Debug, Clone)]
     enum Op {
         Start(usize),
         Claim(usize, usize),
         Advance(u64),
+        /// Wall clock jumps back by this many ms (NTP correction).
+        WallBack(u64),
         Record(usize, usize, u32, usize),
+        Sleep(usize, usize, u32, usize, u64),
+        Fail(usize, usize, u32, usize, usize),
         Lookup(usize, u32, usize),
+        NextWake,
         Complete(usize, usize, bool),
         Cancel(usize),
         Renew(usize, usize),
@@ -672,14 +716,22 @@ mod model {
     fn op() -> impl Strategy<Value = Op> {
         let id = 0..IDS.len();
         let w = 0..WORKERS.len();
+        let s = 0..3u32;
+        let n = 0..STEP_NAMES.len();
         prop_oneof![
             3 => id.clone().prop_map(Op::Start),
             3 => (w.clone(), 1..3usize).prop_map(|(w, n)| Op::Claim(w, n)),
             2 => (0..40_000u64).prop_map(Op::Advance),
-            5 => (w.clone(), id.clone(), 0..3u32, 0..STEP_NAMES.len())
+            1 => (0..60_000u64).prop_map(Op::WallBack),
+            5 => (w.clone(), id.clone(), s.clone(), n.clone())
                 .prop_map(|(w, i, s, n)| Op::Record(w, i, s, n)),
-            2 => (id.clone(), 0..3u32, 0..STEP_NAMES.len())
-                .prop_map(|(i, s, n)| Op::Lookup(i, s, n)),
+            3 => (w.clone(), id.clone(), s.clone(), n.clone(),
+                  prop_oneof![1 => Just(0u64), 3 => 1..30_000u64])
+                .prop_map(|(w, i, s, n, d)| Op::Sleep(w, i, s, n, d)),
+            4 => (w.clone(), id.clone(), s.clone(), n.clone(), 0..POLICIES)
+                .prop_map(|(w, i, s, n, p)| Op::Fail(w, i, s, n, p)),
+            2 => (id.clone(), s, n).prop_map(|(i, s, n)| Op::Lookup(i, s, n)),
+            1 => Just(Op::NextWake),
             2 => (w.clone(), id.clone(), any::<bool>()).prop_map(|(w, i, ok)| Op::Complete(w, i, ok)),
             1 => id.clone().prop_map(Op::Cancel),
             1 => (w.clone(), id.clone()).prop_map(|(w, i)| Op::Renew(w, i)),
@@ -687,17 +739,42 @@ mod model {
         ]
     }
 
+    /// What kind of checkpoint a step holds.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Kind {
+        Ok,
+        Err,
+        /// A durable sleep, with its recorded deadline.
+        Sleep(u64),
+    }
+
+    fn kind_of(o: &Outcome) -> Kind {
+        match o {
+            Outcome::Ok(p) if p.encoding == SLEEP_ENCODING => {
+                Kind::Sleep(std::str::from_utf8(&p.bytes).unwrap().parse().unwrap())
+            }
+            Outcome::Ok(_) => Kind::Ok,
+            Outcome::Err(_) => Kind::Err,
+        }
+    }
+
     /// What an operation did, compared between model and engine.
     #[derive(Debug, Clone, PartialEq, Eq)]
     enum Res {
         Ok,
         Claimed(Vec<(String, u32)>),
-        Found(Option<String>),
+        Found(Option<(String, Kind)>),
+        Elapsed,
+        Sleeping(u64),
+        RetryScheduled(u32, u64),
+        GaveUp(u32),
+        NextWake(Option<u64>),
         LeaseLost,
         Divergence,
         AlreadyRecorded,
         NotFound,
         AlreadyFinished,
+        InvalidArgument,
     }
 
     fn classify<T>(r: Result<T, EngineError>) -> Res {
@@ -708,8 +785,16 @@ mod model {
             Err(EngineError::StepAlreadyRecorded { .. }) => Res::AlreadyRecorded,
             Err(EngineError::NotFound(_)) => Res::NotFound,
             Err(EngineError::AlreadyFinished { .. }) => Res::AlreadyFinished,
+            Err(EngineError::InvalidArgument(_)) => Res::InvalidArgument,
             Err(e) => panic!("unexpected engine error: {e}"),
         }
+    }
+
+    #[derive(Debug, Clone)]
+    struct Step {
+        name: usize,
+        kind: Kind,
+        attempts: u32,
     }
 
     #[derive(Debug, Clone)]
@@ -718,7 +803,20 @@ mod model {
         status: WorkflowStatus,
         attempt: u32,
         lease: Option<(usize, u32, u64)>, // worker, attempt, expires
-        steps: BTreeMap<u32, usize>,      // index -> step name
+        steps: BTreeMap<u32, Step>,       // index -> checkpoint
+        /// Step index -> (step name, failures so far) for steps that failed
+        /// and are waiting for a retry.
+        failures: BTreeMap<u32, (usize, u32)>,
+        /// Deadline of the timer the run is suspended on. A run has at most
+        /// one: suspending gives the lease back, and nothing can suspend it
+        /// again before a claim, which clears the timer.
+        timer: Option<u64>,
+    }
+
+    /// Model's answer to `fail_step` before the engine's random delay is known.
+    enum FailWant {
+        Res(Res),
+        Retry { failures: u32, lo: u64, hi: u64 },
     }
 
     #[derive(Debug, Default)]
@@ -743,6 +841,37 @@ mod model {
             }
         }
 
+        /// Nothing recorded at `s` yet: returns earlier failures of step `n`
+        /// there. A checkpoint with the same name is `AlreadyRecorded`; a
+        /// checkpoint or a pending failure under another name is a
+        /// divergence (G3, G10).
+        fn slot(run: &Run, s: u32, n: usize) -> Result<u32, Res> {
+            if let Some(step) = run.steps.get(&s) {
+                return Err(if step.name == n {
+                    Res::AlreadyRecorded
+                } else {
+                    Res::Divergence
+                });
+            }
+            match run.failures.get(&s) {
+                None => Ok(0),
+                Some(&(name, _)) if name != n => Err(Res::Divergence),
+                Some(&(_, count)) => Ok(count),
+            }
+        }
+
+        fn checkpoint(run: &mut Run, s: u32, n: usize, kind: Kind, attempts: u32) {
+            run.steps.insert(
+                s,
+                Step {
+                    name: n,
+                    kind,
+                    attempts,
+                },
+            );
+            run.failures.remove(&s);
+        }
+
         fn claim(&mut self, w: usize, limit: usize) -> Vec<(String, u32)> {
             let now = self.now;
             let mut runnable: Vec<(u64, &str, usize)> = self
@@ -751,6 +880,8 @@ mod model {
                 .filter(|(_, r)| {
                     r.status == WorkflowStatus::Pending
                         && r.lease.is_none_or(|(_, _, exp)| exp <= now)
+                        // G8: never claimable before the deadline.
+                        && r.timer.is_none_or(|t| t <= now)
                 })
                 .map(|(i, r)| (r.created, IDS[*i], *i))
                 .collect();
@@ -763,18 +894,124 @@ mod model {
                     let r = self.runs.get_mut(&i).unwrap();
                     r.attempt += 1;
                     r.lease = Some((w, r.attempt, now + lease_ms));
+                    r.timer = None;
                     (name.to_string(), r.attempt)
                 })
                 .collect()
         }
+
+        fn sleep(&mut self, i: usize, w: usize, attempt: u32, s: u32, n: usize, d: u64) -> Res {
+            if let Err(e) = self.lease_ok(i, w, attempt) {
+                return e;
+            }
+            let now = self.now;
+            let run = self.runs.get_mut(&i).unwrap();
+            match Self::slot(run, s, n) {
+                // Replay after waking: the sleep (or any step of that name)
+                // is already in the history.
+                Err(Res::AlreadyRecorded) => Res::Elapsed,
+                Err(e) => e,
+                Ok(_) => {
+                    let wake = now + d;
+                    Self::checkpoint(run, s, n, Kind::Sleep(wake), 1);
+                    if d == 0 {
+                        Res::Elapsed
+                    } else {
+                        run.timer = Some(wake);
+                        run.lease = None;
+                        Res::Sleeping(wake)
+                    }
+                }
+            }
+        }
+
+        fn fail(
+            &mut self,
+            i: usize,
+            w: usize,
+            attempt: u32,
+            s: u32,
+            n: usize,
+            p: &RetryPolicy,
+        ) -> FailWant {
+            // The policy is validated before anything else, lease included.
+            if p.max_attempts == 0 || p.max_backoff < p.initial_backoff {
+                return FailWant::Res(Res::InvalidArgument);
+            }
+            if let Err(e) = self.lease_ok(i, w, attempt) {
+                return FailWant::Res(e);
+            }
+            let run = self.runs.get_mut(&i).unwrap();
+            let failures = match Self::slot(run, s, n) {
+                Err(e) => return FailWant::Res(e),
+                Ok(prev) => prev + 1,
+            };
+            if failures >= p.max_attempts {
+                // Budget spent: the error is the step's outcome, lease kept.
+                Self::checkpoint(run, s, n, Kind::Err, failures);
+                return FailWant::Res(Res::GaveUp(failures));
+            }
+            run.failures.insert(s, (n, failures));
+            run.lease = None;
+            let (lo, hi) = delay_bounds(p, failures);
+            // `timer` is set by the harness to the engine's actual deadline.
+            FailWant::Retry { failures, lo, hi }
+        }
+
+        fn next_wake(&self) -> Option<u64> {
+            self.runs
+                .values()
+                .filter(|r| r.status == WorkflowStatus::Pending)
+                .filter_map(|r| r.timer)
+                .min()
+        }
+
+        fn finish(run: &mut Run, status: WorkflowStatus) {
+            run.status = status;
+            run.lease = None;
+            run.timer = None;
+            run.failures.clear();
+        }
+    }
+
+    /// Stored per-run state the public API does not expose: step attempts,
+    /// pending failure counts and timers.
+    type Stored = (Vec<(u32, String, u32)>, Vec<(u32, String, u32)>, Vec<u64>);
+
+    fn stored(engine: &Engine, id: &str) -> Stored {
+        engine
+            .store()
+            .read(|c| {
+                let rows = |sql: &str| -> belaydb_storage::rusqlite::Result<Vec<(u32, String, u32)>> {
+                    let mut st = c.prepare(sql)?;
+                    st.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+                        .collect()
+                };
+                let steps = rows("SELECT idx, name, attempts FROM steps WHERE workflow_id = ?1 ORDER BY idx")?;
+                let failures = rows(
+                    "SELECT idx, name, failures FROM step_failures WHERE workflow_id = ?1 ORDER BY idx",
+                )?;
+                let mut st = c.prepare("SELECT wake_at_ms FROM timers WHERE workflow_id = ?1 ORDER BY idx")?;
+                let timers = st
+                    .query_map(params![id], |r| r.get::<_, i64>(0))?
+                    .map(|t| t.map(|t| u64::try_from(t).unwrap()))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((steps, failures, timers))
+            })
+            .unwrap()
     }
 
     proptest! {
         #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
 
         #[test]
-        fn engine_matches_reference_model(ops in prop::collection::vec(op(), 1..80)) {
+        fn engine_matches_reference_model(
+            seed in any::<u64>(),
+            ops in prop::collection::vec(op(), 1..80),
+        ) {
             let f = fixture();
+            // Seeded retry jitter, so a failing case replays exactly.
+            let e = f.engine.clone().with_rng(SplitMix64::from_seed(seed));
             let mut m = Model { now: T0, ..Model::default() };
             // Leases the harness holds, per (worker, workflow).
             let mut held: BTreeMap<(usize, usize), Lease> = BTreeMap::new();
@@ -783,7 +1020,7 @@ mod model {
             for (step, op) in ops.iter().enumerate() {
                 let (got, want) = match op.clone() {
                     Op::Start(i) => {
-                        let got = match f.engine.start_workflow(&wid(IDS[i]), "flow", None).unwrap() {
+                        let got = match e.start_workflow(&wid(IDS[i]), "flow", None).unwrap() {
                             StartOutcome::Started => Res::Ok,
                             StartOutcome::AlreadyExists { .. } => Res::AlreadyRecorded,
                         };
@@ -796,6 +1033,8 @@ mod model {
                                     attempt: 0,
                                     lease: None,
                                     steps: BTreeMap::new(),
+                                    failures: BTreeMap::new(),
+                                    timer: None,
                                 });
                                 Res::Ok
                             }
@@ -803,7 +1042,7 @@ mod model {
                         (got, want)
                     }
                     Op::Claim(w, n) => {
-                        let leases = f.engine.claim(&worker(WORKERS[w]), n).unwrap();
+                        let leases = e.claim(&worker(WORKERS[w]), n).unwrap();
                         let got = Res::Claimed(leases.iter().map(|l| (l.workflow_id.to_string(), l.attempt)).collect());
                         for l in leases {
                             let i = IDS.iter().position(|x| *x == l.workflow_id.as_str()).unwrap();
@@ -817,58 +1056,110 @@ mod model {
                         m.now += ms;
                         (Res::Ok, Res::Ok)
                     }
+                    Op::WallBack(ms) => {
+                        m.now -= ms;
+                        f.clock.set_wall_ms(m.now);
+                        (Res::Ok, Res::Ok)
+                    }
                     Op::Record(w, i, s, n) => {
                         let Some(lease) = held.get(&(w, i)) else { continue };
-                        let got = classify(f.engine.record_step(lease, s, STEP_NAMES[n], Outcome::Ok(json("1"))));
+                        let got = classify(e.record_step(lease, s, STEP_NAMES[n], Outcome::Ok(json("1"))));
                         let want = match m.lease_ok(i, w, lease.attempt) {
                             Err(e) => e,
                             Ok(()) => {
                                 let run = m.runs.get_mut(&i).unwrap();
-                                match run.steps.get(&s) {
-                                    Some(&rec) if rec == n => Res::AlreadyRecorded,
-                                    Some(_) => Res::Divergence,
-                                    None => { run.steps.insert(s, n); Res::Ok }
+                                match Model::slot(run, s, n) {
+                                    Err(e) => e,
+                                    Ok(prev) => {
+                                        // Executions it took: earlier failures + this one.
+                                        Model::checkpoint(run, s, n, Kind::Ok, prev + 1);
+                                        Res::Ok
+                                    }
                                 }
                             }
                         };
                         (got, want)
                     }
-                    Op::Lookup(i, s, n) => {
-                        let got = match f.engine.lookup_step(&wid(IDS[i]), s, STEP_NAMES[n]) {
-                            Ok(found) => Res::Found(found.map(|_| STEP_NAMES[n].to_string())),
-                            Err(e) => classify::<()>(Err(e)),
+                    Op::Sleep(w, i, s, n, d) => {
+                        let Some(lease) = held.get(&(w, i)) else { continue };
+                        let got = match e.sleep(lease, s, STEP_NAMES[n], Duration::from_millis(d)) {
+                            Ok(SleepOutcome::Elapsed) => Res::Elapsed,
+                            Ok(SleepOutcome::Sleeping { wake_at_ms }) => Res::Sleeping(wake_at_ms),
+                            Err(err) => classify::<()>(Err(err)),
                         };
+                        (got, m.sleep(i, w, lease.attempt, s, n, d))
+                    }
+                    Op::Fail(w, i, s, n, p) => {
+                        let Some(lease) = held.get(&(w, i)) else { continue };
+                        let policy = policy(p);
+                        let got = match e.fail_step(lease, s, STEP_NAMES[n], json("\"boom\""), &policy) {
+                            Ok(FailOutcome::RetryScheduled { failures, wake_at_ms }) => {
+                                Res::RetryScheduled(failures, wake_at_ms)
+                            }
+                            Ok(FailOutcome::GaveUp { attempts }) => Res::GaveUp(attempts),
+                            Err(err) => classify::<()>(Err(err)),
+                        };
+                        let want = match m.fail(i, w, lease.attempt, s, n, &policy) {
+                            FailWant::Res(r) => r,
+                            FailWant::Retry { failures, lo, hi } => {
+                                let (lo, hi) = (m.now + lo, m.now + hi);
+                                // The delay is random: accept the engine's
+                                // deadline if it lies within the equal-jitter
+                                // bounds, then adopt it so later claims and
+                                // next_wake_at compare exactly.
+                                let wake = match &got {
+                                    Res::RetryScheduled(_, wake_at) => {
+                                        prop_assert!(
+                                            (lo..=hi).contains(wake_at),
+                                            "op #{} {:?}: retry at {} outside {}..={}", step, op, wake_at, lo, hi
+                                        );
+                                        *wake_at
+                                    }
+                                    _ => lo,
+                                };
+                                m.runs.get_mut(&i).unwrap().timer = Some(wake);
+                                Res::RetryScheduled(failures, wake)
+                            }
+                        };
+                        (got, want)
+                    }
+                    Op::Lookup(i, s, n) => {
+                        let got = match e.lookup_step(&wid(IDS[i]), s, STEP_NAMES[n]) {
+                            Ok(found) => Res::Found(found.map(|o| (STEP_NAMES[n].to_string(), kind_of(&o)))),
+                            Err(err) => classify::<()>(Err(err)),
+                        };
+                        // Lookup sees checkpoints only; a pending failure is
+                        // not an outcome yet.
                         let want = match m.runs.get(&i).and_then(|r| r.steps.get(&s)) {
                             None => Res::Found(None),
-                            Some(&rec) if rec == n => Res::Found(Some(STEP_NAMES[n].to_string())),
+                            Some(rec) if rec.name == n => Res::Found(Some((STEP_NAMES[n].to_string(), rec.kind))),
                             Some(_) => Res::Divergence,
                         };
                         (got, want)
                     }
+                    Op::NextWake => (Res::NextWake(e.next_wake_at().unwrap()), Res::NextWake(m.next_wake())),
                     Op::Complete(w, i, ok) => {
                         let Some(lease) = held.get(&(w, i)) else { continue };
                         let outcome = if ok { Outcome::Ok(json("1")) } else { Outcome::Err(json("1")) };
-                        let got = classify(f.engine.complete(lease, outcome));
+                        let got = classify(e.complete(lease, outcome));
                         let want = match m.lease_ok(i, w, lease.attempt) {
                             Err(e) => e,
                             Ok(()) => {
-                                let run = m.runs.get_mut(&i).unwrap();
-                                run.status = if ok { WorkflowStatus::Completed } else { WorkflowStatus::Failed };
-                                run.lease = None;
+                                let status = if ok { WorkflowStatus::Completed } else { WorkflowStatus::Failed };
+                                Model::finish(m.runs.get_mut(&i).unwrap(), status);
                                 Res::Ok
                             }
                         };
                         (got, want)
                     }
                     Op::Cancel(i) => {
-                        let got = classify(f.engine.cancel(&wid(IDS[i])));
+                        let got = classify(e.cancel(&wid(IDS[i])));
                         let want = match m.runs.get_mut(&i) {
                             None => Res::NotFound,
                             Some(r) => match r.status {
                                 WorkflowStatus::Cancelled => Res::Ok,
                                 WorkflowStatus::Pending => {
-                                    r.status = WorkflowStatus::Cancelled;
-                                    r.lease = None;
+                                    Model::finish(r, WorkflowStatus::Cancelled);
                                     Res::Ok
                                 }
                                 _ => Res::AlreadyFinished,
@@ -878,13 +1169,13 @@ mod model {
                     }
                     Op::Renew(w, i) => {
                         let Some(lease) = held.get(&(w, i)).cloned() else { continue };
-                        let got = match f.engine.renew(&lease) {
+                        let got = match e.renew(&lease) {
                             Ok(renewed) => {
                                 prop_assert_eq!(renewed.expires_at_ms, m.now + lease_ms);
                                 held.insert((w, i), renewed);
                                 Res::Ok
                             }
-                            Err(e) => classify::<()>(Err(e)),
+                            Err(err) => classify::<()>(Err(err)),
                         };
                         let want = match m.lease_ok(i, w, lease.attempt) {
                             Err(e) => e,
@@ -899,7 +1190,7 @@ mod model {
                     }
                     Op::Release(w, i) => {
                         let Some(lease) = held.get(&(w, i)) else { continue };
-                        let got = classify(f.engine.release(lease));
+                        let got = classify(e.release(lease));
                         let want = match m.lease_ok(i, w, lease.attempt) {
                             Err(e) => e,
                             Ok(()) => { m.runs.get_mut(&i).unwrap().lease = None; Res::Ok }
@@ -910,19 +1201,49 @@ mod model {
                 prop_assert_eq!(&got, &want, "op #{} {:?}", step, op);
 
                 // Stored state must match the model after every operation.
+                prop_assert_eq!(e.next_wake_at().unwrap(), m.next_wake(), "next_wake_at after op #{}", step);
                 for (i, run) in &m.runs {
-                    let info = f.engine.get(&wid(IDS[*i])).unwrap().unwrap();
-                    prop_assert_eq!(info.status, run.status, "status of {} after op #{}", IDS[*i], step);
-                    prop_assert_eq!(info.attempt, run.attempt, "attempt of {} after op #{}", IDS[*i], step);
+                    let id = IDS[*i];
+                    let info = e.get(&wid(id)).unwrap().unwrap();
+                    prop_assert_eq!(info.status, run.status, "status of {} after op #{}", id, step);
+                    prop_assert_eq!(info.attempt, run.attempt, "attempt of {} after op #{}", id, step);
                     prop_assert_eq!(
                         info.lease_owner.as_deref(),
                         run.lease.map(|(w, _, _)| WORKERS[w]),
-                        "lease owner of {} after op #{}", IDS[*i], step
+                        "lease owner of {} after op #{}", id, step
                     );
                     prop_assert_eq!(
-                        f.engine.history(&wid(IDS[*i])).unwrap().len(),
-                        run.steps.len()
+                        info.lease_expires_at_ms,
+                        run.lease.map(|(_, _, exp)| exp),
+                        "lease expiry of {} after op #{}", id, step
                     );
+                    // History, sleeps and given-up steps included.
+                    let history: Vec<(u32, String, Kind)> = e
+                        .history(&wid(id))
+                        .unwrap()
+                        .iter()
+                        .map(|(s, name, o)| (*s, name.clone(), kind_of(o)))
+                        .collect();
+                    let want_history: Vec<(u32, String, Kind)> = run
+                        .steps
+                        .iter()
+                        .map(|(s, st)| (*s, STEP_NAMES[st.name].to_string(), st.kind))
+                        .collect();
+                    prop_assert_eq!(history, want_history, "history of {} after op #{}", id, step);
+                    let (steps, failures, timers) = stored(&e, id);
+                    let want_steps: Vec<(u32, String, u32)> = run
+                        .steps
+                        .iter()
+                        .map(|(s, st)| (*s, STEP_NAMES[st.name].to_string(), st.attempts))
+                        .collect();
+                    let want_failures: Vec<(u32, String, u32)> = run
+                        .failures
+                        .iter()
+                        .map(|(s, (n, c))| (*s, STEP_NAMES[*n].to_string(), *c))
+                        .collect();
+                    prop_assert_eq!(steps, want_steps, "step attempts of {} after op #{}", id, step);
+                    prop_assert_eq!(failures, want_failures, "failure counts of {} after op #{}", id, step);
+                    prop_assert_eq!(timers, run.timer.into_iter().collect::<Vec<_>>(), "timers of {} after op #{}", id, step);
                 }
             }
         }
