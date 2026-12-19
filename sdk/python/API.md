@@ -99,6 +99,10 @@ Both are called with parentheses (`@app.workflow()`), always.
      `belaydb.StepError` is raised into the workflow (also on replay).
      `BaseException`s that are not `Exception`s (`KeyboardInterrupt`,
      `SystemExit`) are not caught as step failures.
+     A step's error is recorded as `{"type": <exception class __name__>,
+     "message": str(exc)}` of the last failed execution; `StepError` carries
+     the same `.error_type` and `.message`. A `StepError` that the workflow
+     does not catch fails the run with error type `"StepError"`.
 - **Retry.** `belaydb.Retry(max_attempts: int = 3, initial_backoff: float =
   1.0, max_backoff: float = 60.0)`, seconds. `max_attempts` counts all
   executions, so `1` means no retry. Default when `retry` is omitted: no retry
@@ -112,8 +116,9 @@ Both are called with parentheses (`@app.workflow()`), always.
 - **Arguments and results** must be JSON-serializable (`json.dumps` with
   default settings). Workflow input is stored as
   `{"args": [...], "kwargs": {...}}`. A non-serializable value raises
-  `TypeError`: at `app.start` for workflow arguments, in the step call for a
-  step result.
+  `TypeError`: at `app.start` for workflow arguments (nothing is recorded),
+  and for a step result raised straight into the workflow from the step call
+  (not a `StepError`; the step is not retried).
 - **Workflow result.** Returning a value completes the run with that value
   (JSON). Raising an `Exception` completes the run as failed with
   `{"type": <exception class __name__>, "message": str(exc)}`.
@@ -136,8 +141,10 @@ app.handle(workflow_id: str) -> WorkflowHandle
 `WorkflowHandle`:
 
 - `.workflow_id: str`
+- `app.handle(id)` itself never touches the database and never raises; every
+  method of a handle whose id does not exist raises `belaydb.NotFoundError`.
 - `.status() -> str`: `"pending"`, `"completed"`, `"failed"` or
-  `"cancelled"`. Unknown id: `belaydb.NotFoundError`.
+  `"cancelled"`.
 - `.result(timeout: float | None = None, poll_interval: float = 0.1)`:
   waits (polling the database, real time) until the run is finished, then
   returns the decoded result, or raises `belaydb.WorkflowFailedError` (with
@@ -148,8 +155,9 @@ app.handle(workflow_id: str) -> WorkflowHandle
   A worker executing it stops at its next engine call.
 - `.history() -> list[StepRecord]`: recorded steps in order;
   `StepRecord(index: int, name: str, ok: bool, value: Any)`; `value` is the
-  decoded result, or for a failed step a dict `{"type", "message"}`, or for a
-  sleep `{"sleep_until_ms": int}`.
+  decoded result, or for a failed step a dict `{"type", "message"}` with
+  `ok=False`, or for a sleep `{"sleep_until_ms": int}` with `ok=True` and the
+  name `"belaydb.sleep"`.
 
 ## 5. Durable sleep and suspension
 
@@ -201,6 +209,10 @@ app.run_worker(
   suspended runs.) Intended for tests and scripts.
 - `stop`: return after `stop` is set and executing runs have finished or
   been abandoned. Runs not finished are left to lease expiry or released.
+- **Unregistered workflows.** A claimed run whose workflow name this `App`
+  has not registered is released at once (lease given back, a warning logged
+  once per name) and not claimed again by this worker process, so another
+  deployment that knows the workflow can run it. It is not failed.
 - Exceptions inside a run never kill the worker. Engine errors that mean the
   run cannot continue (`LeaseLostError`) abandon the run. A
   `DivergenceError` completes the run as **failed** with error type
@@ -208,7 +220,8 @@ app.run_worker(
   DECISIONS). Storage errors are logged and the run is abandoned (it will be
   retried by lease expiry).
 - Logging uses the `logging` module, logger `"belaydb"`. Payloads (inputs,
-  results, errors' contents) are never logged.
+  results, and the message text of errors raised by user code) are never
+  logged; exception class names and workflow ids may be.
 
 ## 7. Async workflows and steps
 
@@ -217,7 +230,10 @@ app.run_worker(
   sync steps directly (they run inline on the loop thread; keep them short).
 - A sync workflow calling an async step raises `TypeError`.
 - `belaydb.sleep_async` in async workflows; `belaydb.sleep` there raises
-  `TypeError`. `belaydb.sleep_async` in a sync workflow raises `TypeError`.
+  `TypeError`. `belaydb.sleep_async` in a sync workflow raises `TypeError`
+  when awaited (it is an `async def`, so it cannot raise before).
+- Calling an async step outside a workflow returns the coroutine of the
+  plain function, which the caller awaits (no durability), like section 3.
 
 ## 8. Errors
 
