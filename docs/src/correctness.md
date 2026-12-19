@@ -78,5 +78,36 @@ matching its program. The same seed always replays the same run exactly.
 writes fenced off from workers that had lost their lease, no violation.
 Every CI run checks 40 seeds.
 
-**Not covered yet:** power loss inside the simulator (planned: a
-fault-injecting SQLite file layer), messages and timers (not built yet).
+Since M4 the simulator also runs durable sleeps (including zero-length),
+flaky steps with retry budgets, and backward wall-clock jumps. It checks G8 on
+every claim (a suspended run is never handed out before its deadline),
+checks that `next_wake_at` always equals the earliest pending deadline,
+checks retry counts and backoff bounds, and checks that writes with a lease
+given back on sleep, retry or completion are refused.
+
+**Result (M4):** two independent batches of 1,000 seeds (1-1000 by the
+agent that wrote the checks, 5001-6000 re-run separately): about 466,000
+engine calls each, ~2,700 suspending sleeps, ~2,800 scheduled retries, ~540
+retry budgets spent, ~9,600 backward clock jumps, ~8,500 refused stale-lease
+writes, no violation. To show the checks can fail, deliberate bugs were
+planted in the checker one at a time (a deadline recorded 1 ms late, a
+claim at exactly the deadline treated as early, the wrong outcome for a
+given-up step); each failed at the first seed.
+
+## 3. Model-based test of the engine API
+
+**Method.** A small in-memory reference model of the guarantees runs the
+same random sequence of operations as the real engine (start, claim,
+renew, release, record, lookup, complete, cancel, sleep, fail with several
+retry policies, time advancing and jumping backward, `next_wake_at`). Every
+result is compared, and after every operation the stored state is compared
+too: status, attempt and lease, full step history, failure counts and timers.
+
+**Result:** 2,000 random cases with no disagreement. Six deliberate bugs
+planted in the model one at a time (including "claim treats a timer due
+exactly now as not due", "a retry keeps the lease" and "complete keeps the
+timer") were each caught within 500 cases.
+
+**Not covered yet (sections 2 and 3):** power loss inside the simulator
+(planned: a fault-injecting SQLite file layer), messages (not built yet),
+wake-up latency after a deadline (depends on the SDK's polling, M5).

@@ -8,13 +8,14 @@ Decisions are logged in `DECISIONS.md` (agents' full entries in `decisions/`). M
 - **M2 Core state machine.** `Engine` with lease fencing; model-based property test.
 - **M3 part 1: seeded simulator.** `belaydb-sim::workload` with crashing workers, clock jumps, cancellation; checks G3/G6/G7/G10 and liveness. 1,000 seeds pass.
 - **M3 part 2: power-loss testing.** LazyFS in CI (`power-loss` workflow): 93,169 acknowledged writes survived 100 simulated power cuts with `synchronous=FULL`; negative control with `NORMAL` lost writes in 29/30 cuts. Results and limits in `docs/src/correctness.md`. **M3 complete.**
+- **M4 Timers and retries.** Durable sleep, retries with durable budgets and jittered backoff, `next_wake_at`; schema v2. Model test (2,000 cases) and simulator (2 × 1,000 seeds, incl. backward clock jumps) find no violations; both shown to catch planted bugs. Per-step timeouts moved to the SDK (D84). **M4 complete.**
 - **Agent work, merged:** crash-loop harness (`belaydb-crashtest`), docs site (`docs/`), Python packaging scaffold (`sdk/python`), storage benchmarks (`crates/belaydb-bench`, `bench/README.md`).
 - Workspace: 45 Rust tests + 4 Python tests; fmt and clippy `-D warnings` clean.
 
 ## Next (in order)
-1. **M4 Timers and retries**: durable sleep API (timers table already exists), retry with backoff + jitter, per-step timeouts, G8 tests (decide long-overdue timer handling first).
-2. **M5 Python SDK API** on top of the packaging scaffold.
-3. **M3 follow-ups** (smaller, from the correctness report's "not covered" list): torn-write faults with LazyFS `torn-op`/`torn-seq`; power cut during open (shorter minimum run time); fsync the parent directory when creating a new database file, with a test that shows the need.
+1. **M5 Python SDK API** on top of the packaging scaffold: decorators (`@workflow`, `@step`), a worker loop (claim, renew, run, sleep/retry handling, idle until `next_wake_at`), per-step timeouts (D84), asyncio support, examples.
+2. **M3 follow-ups** (from the correctness report's "not covered" list): torn-write faults with LazyFS; power cut during open; fsync the parent directory when creating a new database file, with a test that shows the need.
+3. **M6 Operator CLI** (list, inspect, cancel, retry).
 
 ## To investigate
 - Crash-loop throughput falls as restarts accumulate; check `Store::open` time and WAL size across restarts (ties to WAL checkpointing, PLAN §5.7).
@@ -25,4 +26,4 @@ Decisions are logged in `DECISIONS.md` (agents' full entries in `decisions/`). M
 - Nothing pending.
 
 ## Open questions
-- G8: handling of long-overdue timers after an outage. G5 in v0.1 or v0.2.
+- G5 (exactly-once transactional steps) in v0.1 or v0.2.
