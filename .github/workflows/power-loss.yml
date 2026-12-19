@@ -31,13 +31,18 @@ jobs:
     # silently alter the environment.
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    env:
-      LAZYFS_MOUNT: ${{ runner.temp }}/lazyfs.mnt
-      LAZYFS_ROOT: ${{ runner.temp }}/lazyfs.root
-      LAZYFS_FIFO: ${{ runner.temp }}/faults.fifo
-      LAZYFS_FIFO_COMPLETED: ${{ runner.temp }}/faults_completed.fifo
-      LAZYFS_LOG: ${{ runner.temp }}/lazyfs.log
     steps:
+      # The runner context is not available in job-level env, so the paths
+      # are derived from RUNNER_TEMP here and exported to later steps.
+      - name: Set LazyFS paths
+        run: |
+          {
+            echo "LAZYFS_MOUNT=$RUNNER_TEMP/lazyfs.mnt"
+            echo "LAZYFS_ROOT=$RUNNER_TEMP/lazyfs.root"
+            echo "LAZYFS_FIFO=$RUNNER_TEMP/faults.fifo"
+            echo "LAZYFS_FIFO_COMPLETED=$RUNNER_TEMP/faults_completed.fifo"
+            echo "LAZYFS_LOG=$RUNNER_TEMP/lazyfs.log"
+          } >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
