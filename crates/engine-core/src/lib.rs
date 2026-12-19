@@ -1,13 +1,22 @@
-//! Core of the durable execution engine.
+//! Core of the durable execution engine: the workflow state machine.
 //!
-//! Architecture rule: this crate never touches the real clock, randomness,
-//! the file system or threads' sleep directly. Everything nondeterministic
-//! comes in through the traits in [`clock`] and [`rng`], so the deterministic
-//! simulator (`engine-sim`) can drive it with fake time and seeded randomness.
-//! `clippy.toml` enforces this by disallowing the std calls that would bypass it.
+//! Architecture rule: nondeterminism enters only through the [`Clock`] and
+//! [`RandomSource`] traits, and storage only through `engine-storage`, so
+//! the deterministic simulator (`engine-sim`) can drive the engine with fake
+//! time and seeded randomness against real SQLite. `clippy.toml` bans the
+//! std calls that would bypass the traits. (DECISIONS D9, D33.)
 
 pub mod clock;
+mod engine;
+mod error;
 pub mod rng;
+mod types;
 
 pub use clock::{Clock, ManualClock, SystemClock};
+pub use engine::{Engine, EngineConfig};
+pub use error::{EngineError, EngineResult};
 pub use rng::{RandomSource, SplitMix64};
+pub use types::{
+    Lease, MAX_ID_LEN, Outcome, Payload, StartOutcome, WorkerId, WorkflowId, WorkflowInfo,
+    WorkflowStatus, step_idempotency_key,
+};

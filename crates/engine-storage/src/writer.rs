@@ -22,7 +22,7 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 
 use rusqlite::Connection;
 
-use crate::error::{StoreError, StoreResult};
+use crate::error::StoreError;
 
 /// Counters for observing group commit. Snapshot via [`crate::Store::stats`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -110,14 +110,14 @@ impl BatchFailure {
     }
 }
 
-pub(crate) struct TypedJob<R, F> {
+pub(crate) struct TypedJob<R, E, F> {
     f: Option<F>,
-    result: Option<StoreResult<R>>,
-    reply: SyncSender<StoreResult<R>>,
+    result: Option<Result<R, E>>,
+    reply: SyncSender<Result<R, E>>,
 }
 
-impl<R, F> TypedJob<R, F> {
-    pub(crate) fn new(f: F, reply: SyncSender<StoreResult<R>>) -> Self {
+impl<R, E, F> TypedJob<R, E, F> {
+    pub(crate) fn new(f: F, reply: SyncSender<Result<R, E>>) -> Self {
         Self {
             f: Some(f),
             result: None,
@@ -126,17 +126,18 @@ impl<R, F> TypedJob<R, F> {
     }
 }
 
-impl<R, F> Job for TypedJob<R, F>
+impl<R, E, F> Job for TypedJob<R, E, F>
 where
     R: Send + 'static,
-    F: FnOnce(&Connection) -> StoreResult<R> + Send + 'static,
+    E: From<StoreError> + Send + 'static,
+    F: FnOnce(&Connection) -> Result<R, E> + Send + 'static,
 {
     fn run(&mut self, conn: &Connection) -> RunStatus {
         let Some(f) = self.f.take() else {
             return RunStatus::Done;
         };
         if let Err(e) = conn.execute_batch("SAVEPOINT op") {
-            self.result = Some(Err(StoreError::from_sqlite(e)));
+            self.result = Some(Err(E::from(StoreError::from_sqlite(e))));
             return RunStatus::Poisoned;
         }
 
@@ -144,9 +145,9 @@ where
 
         // An operation must not end the surrounding transaction itself.
         if conn.is_autocommit() {
-            self.result = Some(Err(StoreError::TransactionFailed(
+            self.result = Some(Err(E::from(StoreError::TransactionFailed(
                 "a write operation ended the batch transaction itself".into(),
-            )));
+            ))));
             return RunStatus::Poisoned;
         }
 
@@ -155,7 +156,9 @@ where
             Ok(Err(e)) => (false, Err(e)),
             Err(panic) => (
                 false,
-                Err(StoreError::OperationPanicked(panic_message(&panic))),
+                Err(E::from(StoreError::OperationPanicked(panic_message(
+                    &panic,
+                )))),
             ),
         };
         let end = if keep {
@@ -175,10 +178,10 @@ where
             // Our own error wins: our changes were rolled back regardless.
             (Some(Err(e)), _) => Err(e),
             (Some(Ok(v)), Ok(())) => Ok(v),
-            (Some(Ok(_)) | None, Err(failure)) => Err(failure.to_error()),
-            (None, Ok(())) => Err(StoreError::TransactionFailed(
+            (Some(Ok(_)) | None, Err(failure)) => Err(E::from(failure.to_error())),
+            (None, Ok(())) => Err(E::from(StoreError::TransactionFailed(
                 "operation was not executed".into(),
-            )),
+            ))),
         };
         // The caller may have given up waiting; nothing to do then.
         let _ = self.reply.send(answer);

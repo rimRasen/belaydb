@@ -1,0 +1,556 @@
+//! The workflow state machine over the storage layer.
+//!
+//! Every state change runs as one write transaction on the store's writer
+//! thread, and reads "now" from the injected [`Clock`] *inside* that
+//! transaction, so lease checks use the time the change actually commits,
+//! not the time the request was queued.
+//!
+//! Recovery needs no special code path: a crashed worker stops renewing its
+//! lease, the lease expires, and the next `claim` picks the run up with a
+//! higher attempt number (fencing token). Everything the old worker might
+//! still try to write is rejected by the fencing check (G6).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use engine_storage::Store;
+use engine_storage::rusqlite::{Connection, OptionalExtension, params};
+
+use crate::clock::Clock;
+use crate::error::{EngineError, EngineResult};
+use crate::types::{
+    Lease, MAX_ID_LEN, Outcome, Payload, StartOutcome, WorkerId, WorkflowId, WorkflowInfo,
+    WorkflowStatus,
+};
+
+/// Engine tuning.
+#[derive(Debug, Clone)]
+pub struct EngineConfig {
+    /// How long a claim or renewal lasts. Workers should renew well before
+    /// this (e.g. at a third of it). Also bounds how long a crashed worker's
+    /// runs stay stuck before another worker takes them over.
+    pub lease_duration: Duration,
+}
+
+impl Default for EngineConfig {
+    fn default() -> Self {
+        Self {
+            lease_duration: Duration::from_secs(30),
+        }
+    }
+}
+
+/// Handle to the engine. Cheap to clone; share freely between threads.
+#[derive(Clone)]
+pub struct Engine {
+    store: Arc<Store>,
+    clock: Arc<dyn Clock>,
+    lease_ms: i64,
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("store", &self.store)
+            .field("lease_ms", &self.lease_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+fn to_i64(ms: u64) -> i64 {
+    i64::try_from(ms).unwrap_or(i64::MAX)
+}
+
+fn to_u64(ms: i64) -> u64 {
+    u64::try_from(ms).unwrap_or(0)
+}
+
+fn to_u32(v: i64, what: &str) -> EngineResult<u32> {
+    u32::try_from(v).map_err(|_| EngineError::Corrupt(format!("{what} out of range: {v}")))
+}
+
+fn validate_name(name: &str) -> EngineResult<()> {
+    if name.is_empty() || name.len() > MAX_ID_LEN || name.chars().any(char::is_control) {
+        return Err(EngineError::InvalidArgument(format!(
+            "name must be 1-{MAX_ID_LEN} bytes without control characters, got {name:?}"
+        )));
+    }
+    Ok(())
+}
+
+/// Lease row as stored, used by the fencing check.
+struct LeaseRow {
+    status: String,
+    owner: Option<String>,
+    attempt: i64,
+    expires: Option<i64>,
+}
+
+/// The fencing check (G6): the run must be pending, leased to this worker
+/// at this attempt, and the lease unexpired at `now`.
+fn check_lease(c: &Connection, lease: &Lease, now: i64) -> EngineResult<()> {
+    let row = c
+        .query_row(
+            "SELECT status, lease_owner, attempt, lease_expires_at_ms FROM workflows WHERE id = ?1",
+            params![lease.workflow_id.as_str()],
+            |r| {
+                Ok(LeaseRow {
+                    status: r.get(0)?,
+                    owner: r.get(1)?,
+                    attempt: r.get(2)?,
+                    expires: r.get(3)?,
+                })
+            },
+        )
+        .optional()?;
+    let Some(row) = row else {
+        return Err(EngineError::NotFound(lease.workflow_id.clone()));
+    };
+    let held = row.status == "pending"
+        && row.owner.as_deref() == Some(lease.owner.as_str())
+        && row.attempt == i64::from(lease.attempt)
+        && row.expires.is_some_and(|e| e > now);
+    if held {
+        Ok(())
+    } else {
+        Err(EngineError::LeaseLost {
+            workflow_id: lease.workflow_id.clone(),
+            attempt: lease.attempt,
+        })
+    }
+}
+
+fn payload_from(bytes: Option<Vec<u8>>, encoding: Option<String>) -> EngineResult<Option<Payload>> {
+    match (bytes, encoding) {
+        (Some(bytes), Some(encoding)) => Ok(Some(Payload { bytes, encoding })),
+        (None, None) => Ok(None),
+        _ => Err(EngineError::Corrupt(
+            "payload and encoding must be both set or both empty".into(),
+        )),
+    }
+}
+
+impl Engine {
+    /// Build an engine over an open store.
+    pub fn new(store: Arc<Store>, clock: Arc<dyn Clock>, config: EngineConfig) -> Self {
+        let lease_ms = i64::try_from(config.lease_duration.as_millis())
+            .unwrap_or(i64::MAX)
+            .max(1);
+        Self {
+            store,
+            clock,
+            lease_ms,
+        }
+    }
+
+    /// The underlying store.
+    pub fn store(&self) -> &Arc<Store> {
+        &self.store
+    }
+
+    /// Create a run, or report the existing one with this ID (G1, G2).
+    /// Once this returns `Started`, the run survives any crash (G1).
+    pub fn start_workflow(
+        &self,
+        id: &WorkflowId,
+        name: &str,
+        input: Option<Payload>,
+    ) -> EngineResult<StartOutcome> {
+        validate_name(name)?;
+        let (id, name, clock) = (id.clone(), name.to_owned(), Arc::clone(&self.clock));
+        self.store.write_with(move |c| {
+            let now = to_i64(clock.now_unix_ms());
+            let existing: Option<(String, String)> = c
+                .query_row(
+                    "SELECT name, status FROM workflows WHERE id = ?1",
+                    params![id.as_str()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if let Some((name, status)) = existing {
+                return Ok(StartOutcome::AlreadyExists {
+                    name,
+                    status: WorkflowStatus::from_db(&status)?,
+                });
+            }
+            let (bytes, encoding) = match &input {
+                Some(p) => (Some(p.bytes.as_slice()), Some(p.encoding.as_str())),
+                None => (None, None),
+            };
+            c.execute(
+                "INSERT INTO workflows (id, name, status, input, input_encoding, created_at_ms, updated_at_ms)
+                 VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?5)",
+                params![id.as_str(), name, bytes, encoding, now],
+            )?;
+            Ok(StartOutcome::Started)
+        })
+    }
+
+    /// Lease up to `limit` runnable runs to `worker`, oldest first.
+    ///
+    /// Runnable: pending, not leased (or lease expired), and not sleeping on
+    /// a future timer. Each claim increments the run's attempt number, which
+    /// is the fencing token for every later write under this lease.
+    pub fn claim(&self, worker: &WorkerId, limit: usize) -> EngineResult<Vec<Lease>> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        let (worker, clock, lease_ms) = (worker.clone(), Arc::clone(&self.clock), self.lease_ms);
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        self.store.write_with(move |c| {
+            let now = to_i64(clock.now_unix_ms());
+            let expires = now.saturating_add(lease_ms);
+            let mut select = c.prepare_cached(
+                "SELECT id, name, input, input_encoding, attempt FROM workflows w
+                 WHERE status = 'pending'
+                   AND (lease_expires_at_ms IS NULL OR lease_expires_at_ms <= ?1)
+                   AND NOT EXISTS (SELECT 1 FROM timers t
+                                   WHERE t.workflow_id = w.id AND t.wake_at_ms > ?1)
+                 ORDER BY created_at_ms, id
+                 LIMIT ?2",
+            )?;
+            type Row = (String, String, Option<Vec<u8>>, Option<String>, i64);
+            let rows: Vec<Row> = select
+                .query_map(params![now, limit], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?
+                .collect::<Result<_, _>>()?;
+
+            let mut update = c.prepare_cached(
+                "UPDATE workflows
+                 SET lease_owner = ?1, lease_expires_at_ms = ?2, attempt = attempt + 1, updated_at_ms = ?3
+                 WHERE id = ?4",
+            )?;
+            let mut leases = Vec::with_capacity(rows.len());
+            for (id, name, input, encoding, attempt) in rows {
+                update.execute(params![worker.as_str(), expires, now, id])?;
+                leases.push(Lease {
+                    workflow_id: WorkflowId::new(id)?,
+                    name,
+                    input: payload_from(input, encoding)?,
+                    owner: worker.clone(),
+                    attempt: to_u32(attempt + 1, "attempt")?,
+                    expires_at_ms: to_u64(expires),
+                });
+            }
+            Ok(leases)
+        })
+    }
+
+    /// Extend a lease the caller still holds. Returns the renewed lease.
+    pub fn renew(&self, lease: &Lease) -> EngineResult<Lease> {
+        let (lease, clock, lease_ms) = (lease.clone(), Arc::clone(&self.clock), self.lease_ms);
+        self.store.write_with(move |c| {
+            let now = to_i64(clock.now_unix_ms());
+            check_lease(c, &lease, now)?;
+            let expires = now.saturating_add(lease_ms);
+            c.execute(
+                "UPDATE workflows SET lease_expires_at_ms = ?1, updated_at_ms = ?2 WHERE id = ?3",
+                params![expires, now, lease.workflow_id.as_str()],
+            )?;
+            Ok(Lease {
+                expires_at_ms: to_u64(expires),
+                ..lease
+            })
+        })
+    }
+
+    /// Give a lease back early (e.g. graceful shutdown), so another worker
+    /// can claim the run without waiting for expiry.
+    pub fn release(&self, lease: &Lease) -> EngineResult<()> {
+        let (lease, clock) = (lease.clone(), Arc::clone(&self.clock));
+        self.store.write_with(move |c| {
+            let now = to_i64(clock.now_unix_ms());
+            check_lease(c, &lease, now)?;
+            c.execute(
+                "UPDATE workflows SET lease_owner = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?1
+                 WHERE id = ?2",
+                params![now, lease.workflow_id.as_str()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Look up the checkpoint at `index`. `name` is the step the code is
+    /// calling now; if history recorded a different step there, this fails
+    /// with [`EngineError::Divergence`] instead of returning it (G10).
+    /// `None` means the step has not finished yet and must be executed.
+    pub fn lookup_step(
+        &self,
+        workflow_id: &WorkflowId,
+        index: u32,
+        name: &str,
+    ) -> EngineResult<Option<Outcome>> {
+        type StepRow = (String, String, Option<Vec<u8>>, Option<String>);
+        let row: Option<StepRow> =
+            self.store.read(|c| {
+                Ok(c.query_row(
+                    "SELECT name, outcome, payload, encoding FROM steps WHERE workflow_id = ?1 AND idx = ?2",
+                    params![workflow_id.as_str(), index],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?)
+            })?;
+        let Some((recorded, outcome, payload, encoding)) = row else {
+            return Ok(None);
+        };
+        if recorded != name {
+            return Err(EngineError::Divergence {
+                workflow_id: workflow_id.clone(),
+                index,
+                recorded,
+                called: name.to_owned(),
+            });
+        }
+        let payload = payload_from(payload, encoding)?
+            .ok_or_else(|| EngineError::Corrupt("step checkpoint without payload".into()))?;
+        match outcome.as_str() {
+            "ok" => Ok(Some(Outcome::Ok(payload))),
+            "err" => Ok(Some(Outcome::Err(payload))),
+            other => Err(EngineError::Corrupt(format!(
+                "unknown step outcome {other:?}"
+            ))),
+        }
+    }
+
+    /// Save the checkpoint for step `index` (G3). Only the current lease
+    /// holder can do this (G6). Once it returns, the step never runs again
+    /// for this run.
+    pub fn record_step(
+        &self,
+        lease: &Lease,
+        index: u32,
+        name: &str,
+        outcome: Outcome,
+    ) -> EngineResult<()> {
+        validate_name(name)?;
+        let (lease, name, clock) = (lease.clone(), name.to_owned(), Arc::clone(&self.clock));
+        self.store.write_with(move |c| {
+            let now = to_i64(clock.now_unix_ms());
+            check_lease(c, &lease, now)?;
+            let existing: Option<String> = c
+                .query_row(
+                    "SELECT name FROM steps WHERE workflow_id = ?1 AND idx = ?2",
+                    params![lease.workflow_id.as_str(), index],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(recorded) = existing {
+                return Err(if recorded == name {
+                    EngineError::StepAlreadyRecorded {
+                        workflow_id: lease.workflow_id.clone(),
+                        index,
+                    }
+                } else {
+                    EngineError::Divergence {
+                        workflow_id: lease.workflow_id.clone(),
+                        index,
+                        recorded,
+                        called: name,
+                    }
+                });
+            }
+            let (kind, payload) = outcome.parts();
+            c.execute(
+                "INSERT INTO steps (workflow_id, idx, name, outcome, payload, encoding, finished_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    lease.workflow_id.as_str(),
+                    index,
+                    name,
+                    kind,
+                    payload.bytes,
+                    payload.encoding,
+                    now
+                ],
+            )?;
+            c.execute(
+                "UPDATE workflows SET updated_at_ms = ?1 WHERE id = ?2",
+                params![now, lease.workflow_id.as_str()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Finish the run with its final outcome (G7). Only the lease holder can.
+    pub fn complete(&self, lease: &Lease, outcome: Outcome) -> EngineResult<()> {
+        let (lease, clock) = (lease.clone(), Arc::clone(&self.clock));
+        self.store.write_with(move |c| {
+            let now = to_i64(clock.now_unix_ms());
+            check_lease(c, &lease, now)?;
+            let (kind, payload) = outcome.parts();
+            let status = if kind == "ok" {
+                WorkflowStatus::Completed
+            } else {
+                WorkflowStatus::Failed
+            };
+            c.execute(
+                "UPDATE workflows
+                 SET status = ?1, output = ?2, output_encoding = ?3,
+                     lease_owner = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?4
+                 WHERE id = ?5",
+                params![
+                    status.as_db(),
+                    payload.bytes,
+                    payload.encoding,
+                    now,
+                    lease.workflow_id.as_str()
+                ],
+            )?;
+            c.execute(
+                "DELETE FROM timers WHERE workflow_id = ?1",
+                params![lease.workflow_id.as_str()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Cancel a run. Needs no lease: any worker still executing it gets
+    /// `LeaseLost` on its next write. Cancelling an already-cancelled run
+    /// succeeds; cancelling a completed or failed run fails (G7).
+    pub fn cancel(&self, id: &WorkflowId) -> EngineResult<()> {
+        let (id, clock) = (id.clone(), Arc::clone(&self.clock));
+        self.store.write_with(move |c| {
+            let now = to_i64(clock.now_unix_ms());
+            let status: Option<String> = c
+                .query_row(
+                    "SELECT status FROM workflows WHERE id = ?1",
+                    params![id.as_str()],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let Some(status) = status else {
+                return Err(EngineError::NotFound(id));
+            };
+            match WorkflowStatus::from_db(&status)? {
+                WorkflowStatus::Cancelled => Ok(()),
+                WorkflowStatus::Pending => {
+                    c.execute(
+                        "UPDATE workflows
+                         SET status = 'cancelled', lease_owner = NULL, lease_expires_at_ms = NULL,
+                             updated_at_ms = ?1
+                         WHERE id = ?2",
+                        params![now, id.as_str()],
+                    )?;
+                    c.execute(
+                        "DELETE FROM timers WHERE workflow_id = ?1",
+                        params![id.as_str()],
+                    )?;
+                    Ok(())
+                }
+                finished => Err(EngineError::AlreadyFinished {
+                    workflow_id: id,
+                    status: finished,
+                }),
+            }
+        })
+    }
+
+    /// Current state of one run.
+    pub fn get(&self, id: &WorkflowId) -> EngineResult<Option<WorkflowInfo>> {
+        self.store
+            .read(|c| {
+                Ok(c.query_row(
+                    &format!("{INFO_SELECT} WHERE id = ?1"),
+                    params![id.as_str()],
+                    info_from_row,
+                )
+                .optional()?)
+            })?
+            .transpose()
+    }
+
+    /// Runs, newest first, optionally filtered by status.
+    pub fn list(
+        &self,
+        status: Option<WorkflowStatus>,
+        limit: usize,
+    ) -> EngineResult<Vec<WorkflowInfo>> {
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = self.store.read(|c| {
+            let mut st = c.prepare(&format!(
+                "{INFO_SELECT} WHERE (?1 IS NULL OR status = ?1)
+                 ORDER BY created_at_ms DESC, id DESC LIMIT ?2"
+            ))?;
+            let rows = st
+                .query_map(
+                    params![status.map(WorkflowStatus::as_db), limit],
+                    info_from_row,
+                )?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })?;
+        rows.into_iter().collect()
+    }
+
+    /// The recorded step history of a run, in index order.
+    pub fn history(&self, id: &WorkflowId) -> EngineResult<Vec<(u32, String, Outcome)>> {
+        type Row = (i64, String, String, Option<Vec<u8>>, Option<String>);
+        let rows: Vec<Row> = self.store.read(|c| {
+            let mut st = c.prepare(
+                "SELECT idx, name, outcome, payload, encoding FROM steps
+                 WHERE workflow_id = ?1 ORDER BY idx",
+            )?;
+            let rows = st
+                .query_map(params![id.as_str()], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })?;
+        rows.into_iter()
+            .map(|(idx, name, kind, payload, encoding)| {
+                let payload = payload_from(payload, encoding)?
+                    .ok_or_else(|| EngineError::Corrupt("step without payload".into()))?;
+                let outcome = match kind.as_str() {
+                    "ok" => Outcome::Ok(payload),
+                    "err" => Outcome::Err(payload),
+                    other => {
+                        return Err(EngineError::Corrupt(format!("unknown outcome {other:?}")));
+                    }
+                };
+                Ok((to_u32(idx, "step index")?, name, outcome))
+            })
+            .collect()
+    }
+}
+
+const INFO_SELECT: &str = "SELECT id, name, status, output, output_encoding, attempt, lease_owner,
+        lease_expires_at_ms, created_at_ms, updated_at_ms FROM workflows";
+
+/// Row mapper that defers domain validation: SQLite errors surface through
+/// rusqlite, domain errors through the inner `EngineResult`.
+fn info_from_row(
+    r: &engine_storage::rusqlite::Row<'_>,
+) -> engine_storage::rusqlite::Result<EngineResult<WorkflowInfo>> {
+    let id: String = r.get(0)?;
+    let name: String = r.get(1)?;
+    let status: String = r.get(2)?;
+    let output: Option<Vec<u8>> = r.get(3)?;
+    let output_encoding: Option<String> = r.get(4)?;
+    let attempt: i64 = r.get(5)?;
+    let lease_owner: Option<String> = r.get(6)?;
+    let lease_expires: Option<i64> = r.get(7)?;
+    let created: i64 = r.get(8)?;
+    let updated: i64 = r.get(9)?;
+    Ok((|| {
+        let status = WorkflowStatus::from_db(&status)?;
+        let payload = payload_from(output, output_encoding)?;
+        let outcome = match (status, payload) {
+            (WorkflowStatus::Completed, Some(p)) => Some(Outcome::Ok(p)),
+            (WorkflowStatus::Failed, Some(p)) => Some(Outcome::Err(p)),
+            _ => None,
+        };
+        Ok(WorkflowInfo {
+            id: WorkflowId::new(id)?,
+            name,
+            status,
+            outcome,
+            attempt: to_u32(attempt, "attempt")?,
+            lease_owner,
+            lease_expires_at_ms: lease_expires.map(to_u64),
+            created_at_ms: to_u64(created),
+            updated_at_ms: to_u64(updated),
+        })
+    })())
+}

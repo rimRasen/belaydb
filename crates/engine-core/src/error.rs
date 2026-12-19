@@ -1,0 +1,79 @@
+//! Engine errors.
+
+use crate::types::{WorkflowId, WorkflowStatus};
+use engine_storage::StoreError;
+
+/// Result alias for engine operations.
+pub type EngineResult<T> = Result<T, EngineError>;
+
+/// Everything the engine API can fail with.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum EngineError {
+    /// Storage failed. [`StoreError::is_retryable`] says whether to retry.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+
+    /// The caller's lease is no longer valid: it expired, another worker
+    /// claimed the run, or the run left the pending state (G6). The worker
+    /// must stop executing this run.
+    #[error("lease on workflow {workflow_id} is no longer held (attempt {attempt})")]
+    LeaseLost {
+        /// The run.
+        workflow_id: WorkflowId,
+        /// The attempt (fencing token) the caller held.
+        attempt: u32,
+    },
+
+    /// Workflow code called a different step than the one recorded at this
+    /// position: the code changed or is not deterministic (G10).
+    #[error(
+        "workflow {workflow_id} diverged at step {index}: history has {recorded:?}, code called {called:?}"
+    )]
+    Divergence {
+        /// The run.
+        workflow_id: WorkflowId,
+        /// Step position.
+        index: u32,
+        /// Step name stored in the history.
+        recorded: String,
+        /// Step name the code asked for now.
+        called: String,
+    },
+
+    /// This step position already has a checkpoint (G3).
+    #[error("step {index} of workflow {workflow_id} is already recorded")]
+    StepAlreadyRecorded {
+        /// The run.
+        workflow_id: WorkflowId,
+        /// Step position.
+        index: u32,
+    },
+
+    /// No run with this ID.
+    #[error("workflow {0} not found")]
+    NotFound(WorkflowId),
+
+    /// The run is in a terminal state and cannot change (G7).
+    #[error("workflow {workflow_id} is already {status:?}")]
+    AlreadyFinished {
+        /// The run.
+        workflow_id: WorkflowId,
+        /// Its terminal status.
+        status: WorkflowStatus,
+    },
+
+    /// An argument was invalid (empty ID, too long, ...).
+    #[error("invalid argument: {0}")]
+    InvalidArgument(String),
+
+    /// The database holds a value the engine never writes.
+    #[error("database holds unexpected data: {0}")]
+    Corrupt(String),
+}
+
+impl From<engine_storage::rusqlite::Error> for EngineError {
+    fn from(e: engine_storage::rusqlite::Error) -> Self {
+        EngineError::Store(StoreError::Sqlite(e))
+    }
+}

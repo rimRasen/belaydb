@@ -22,7 +22,7 @@ Full plan: `PLAN.md`. Current state and next task: `PROGRESS.md`. Promises we ma
 - Record every design or process decision in `DECISIONS.md`.
 
 ## Architecture rules (do not break)
-- `engine-core` does no I/O. Time only via `engine_core::Clock`, randomness only via `engine_core::RandomSource`. `clippy.toml` bans `SystemTime::now`, `Instant::now` and `thread::sleep` elsewhere. The only exemptions are the sanctioned implementations, marked with `#[allow(clippy::disallowed_methods)]` and a comment.
+- `engine-core` does I/O only through `engine-storage` (DECISIONS D33). Time only via `engine_core::Clock`, randomness only via `engine_core::RandomSource`. `clippy.toml` bans `SystemTime::now`, `Instant::now` and `thread::sleep` elsewhere. The only exemptions are the sanctioned implementations, marked with `#[allow(clippy::disallowed_methods)]` and a comment.
 - The Rust core never calls user code. SDKs run user functions and report results to the core (PLAN.md §5.2).
 - Payloads are opaque bytes plus an encoding tag; the core never interprets them.
 - No `unsafe` (workspace lint `unsafe_code = "forbid"`). Revisit only for the fault-injecting VFS, with a written justification.

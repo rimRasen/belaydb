@@ -87,12 +87,29 @@ impl Store {
         R: Send + 'static,
         F: FnOnce(&Connection) -> StoreResult<R> + Send + 'static,
     {
-        let sender = self.sender.as_ref().ok_or(StoreError::WriterStopped)?;
+        self.write_with(f)
+    }
+
+    /// Like [`Store::write`], but `f` may fail with the caller's own error
+    /// type. Any `Err` (including one converted from a storage failure)
+    /// rolls back `f`'s changes, exactly as with [`Store::write`].
+    pub fn write_with<R, E, F>(&self, f: F) -> Result<R, E>
+    where
+        R: Send + 'static,
+        E: From<StoreError> + Send + 'static,
+        F: FnOnce(&Connection) -> Result<R, E> + Send + 'static,
+    {
+        let sender = self
+            .sender
+            .as_ref()
+            .ok_or_else(|| E::from(StoreError::WriterStopped))?;
         let (reply_tx, reply_rx) = sync_channel(1);
         sender
-            .send(Box::new(TypedJob::new(f, reply_tx)))
-            .map_err(|_| StoreError::WriterStopped)?;
-        reply_rx.recv().map_err(|_| StoreError::WriterStopped)?
+            .send(Box::new(TypedJob::<R, E, F>::new(f, reply_tx)))
+            .map_err(|_| E::from(StoreError::WriterStopped))?;
+        reply_rx
+            .recv()
+            .map_err(|_| E::from(StoreError::WriterStopped))?
     }
 
     /// Run `f` on a read-only connection inside a read transaction, so all

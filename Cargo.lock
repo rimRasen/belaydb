@@ -64,6 +64,12 @@ version = "0.0.0"
 [[package]]
 name = "engine-core"
 version = "0.0.0"
+dependencies = [
+ "engine-storage",
+ "proptest",
+ "tempfile",
+ "thiserror",
+]
 
 [[package]]
 name = "engine-sim"
