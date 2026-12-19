@@ -208,3 +208,21 @@ The first CI run on GitHub passed on Linux, macOS and Windows (fmt, clippy, all 
 **D86. M4 testing split across two agents (you allowed sub-agents).** The core API (schema v2, `sleep`, `fail_step`, `next_wake_at`) was built and committed first by the lead, because both test extensions depend on it. Then two agents worked in parallel in separate worktrees on disjoint files: the seeded simulator (`decisions/sim-m4.md`, S1-S10) and the model-based test (`decisions/model-m4.md`, MM1-MM9). Both found no engine bugs. Because "no failures" could mean "checks not wired in", each agent also planted deliberate bugs in its own checker (3 in the simulator, 6 in the model), and every one was caught. The lead re-ran 1,000 seeds the agent had not used (5001-6000): no violations.
 
 **D87. Simulator now checks `next_wake_at()` for exact equality** with the earliest pending deadline (stricter than "never later"), and fences "zombie writes": writes with a lease the worker gave back on sleep, retry or completion must fail. Leases lost to expiry are excluded from that check on purpose: after a backward clock jump an expired, un-reclaimed lease can become valid again, which G6 allows.
+
+## Python SDK, M5 (2026-12-19)
+
+**D88. Contract first: `sdk/python/API.md` is the written spec of the public Python API,** committed before any SDK code. The SDK must behave as written; changing behaviour means changing the spec on purpose.
+
+**D89. Built by two agents that never see each other's work:** one implements the SDK from the spec, the other writes black-box acceptance tests, a real-process crash test, examples and the docs page from the same spec. Their tests run against the implementation only after both finish, so a failure exposes either an SDK bug or an ambiguous spec. Rejected: one author writing both (tests would share the implementation's blind spots).
+
+**D90. Native layer is thin and explicit (`belaydb._native`).** It exposes the engine nearly 1:1, with payloads as bytes plus an encoding tag, a `ManualClock` for tests, and Python exception classes per engine error (`LeaseLostError`, `DivergenceError`, ...). Every engine call releases the GIL, so a slow fsync never stalls other Python threads. Engine `InvalidArgument` maps to Python's `ValueError`. All SDK behaviour (decorators, replay, workers) lives in Python, where it's easier to read and change.
+
+**D91. Step identity is (call position, name), counting `sleep` calls too.** Results are returned decoded from JSON even on the first run, so the first run and every replay see the same value (a tuple becomes a list both times).
+
+**D92. Suspension unwinds workflow code with an internal `BaseException`,** so user code's `except Exception` can't swallow a sleep or retry. A bare `except:` would; that's documented, not enforced.
+
+**D93. Step timeouts only on `async def` steps;** on a plain `def` step `timeout=` is a `TypeError` at decoration. Python can't interrupt a thread, and a "timeout" that lets the function keep running would hide side effects. (Implements D84 for Python.)
+
+**D94. A divergence fails the run** (type `DivergenceError`) instead of retrying it forever. The run can't make progress with the deployed code; workflow versioning (M12) is the proper fix. Rejected: leaving it pending (endless re-claims every lease period, invisible to `result()`).
+
+**D95. Default retry policy is "no retry".** Retrying external side effects should be a decision, not a surprise; `belaydb.Retry(...)` opts in.
