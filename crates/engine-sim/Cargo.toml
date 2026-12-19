@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 engine-core.workspace = true
+engine-storage.workspace = true
+tempfile = "3.27.0"
 
 [lints]
 workspace = true

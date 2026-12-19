@@ -75,6 +75,12 @@ impl WorkerId {
     }
 }
 
+impl std::fmt::Display for WorkerId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
 /// Opaque user data plus the name of its encoding (e.g. "json"). The core
 /// never looks inside (DECISIONS D8).
 #[derive(Debug, Clone, PartialEq, Eq)]
