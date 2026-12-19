@@ -1,0 +1,230 @@
+# Python quickstart
+
+> **Status: pre-alpha.** The Python SDK is being built in milestone M5. There
+> is no release on PyPI yet and the API may still change. The contract this
+> page describes is `sdk/python/API.md` (v0.1); where they disagree, that
+> file wins.
+
+## Install (from source)
+
+You need Rust (see the root `Cargo.toml` for the minimum version) and Python
+3.11 or newer.
+
+Linux / macOS:
+
+```sh
+cd sdk/python
+python3 -m venv .venv
+. .venv/bin/activate
+pip install maturin pytest
+maturin develop          # builds the Rust engine and installs `belaydb`
+```
+
+Windows (PowerShell):
+
+```powershell
+cd sdk\python
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install maturin pytest
+maturin develop
+```
+
+On Windows, if a global `CC` environment variable points at gcc, remove it for
+the session first (`Remove-Item Env:CC`); it breaks the bundled SQLite build.
+
+## A first workflow
+
+```python
+import belaydb
+
+app = belaydb.App("orders.db")            # one SQLite file, created if missing
+
+@app.step(retry=belaydb.Retry(max_attempts=5, initial_backoff=1.0, max_backoff=60.0))
+def charge(order_id: str, cents: int) -> dict:
+    key = belaydb.idempotency_key()       # same on every retry of this step
+    return payments.charge(order_id, cents, idempotency_key=key)
+
+@app.step()
+def send_receipt(order_id: str, charge: dict) -> None:
+    email.send(order_id, charge["id"])
+
+@app.workflow()
+def process_order(order_id: str, cents: int) -> str:
+    receipt = charge(order_id, cents)
+    belaydb.sleep(3600)                   # durable: survives restarts
+    send_receipt(order_id, receipt["id"])
+    return receipt["id"]
+
+handle = app.start(process_order, "o-42", 1999, workflow_id="order-o-42")
+app.run_worker()                          # runs forever; see "Workers" below
+```
+
+`payments` and `email` stand for your own code. Runnable versions are in
+`sdk/python/examples/`: `order_flow.py` (steps, retry, sleep) and
+`async_agent.py` (an async workflow with a timed-out tool call).
+
+## The ideas in plain language
+
+**Workflow and steps.** A workflow is an ordinary function decorated with
+`@app.workflow()`. The functions it calls that do real work (API calls, LLM
+calls, database queries, reading the clock or random numbers) are steps,
+decorated with `@app.step()`. Both decorators are always written with
+parentheses.
+
+**Checkpoints.** When a step returns, its result is saved to the database
+before the workflow continues. Results must be JSON-serializable, and the
+workflow receives the value *as read back from JSON*, the first time as well
+as later: a tuple comes back as a list, dictionary keys become strings.
+
+**Replay.** After a crash, a restart or a sleep, the engine does not resume in
+the middle of your function. It runs the workflow function again from the
+top. Each step call first looks for a saved result at its position; if there
+is one, it returns that result without running the step. So finished steps
+are never repeated, but the code *between* steps does run again.
+
+**Why steps must be deterministic in order.** A step is identified by its
+position in the run (0, 1, 2, ..., counting sleeps too) and its name. On
+replay, the workflow must call the same steps in the same order, given the
+same input and step results. Anything that could change between runs (the
+clock, randomness, files, the network) belongs inside a step, so its value is
+saved and replayed. If a replay calls a different step than the history has,
+the engine detects it (a divergence) and fails the run instead of returning
+the wrong result. Renaming a step therefore breaks runs that already
+recorded it.
+
+**Suspension.** `belaydb.sleep(seconds)` saves a deadline and *suspends* the
+run: the worker stops executing it and moves on to other work. Nothing waits
+in memory, so the sleep survives a restart. After the deadline, any worker
+picks the run up again and replays it; the replayed `sleep` returns at once.
+A step waiting for its next retry is suspended the same way. Suspension
+works by unwinding your function with an internal exception that is not an
+`Exception`, so `except Exception:` in your workflow does not interfere. A
+bare `except:` (or `except BaseException:`) would catch it, so do not use one
+in workflow code.
+
+**Failures and retries.** If a step raises, its retry policy decides what
+happens. Without a `retry=` argument a step runs once. With
+`belaydb.Retry(max_attempts, initial_backoff, max_backoff)` it is tried up to
+`max_attempts` times in total, with exponentially growing, capped and jittered
+delays. When the attempts are used up, the failure is saved and
+`belaydb.StepError` is raised in the workflow (with `.step_name`,
+`.error_type`, `.message` and `.attempts`), on the first run and on every
+replay. Your workflow can catch it and carry on, or let it propagate, which
+fails the run.
+
+**At-least-once steps and idempotency keys.** A step whose result was not yet
+saved when the process died runs again on recovery. If the step talks to an
+external system, pass `belaydb.idempotency_key()` (stable for this step of
+this run, across retries and replays) so that system can ignore duplicates.
+
+**Timeouts.** `timeout=` works on `async def` steps only: the step is
+cancelled and the failure has the error type `TimeoutError`, which counts
+against the retry policy. On a plain `def` step it is refused when you
+decorate, because a Python thread cannot be stopped safely.
+
+**Outside a workflow**, calling a step just calls the function: no saving, no
+retries, no timeout. That keeps steps easy to unit test.
+
+## Starting and watching runs
+
+```python
+handle = app.start(process_order, "o-42", 1999, workflow_id="order-o-42")
+handle.status()        # "pending", "completed", "failed" or "cancelled"
+handle.result(timeout=60)   # waits; raises WorkflowFailedError / WorkflowCancelledError
+handle.history()       # saved steps: StepRecord(index, name, ok, value)
+handle.cancel()
+app.handle("order-o-42")    # a handle for an existing run
+```
+
+`app.start` only records the run; a worker executes it. Starting an id that
+already exists does not start a second run: you get a handle to the existing
+one (or `WorkflowConflictError` if that id belongs to a different workflow).
+Leave `workflow_id` out to get a random one.
+
+## Workers
+
+```python
+app.run_worker()                      # forever
+app.run_worker(until_idle=True)       # until nothing is left to do now
+app.run_worker(stop=event)            # until a threading.Event is set
+```
+
+A worker claims runnable runs (up to `concurrency`, default 4), executes
+them, and polls again (`poll_interval`, default 1 second, or sooner if a
+sleeping run is due). Sync workflows run in a thread pool; async workflows run
+on one event loop owned by the worker. An exception in one run never stops
+the worker. Several workers, in one process or several, can share one
+database file. While a run executes, its lease is renewed in the background;
+if a worker dies, another one takes the run over once the lease
+(`App(lease_seconds=30)`) expires.
+
+`until_idle=True` returns when nothing is runnable and nothing is executing,
+even if some runs are sleeping until later. It is meant for scripts and tests.
+
+## Async
+
+```python
+@app.step(timeout=10)
+async def ask_model(prompt: str) -> str: ...
+
+@app.workflow()
+async def agent(question: str) -> str:
+    answer = await ask_model(question)
+    await belaydb.sleep_async(5)
+    return answer
+```
+
+Async workflows await async steps and may call sync steps directly (keep
+those short: they run on the event loop's thread). Use `belaydb.sleep_async`
+in async workflows and `belaydb.sleep` in sync ones; mixing them, or calling
+an async step from a sync workflow, raises `TypeError`.
+
+## Testing with a manual clock
+
+Pass a `ManualClock` to make all engine time (sleep deadlines, retry delays,
+leases) move only when your test moves it:
+
+```python
+def test_order(tmp_path):
+    clock = belaydb.ManualClock()
+    app = belaydb.App(tmp_path / "t.db", clock=clock)
+    # ... define workflows and steps on `app` ...
+    handle = app.start(process_order, "o-1", 100)
+    app.run_worker(until_idle=True)     # runs until the 1-hour sleep
+    assert handle.status() == "pending"
+    clock.advance(3600)
+    app.run_worker(until_idle=True)     # wakes it and finishes
+    assert handle.status() == "completed"
+```
+
+`clock.set(ms)` jumps to an absolute time (also backwards) and
+`clock.now_ms()` reads it. A `ManualClock` belongs to one `App`.
+
+## Durability settings
+
+`App(path, synchronous="full")` is the default and the setting the
+[guarantees](guarantees.md) assume. `synchronous="normal"` is faster but may
+lose the last committed steps on power loss (not on a process crash); opening
+an `App` with it emits a `belaydb.DurabilityWarning`. Databases on network
+file systems are refused with `belaydb.StorageError`.
+
+## Errors
+
+Every public error derives from `belaydb.BelayError`: `StorageError`,
+`NotFoundError`, `AlreadyFinishedError`, `WorkflowConflictError`,
+`WorkflowFailedError`, `WorkflowCancelledError`, `StepError`,
+`DivergenceError`, `NotInWorkflowError` (sleep outside a workflow),
+`NotInStepError` (`idempotency_key()` outside a step) and `LeaseLostError`.
+
+## Current limitations (v0.1)
+
+- No messages or signals, child workflows, queues, workflow versioning, cron
+  schedules or custom serializers: arguments and results are JSON.
+- Calling one workflow function directly from another runs it inline as plain
+  code; it is not a child workflow.
+- Timeouts only on `async def` steps.
+- Exactly-once effects in external systems are not something any engine can
+  promise; use `belaydb.idempotency_key()`.
+- Pre-alpha: nothing is published to PyPI yet, and the API may change before
+  v0.1.

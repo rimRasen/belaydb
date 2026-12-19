@@ -2,6 +2,7 @@
 
 [Introduction](introduction.md)
 
+- [Python quickstart](python.md)
 - [Concepts](concepts.md)
 - [Guarantees](guarantees.md)
 - [Correctness report](correctness.md)
