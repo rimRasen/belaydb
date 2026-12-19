@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use belaydb_core::{
-    Engine, EngineConfig, EngineError, Lease, ManualClock, Outcome, Payload, StartOutcome,
-    WorkerId, WorkflowId, WorkflowStatus,
+    Engine, EngineConfig, EngineError, FailOutcome, Lease, ManualClock, Outcome, Payload,
+    RetryPolicy, SleepOutcome, SplitMix64, StartOutcome, WorkerId, WorkflowId, WorkflowStatus,
 };
 use belaydb_storage::rusqlite::params;
 use belaydb_storage::{Store, StoreConfig};
@@ -352,6 +352,295 @@ fn invalid_arguments_are_rejected() {
         Err(EngineError::InvalidArgument(_))
     ));
     assert!(Payload::new(vec![1], "").is_err());
+}
+
+fn started_and_claimed(f: &Fixture, id: &str) -> Lease {
+    f.engine.start_workflow(&wid(id), "flow", None).unwrap();
+    claim_one(f, "w")
+}
+
+/// G8: a durable sleep suspends the run, gives the lease back, is never
+/// claimable before its deadline, and is claimable from the deadline on.
+#[test]
+fn g8_sleep_suspends_until_deadline() {
+    let f = fixture();
+    let lease = started_and_claimed(&f, "wf");
+    let out = f
+        .engine
+        .sleep(&lease, 0, "nap", Duration::from_secs(60))
+        .unwrap();
+    assert_eq!(
+        out,
+        SleepOutcome::Sleeping {
+            wake_at_ms: T0 + 60_000
+        }
+    );
+    // Lease given back: the sleeping worker can no longer write.
+    assert!(matches!(
+        f.engine.record_step(&lease, 1, "s", Outcome::Ok(json("1"))),
+        Err(EngineError::LeaseLost { .. })
+    ));
+    assert_eq!(f.engine.next_wake_at().unwrap(), Some(T0 + 60_000));
+
+    f.clock.advance(Duration::from_millis(59_999));
+    assert!(
+        f.engine.claim(&worker("w2"), 5).unwrap().is_empty(),
+        "woke early"
+    );
+    f.clock.advance(Duration::from_millis(1));
+    let resumed = claim_one(&f, "w2");
+    assert_eq!(resumed.attempt, 2);
+    assert_eq!(
+        f.engine.next_wake_at().unwrap(),
+        None,
+        "timer cleared on claim"
+    );
+
+    // Replay reaches the same sleep: it is over now.
+    assert_eq!(
+        f.engine
+            .sleep(&resumed, 0, "nap", Duration::from_secs(60))
+            .unwrap(),
+        SleepOutcome::Elapsed
+    );
+    f.engine
+        .record_step(&resumed, 1, "after", Outcome::Ok(json("1")))
+        .unwrap();
+}
+
+/// G8 survives a restart: the deadline is stored, not held in memory.
+#[test]
+fn g8_sleep_survives_reopen() {
+    let f = fixture();
+    let lease = started_and_claimed(&f, "wf");
+    f.engine
+        .sleep(&lease, 0, "nap", Duration::from_secs(10))
+        .unwrap();
+    drop(f.engine);
+    let engine = engine_at(&f.path, &f.clock);
+    assert!(engine.claim(&worker("w"), 1).unwrap().is_empty());
+    f.clock.advance(Duration::from_secs(10));
+    assert_eq!(engine.claim(&worker("w"), 1).unwrap().len(), 1);
+}
+
+/// G8 uses wall-clock time: a backward clock jump delays waking, it never
+/// makes it early.
+#[test]
+fn g8_backward_clock_jump_never_wakes_early() {
+    let f = fixture();
+    let lease = started_and_claimed(&f, "wf");
+    f.engine
+        .sleep(&lease, 0, "nap", Duration::from_secs(10))
+        .unwrap();
+    f.clock.advance(Duration::from_secs(20)); // past the deadline...
+    f.clock.set_wall_ms(T0 + 5_000); // ...then the wall clock is corrected back
+    assert!(f.engine.claim(&worker("w"), 1).unwrap().is_empty());
+    f.clock.set_wall_ms(T0 + 10_000);
+    assert_eq!(f.engine.claim(&worker("w"), 1).unwrap().len(), 1);
+}
+
+#[test]
+fn zero_sleep_is_recorded_and_does_not_suspend() {
+    let f = fixture();
+    let lease = started_and_claimed(&f, "wf");
+    assert_eq!(
+        f.engine.sleep(&lease, 0, "nap", Duration::ZERO).unwrap(),
+        SleepOutcome::Elapsed
+    );
+    // Still holding the lease, and the sleep is in the history.
+    f.engine
+        .record_step(&lease, 1, "next", Outcome::Ok(json("1")))
+        .unwrap();
+    assert_eq!(f.engine.history(&wid("wf")).unwrap().len(), 2);
+}
+
+/// G10 covers sleeps too: a different step where the sleep was recorded is
+/// a divergence.
+#[test]
+fn g10_sleep_divergence_is_detected() {
+    let f = fixture();
+    let lease = started_and_claimed(&f, "wf");
+    f.engine
+        .record_step(&lease, 0, "fetch", Outcome::Ok(json("1")))
+        .unwrap();
+    assert!(matches!(
+        f.engine.sleep(&lease, 0, "nap", Duration::from_secs(1)),
+        Err(EngineError::Divergence { .. })
+    ));
+}
+
+fn retry_policy(max: u32) -> RetryPolicy {
+    RetryPolicy {
+        max_attempts: max,
+        initial_backoff: Duration::from_secs(1),
+        max_backoff: Duration::from_secs(8),
+    }
+}
+
+/// Retries back off, survive crashes (the failure count is durable), and
+/// after `max_attempts` failures the error becomes the step's outcome.
+#[test]
+fn retries_back_off_and_give_up_after_max_attempts() {
+    let f = fixture();
+    let policy = retry_policy(3);
+    let mut lease = started_and_claimed(&f, "wf");
+
+    for failure in 1..=2u32 {
+        let out = f
+            .engine
+            .fail_step(&lease, 0, "charge", json("\"timeout\""), &policy)
+            .unwrap();
+        let FailOutcome::RetryScheduled {
+            failures,
+            wake_at_ms,
+        } = out
+        else {
+            panic!("expected a retry, got {out:?}");
+        };
+        assert_eq!(failures, failure);
+        // Equal jitter: between half and all of 1 s * 2^(failure-1).
+        let full = 1_000u64 << (failure - 1);
+        let waited = wake_at_ms - current_ms(&f);
+        assert!(
+            (full / 2..=full).contains(&waited),
+            "failure {failure}: waited {waited} ms, expected {}..={full}",
+            full / 2
+        );
+        assert!(
+            f.engine.claim(&worker("w"), 1).unwrap().is_empty(),
+            "retried early"
+        );
+        f.clock.advance(Duration::from_millis(waited));
+        lease = claim_one(&f, "w");
+        assert_eq!(f.engine.lookup_step(&wid("wf"), 0, "charge").unwrap(), None);
+    }
+
+    // Third failure spends the budget: recorded as the step's error outcome.
+    assert_eq!(
+        f.engine
+            .fail_step(&lease, 0, "charge", json("\"timeout\""), &policy)
+            .unwrap(),
+        FailOutcome::GaveUp { attempts: 3 }
+    );
+    assert_eq!(
+        f.engine.lookup_step(&wid("wf"), 0, "charge").unwrap(),
+        Some(Outcome::Err(json("\"timeout\"")))
+    );
+    // Lease kept: the workflow continues with the error.
+    f.engine
+        .record_step(&lease, 1, "notify", Outcome::Ok(json("1")))
+        .unwrap();
+}
+
+fn current_ms(f: &Fixture) -> u64 {
+    use belaydb_core::Clock;
+    f.clock.now_unix_ms()
+}
+
+/// A success after failures records how many executions it took, and the
+/// failure count is cleared.
+#[test]
+fn success_after_retry_records_attempts() {
+    let f = fixture();
+    let lease = started_and_claimed(&f, "wf");
+    let FailOutcome::RetryScheduled { wake_at_ms, .. } = f
+        .engine
+        .fail_step(&lease, 0, "charge", json("1"), &retry_policy(5))
+        .unwrap()
+    else {
+        panic!("expected retry")
+    };
+    f.clock
+        .advance(Duration::from_millis(wake_at_ms - current_ms(&f)));
+    let lease = claim_one(&f, "w");
+    f.engine
+        .record_step(&lease, 0, "charge", Outcome::Ok(json("2")))
+        .unwrap();
+    let attempts: i64 = f
+        .engine
+        .store()
+        .read(|c| {
+            Ok(c.query_row(
+                "SELECT attempts FROM steps WHERE workflow_id = 'wf' AND idx = 0",
+                [],
+                |r| r.get(0),
+            )?)
+        })
+        .unwrap();
+    assert_eq!(attempts, 2);
+    let left: i64 = f
+        .engine
+        .store()
+        .read(|c| Ok(c.query_row("SELECT count(*) FROM step_failures", [], |r| r.get(0))?))
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+/// A failure under a different name at the same index is a divergence, and
+/// a stale worker cannot report failures (G6).
+#[test]
+fn fail_step_checks_divergence_and_lease() {
+    let f = fixture();
+    let lease = started_and_claimed(&f, "wf");
+    f.engine
+        .fail_step(&lease, 0, "charge", json("1"), &retry_policy(5))
+        .unwrap();
+    // The lease was given back when the retry was scheduled.
+    assert!(matches!(
+        f.engine
+            .fail_step(&lease, 0, "charge", json("1"), &retry_policy(5)),
+        Err(EngineError::LeaseLost { .. })
+    ));
+    f.clock.advance(Duration::from_secs(10));
+    let lease = claim_one(&f, "w");
+    assert!(matches!(
+        f.engine
+            .fail_step(&lease, 0, "refund", json("1"), &retry_policy(5)),
+        Err(EngineError::Divergence { .. })
+    ));
+    assert!(matches!(
+        f.engine.fail_step(
+            &lease,
+            0,
+            "charge",
+            json("1"),
+            &RetryPolicy {
+                max_attempts: 0,
+                ..retry_policy(1)
+            }
+        ),
+        Err(EngineError::InvalidArgument(_))
+    ));
+}
+
+/// The same seed gives the same retry delays (simulator replays rely on it).
+#[test]
+fn retry_jitter_is_seed_deterministic() {
+    let delays = |seed| {
+        let f = fixture();
+        let engine = f.engine.clone().with_rng(SplitMix64::from_seed(seed));
+        let lease = started_and_claimed(&f, "wf");
+        match engine
+            .fail_step(&lease, 0, "s", json("1"), &retry_policy(5))
+            .unwrap()
+        {
+            FailOutcome::RetryScheduled { wake_at_ms, .. } => wake_at_ms,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(delays(1), delays(1));
+}
+
+/// Cancelling a sleeping run clears its timer.
+#[test]
+fn cancel_clears_timer() {
+    let f = fixture();
+    let lease = started_and_claimed(&f, "wf");
+    f.engine
+        .sleep(&lease, 0, "nap", Duration::from_secs(60))
+        .unwrap();
+    f.engine.cancel(&wid("wf")).unwrap();
+    assert_eq!(f.engine.next_wake_at().unwrap(), None);
 }
 
 mod model {

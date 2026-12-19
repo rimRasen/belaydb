@@ -225,6 +225,94 @@ pub struct WorkflowInfo {
     pub updated_at_ms: u64,
 }
 
+/// How a failing step is retried (M4). Delays grow exponentially:
+/// attempt n waits about `initial_backoff * 2^(n-1)`, capped at
+/// `max_backoff`, with "equal jitter": half the delay is fixed and half is
+/// random, so a retry is never immediate but many failing runs still spread
+/// out instead of retrying in lockstep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetryPolicy {
+    /// Total executions allowed, including the first. 1 = never retry.
+    pub max_attempts: u32,
+    /// Base delay before the first retry.
+    pub initial_backoff: std::time::Duration,
+    /// Upper bound on any single delay.
+    pub max_backoff: std::time::Duration,
+}
+
+impl RetryPolicy {
+    /// Never retry: the first failure is final.
+    pub fn no_retry() -> Self {
+        Self {
+            max_attempts: 1,
+            initial_backoff: std::time::Duration::ZERO,
+            max_backoff: std::time::Duration::ZERO,
+        }
+    }
+
+    pub(crate) fn validate(&self) -> EngineResult<()> {
+        if self.max_attempts == 0 {
+            return Err(EngineError::InvalidArgument(
+                "retry policy max_attempts must be at least 1".into(),
+            ));
+        }
+        if self.max_backoff < self.initial_backoff {
+            return Err(EngineError::InvalidArgument(
+                "retry policy max_backoff must be >= initial_backoff".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Delay before the retry that follows failure number `failures`
+    /// (1-based), with `jitter` drawn uniformly from `0..=1_000_000`.
+    pub(crate) fn delay_ms(&self, failures: u32, jitter: u64) -> u64 {
+        let initial = u64::try_from(self.initial_backoff.as_millis()).unwrap_or(u64::MAX);
+        let cap = u64::try_from(self.max_backoff.as_millis()).unwrap_or(u64::MAX);
+        let shift = failures.saturating_sub(1).min(63);
+        let full = initial.saturating_mul(1u64 << shift).min(cap);
+        let half = full / 2;
+        let spread = full - half;
+        // jitter/1e6 of the random half, computed without floating point.
+        let random =
+            u64::try_from(u128::from(spread) * u128::from(jitter) / 1_000_000).unwrap_or(spread);
+        half + random
+    }
+}
+
+/// Result of [`crate::Engine::sleep`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SleepOutcome {
+    /// The sleep is over (or had zero length): continue the workflow.
+    Elapsed,
+    /// The run is now suspended until `wake_at_ms` and its lease was given
+    /// back. The worker must stop executing it; any worker resumes it after
+    /// the deadline (G8).
+    Sleeping {
+        /// Wall-clock deadline, ms since the Unix epoch.
+        wake_at_ms: u64,
+    },
+}
+
+/// Result of [`crate::Engine::fail_step`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FailOutcome {
+    /// The step will be retried. The run is suspended until `wake_at_ms`
+    /// and its lease was given back: the worker must stop executing it.
+    RetryScheduled {
+        /// Failures of this step so far.
+        failures: u32,
+        /// Earliest time of the next attempt, ms since the Unix epoch.
+        wake_at_ms: u64,
+    },
+    /// The retry budget is spent. The error is now the step's recorded
+    /// outcome (`Outcome::Err`) and the workflow continues with it.
+    GaveUp {
+        /// Total executions of the step.
+        attempts: u32,
+    },
+}
+
 /// Stable idempotency key for one step of one run (G4). Same value on every
 /// retry of that step, different for every other step. Length-prefixed so no
 /// choice of workflow ID can collide with another (ID, index) pair.
@@ -254,6 +342,38 @@ mod tests {
         // Naive "id:index" would make ("a:1", 2) and ("a", "1:2") look alike.
         assert_ne!(step_idempotency_key(&a, 2), step_idempotency_key(&b, 12));
         assert_ne!(step_idempotency_key(&a, 2), "a:1:2");
+    }
+
+    fn policy(max: u32, initial_ms: u64, cap_ms: u64) -> RetryPolicy {
+        RetryPolicy {
+            max_attempts: max,
+            initial_backoff: std::time::Duration::from_millis(initial_ms),
+            max_backoff: std::time::Duration::from_millis(cap_ms),
+        }
+    }
+
+    #[test]
+    fn backoff_doubles_caps_and_jitters_within_bounds() {
+        let p = policy(10, 100, 1_000);
+        // jitter 0 = lower bound (half), jitter max = full delay.
+        assert_eq!(p.delay_ms(1, 0), 50);
+        assert_eq!(p.delay_ms(1, 1_000_000), 100);
+        assert_eq!(p.delay_ms(2, 1_000_000), 200);
+        assert_eq!(p.delay_ms(3, 1_000_000), 400);
+        assert_eq!(p.delay_ms(5, 1_000_000), 1_000); // capped
+        assert_eq!(p.delay_ms(64, 0), 500); // no overflow on huge counts
+        for j in [0, 1, 499_999, 1_000_000] {
+            let d = p.delay_ms(4, j);
+            assert!((400..=800).contains(&d), "{d}");
+        }
+    }
+
+    #[test]
+    fn retry_policy_is_validated() {
+        assert!(policy(0, 1, 1).validate().is_err());
+        assert!(policy(3, 10, 5).validate().is_err());
+        assert!(policy(1, 0, 0).validate().is_ok());
+        assert!(RetryPolicy::no_retry().validate().is_ok());
     }
 
     #[test]

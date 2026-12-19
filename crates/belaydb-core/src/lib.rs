@@ -13,10 +13,10 @@ pub mod rng;
 mod types;
 
 pub use clock::{Clock, ManualClock, SystemClock};
-pub use engine::{Engine, EngineConfig};
+pub use engine::{Engine, EngineConfig, SLEEP_ENCODING};
 pub use error::{EngineError, EngineResult};
 pub use rng::{RandomSource, SplitMix64};
 pub use types::{
-    Lease, MAX_ID_LEN, Outcome, Payload, StartOutcome, WorkerId, WorkflowId, WorkflowInfo,
-    WorkflowStatus, step_idempotency_key,
+    FailOutcome, Lease, MAX_ID_LEN, Outcome, Payload, RetryPolicy, SleepOutcome, StartOutcome,
+    WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus, step_idempotency_key,
 };

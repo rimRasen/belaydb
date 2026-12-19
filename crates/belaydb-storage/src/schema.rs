@@ -68,6 +68,24 @@ const MIGRATIONS: &[&str] = &[
 
     CREATE INDEX timers_by_wake ON timers (wake_at_ms);
     "#,
+    // v2: durable failure counts for retried steps (M4).
+    //
+    // A row exists only while a step has failed and is waiting to be
+    // retried; it is deleted when the step finally records an outcome. It
+    // has to be durable: a retry budget that reset on every crash would let
+    // a crash loop retry a step forever.
+    r#"
+    CREATE TABLE step_failures (
+        workflow_id         TEXT    NOT NULL REFERENCES workflows (id) ON DELETE CASCADE,
+        idx                 INTEGER NOT NULL CHECK (idx >= 0),
+        name                TEXT    NOT NULL,
+        failures            INTEGER NOT NULL CHECK (failures >= 1),
+        last_error          BLOB,
+        last_error_encoding TEXT,
+        updated_at_ms       INTEGER NOT NULL,
+        PRIMARY KEY (workflow_id, idx)
+    ) STRICT, WITHOUT ROWID;
+    "#,
 ];
 
 /// Check ownership and bring the schema up to [`SCHEMA_VERSION`].
@@ -121,4 +139,50 @@ fn migrate_in_tx(conn: &Connection, path: &std::path::Path) -> StoreResult<()> {
         conn.execute_batch(&format!("PRAGMA user_version = {}", i + 1))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tables(conn: &Connection) -> Vec<String> {
+        let mut st = conn
+            .prepare("SELECT name FROM sqlite_schema WHERE type = 'table' ORDER BY name")
+            .unwrap_or_else(|e| panic!("{e}"));
+        st.query_map([], |r| r.get(0))
+            .unwrap_or_else(|e| panic!("{e}"))
+            .collect::<Result<_, _>>()
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// A database written by an older engine (here: schema v1) is upgraded
+    /// in place, keeping its data.
+    #[test]
+    fn upgrades_v1_database_keeping_data() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let path = dir.path().join("v1.db");
+        let conn = Connection::open(&path).unwrap_or_else(|e| panic!("{e}"));
+        conn.execute_batch(&format!(
+            "PRAGMA application_id = {APPLICATION_ID}; {} PRAGMA user_version = 1;
+             INSERT INTO workflows (id, name, status, created_at_ms, updated_at_ms)
+             VALUES ('old', 'flow', 'pending', 0, 0);",
+            MIGRATIONS[0]
+        ))
+        .unwrap_or_else(|e| panic!("{e}"));
+        assert!(!tables(&conn).contains(&"step_failures".to_string()));
+
+        migrate(&conn, &path).unwrap_or_else(|e| panic!("{e}"));
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(version, SCHEMA_VERSION);
+        assert!(tables(&conn).contains(&"step_failures".to_string()));
+        let kept: i64 = conn
+            .query_row("SELECT count(*) FROM workflows WHERE id = 'old'", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(kept, 1);
+    }
 }

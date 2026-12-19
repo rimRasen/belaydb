@@ -9,8 +9,14 @@
 //! lease, the lease expires, and the next `claim` picks the run up with a
 //! higher attempt number (fencing token). Everything the old worker might
 //! still try to write is rejected by the fencing check (G6).
+//!
+//! Durable sleep and retries (M4) reuse that machinery: a suspended run has a
+//! row in `timers`, `claim` skips runs with a timer in the future, and
+//! suspending gives the lease back. So "wake up" is just "become claimable
+//! again", and no deadline can fire early, whatever happens to the worker
+//! that set it (G8).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use belaydb_storage::Store;
@@ -18,10 +24,15 @@ use belaydb_storage::rusqlite::{Connection, OptionalExtension, params};
 
 use crate::clock::Clock;
 use crate::error::{EngineError, EngineResult};
+use crate::rng::{RandomSource, SplitMix64};
 use crate::types::{
-    Lease, MAX_ID_LEN, Outcome, Payload, StartOutcome, WorkerId, WorkflowId, WorkflowInfo,
-    WorkflowStatus,
+    FailOutcome, Lease, MAX_ID_LEN, Outcome, Payload, RetryPolicy, SleepOutcome, StartOutcome,
+    WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus,
 };
+
+/// Encoding tag of the checkpoint a durable sleep records. Its bytes are the
+/// wake-up deadline in ms since the epoch, as decimal text.
+pub const SLEEP_ENCODING: &str = "belaydb.sleep";
 
 /// Engine tuning.
 #[derive(Debug, Clone)]
@@ -45,6 +56,9 @@ impl Default for EngineConfig {
 pub struct Engine {
     store: Arc<Store>,
     clock: Arc<dyn Clock>,
+    /// Retry jitter. Behind a trait like the clock, so a simulator seed
+    /// fixes every delay (DECISIONS D9).
+    rng: Arc<Mutex<Box<dyn RandomSource>>>,
     lease_ms: i64,
 }
 
@@ -120,6 +134,112 @@ fn check_lease(c: &Connection, lease: &Lease, now: i64) -> EngineResult<()> {
     }
 }
 
+/// Check that nothing is recorded at `index` yet, and return how many times
+/// this step has already failed. A finished step or a failure recorded
+/// under a different name is an error (G3, G10).
+fn ensure_slot_free(c: &Connection, wf: &WorkflowId, index: u32, name: &str) -> EngineResult<u32> {
+    let existing: Option<String> = c
+        .query_row(
+            "SELECT name FROM steps WHERE workflow_id = ?1 AND idx = ?2",
+            params![wf.as_str(), index],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(recorded) = existing {
+        return Err(if recorded == name {
+            EngineError::StepAlreadyRecorded {
+                workflow_id: wf.clone(),
+                index,
+            }
+        } else {
+            EngineError::Divergence {
+                workflow_id: wf.clone(),
+                index,
+                recorded,
+                called: name.to_owned(),
+            }
+        });
+    }
+    let failed: Option<(String, i64)> = c
+        .query_row(
+            "SELECT name, failures FROM step_failures WHERE workflow_id = ?1 AND idx = ?2",
+            params![wf.as_str(), index],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match failed {
+        None => Ok(0),
+        Some((recorded, _)) if recorded != name => Err(EngineError::Divergence {
+            workflow_id: wf.clone(),
+            index,
+            recorded,
+            called: name.to_owned(),
+        }),
+        Some((_, failures)) => to_u32(failures, "failures"),
+    }
+}
+
+/// Write the checkpoint for `index` and clear its failure count.
+fn insert_checkpoint(
+    c: &Connection,
+    wf: &WorkflowId,
+    index: u32,
+    name: &str,
+    outcome: &Outcome,
+    attempts: u32,
+    now: i64,
+) -> EngineResult<()> {
+    let (kind, payload) = outcome.parts();
+    c.execute(
+        "INSERT INTO steps (workflow_id, idx, name, outcome, payload, encoding, attempts, finished_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            wf.as_str(),
+            index,
+            name,
+            kind,
+            payload.bytes,
+            payload.encoding,
+            attempts.max(1),
+            now
+        ],
+    )?;
+    c.execute(
+        "DELETE FROM step_failures WHERE workflow_id = ?1 AND idx = ?2",
+        params![wf.as_str(), index],
+    )?;
+    c.execute(
+        "UPDATE workflows SET updated_at_ms = ?1 WHERE id = ?2",
+        params![now, wf.as_str()],
+    )?;
+    Ok(())
+}
+
+/// Suspend the run until `wake_at`: add a timer and give the lease back.
+/// Not claimable again before the deadline (G8).
+fn suspend(
+    c: &Connection,
+    wf: &WorkflowId,
+    index: u32,
+    wake_at: i64,
+    now: i64,
+) -> EngineResult<()> {
+    c.execute(
+        "INSERT OR REPLACE INTO timers (workflow_id, idx, wake_at_ms) VALUES (?1, ?2, ?3)",
+        params![wf.as_str(), index, wake_at],
+    )?;
+    c.execute(
+        "UPDATE workflows SET lease_owner = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?1
+         WHERE id = ?2",
+        params![now, wf.as_str()],
+    )?;
+    Ok(())
+}
+
+fn duration_ms(d: Duration) -> i64 {
+    i64::try_from(d.as_millis()).unwrap_or(i64::MAX)
+}
+
 fn payload_from(bytes: Option<Vec<u8>>, encoding: Option<String>) -> EngineResult<Option<Payload>> {
     match (bytes, encoding) {
         (Some(bytes), Some(encoding)) => Ok(Some(Payload { bytes, encoding })),
@@ -139,8 +259,15 @@ impl Engine {
         Self {
             store,
             clock,
+            rng: Arc::new(Mutex::new(Box::new(SplitMix64::from_entropy()))),
             lease_ms,
         }
+    }
+
+    /// Use `rng` for retry jitter (the simulator passes a seeded one).
+    pub fn with_rng(mut self, rng: impl RandomSource + 'static) -> Self {
+        self.rng = Arc::new(Mutex::new(Box::new(rng)));
+        self
     }
 
     /// The underlying store.
@@ -222,8 +349,13 @@ impl Engine {
                  WHERE id = ?4",
             )?;
             let mut leases = Vec::with_capacity(rows.len());
+            // Every timer of a claimable run is due (claim skips runs with a
+            // future timer), so they have done their job.
+            let mut clear_timers =
+                c.prepare_cached("DELETE FROM timers WHERE workflow_id = ?1")?;
             for (id, name, input, encoding, attempt) in rows {
                 update.execute(params![worker.as_str(), expires, now, id])?;
+                clear_timers.execute(params![id])?;
                 leases.push(Lease {
                     workflow_id: WorkflowId::new(id)?,
                     name,
@@ -328,48 +460,156 @@ impl Engine {
         self.store.write_with(move |c| {
             let now = to_i64(clock.now_unix_ms());
             check_lease(c, &lease, now)?;
-            let existing: Option<String> = c
-                .query_row(
-                    "SELECT name FROM steps WHERE workflow_id = ?1 AND idx = ?2",
-                    params![lease.workflow_id.as_str(), index],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            if let Some(recorded) = existing {
-                return Err(if recorded == name {
-                    EngineError::StepAlreadyRecorded {
-                        workflow_id: lease.workflow_id.clone(),
-                        index,
-                    }
-                } else {
-                    EngineError::Divergence {
-                        workflow_id: lease.workflow_id.clone(),
-                        index,
-                        recorded,
-                        called: name,
-                    }
-                });
+            let failures = ensure_slot_free(c, &lease.workflow_id, index, &name)?;
+            insert_checkpoint(
+                c,
+                &lease.workflow_id,
+                index,
+                &name,
+                &outcome,
+                failures.saturating_add(1),
+                now,
+            )
+        })
+    }
+
+    /// Durable sleep at step `index` (G8).
+    ///
+    /// The first call records the deadline (now + `duration`) as the step's
+    /// checkpoint, suspends the run and gives the lease back: the worker must
+    /// stop and the run becomes claimable again once the deadline has passed.
+    /// When the workflow is replayed, the same call finds the checkpoint and
+    /// returns [`SleepOutcome::Elapsed`]. A zero duration records the step and
+    /// returns `Elapsed` without suspending.
+    pub fn sleep(
+        &self,
+        lease: &Lease,
+        index: u32,
+        name: &str,
+        duration: Duration,
+    ) -> EngineResult<SleepOutcome> {
+        validate_name(name)?;
+        let (lease, name, clock) = (lease.clone(), name.to_owned(), Arc::clone(&self.clock));
+        self.store.write_with(move |c| {
+            let now = to_i64(clock.now_unix_ms());
+            check_lease(c, &lease, now)?;
+            match ensure_slot_free(c, &lease.workflow_id, index, &name) {
+                Ok(_) => {}
+                // Replay after waking: the sleep is already in the history.
+                Err(EngineError::StepAlreadyRecorded { .. }) => return Ok(SleepOutcome::Elapsed),
+                Err(e) => return Err(e),
             }
-            let (kind, payload) = outcome.parts();
+            let wake_at = now.saturating_add(duration_ms(duration));
+            let marker = Payload {
+                bytes: wake_at.to_string().into_bytes(),
+                encoding: SLEEP_ENCODING.to_owned(),
+            };
+            insert_checkpoint(
+                c,
+                &lease.workflow_id,
+                index,
+                &name,
+                &Outcome::Ok(marker),
+                1,
+                now,
+            )?;
+            if wake_at <= now {
+                return Ok(SleepOutcome::Elapsed);
+            }
+            suspend(c, &lease.workflow_id, index, wake_at, now)?;
+            Ok(SleepOutcome::Sleeping {
+                wake_at_ms: to_u64(wake_at),
+            })
+        })
+    }
+
+    /// Report that step `index` failed with `error`.
+    ///
+    /// The failure count is durable, so a crash does not reset the retry
+    /// budget. While attempts remain, the run is suspended until the backoff
+    /// delay has passed and the lease is given back; the step then runs again
+    /// on whichever worker claims the run. Once `policy.max_attempts`
+    /// executions have failed, the error becomes the step's recorded outcome
+    /// ([`Outcome::Err`]) and the workflow continues with it.
+    pub fn fail_step(
+        &self,
+        lease: &Lease,
+        index: u32,
+        name: &str,
+        error: Payload,
+        policy: &RetryPolicy,
+    ) -> EngineResult<FailOutcome> {
+        validate_name(name)?;
+        policy.validate()?;
+        let (lease, name, clock, rng, policy) = (
+            lease.clone(),
+            name.to_owned(),
+            Arc::clone(&self.clock),
+            Arc::clone(&self.rng),
+            policy.clone(),
+        );
+        self.store.write_with(move |c| {
+            let now = to_i64(clock.now_unix_ms());
+            check_lease(c, &lease, now)?;
+            let failures = ensure_slot_free(c, &lease.workflow_id, index, &name)?.saturating_add(1);
+            if failures >= policy.max_attempts {
+                insert_checkpoint(
+                    c,
+                    &lease.workflow_id,
+                    index,
+                    &name,
+                    &Outcome::Err(error),
+                    failures,
+                    now,
+                )?;
+                return Ok(FailOutcome::GaveUp { attempts: failures });
+            }
             c.execute(
-                "INSERT INTO steps (workflow_id, idx, name, outcome, payload, encoding, finished_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO step_failures
+                   (workflow_id, idx, name, failures, last_error, last_error_encoding, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                 ON CONFLICT (workflow_id, idx) DO UPDATE SET
+                   failures = excluded.failures, last_error = excluded.last_error,
+                   last_error_encoding = excluded.last_error_encoding,
+                   updated_at_ms = excluded.updated_at_ms",
                 params![
                     lease.workflow_id.as_str(),
                     index,
                     name,
-                    kind,
-                    payload.bytes,
-                    payload.encoding,
+                    failures,
+                    error.bytes,
+                    error.encoding,
                     now
                 ],
             )?;
-            c.execute(
-                "UPDATE workflows SET updated_at_ms = ?1 WHERE id = ?2",
-                params![now, lease.workflow_id.as_str()],
-            )?;
-            Ok(())
+            let jitter = rng
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .next_below(1_000_001);
+            let delay = to_i64(policy.delay_ms(failures, jitter));
+            let wake_at = now.saturating_add(delay);
+            suspend(c, &lease.workflow_id, index, wake_at, now)?;
+            Ok(FailOutcome::RetryScheduled {
+                failures,
+                wake_at_ms: to_u64(wake_at),
+            })
         })
+    }
+
+    /// Earliest timer deadline among unfinished runs, if any: when a worker
+    /// that found nothing to claim should look again. May be in the past
+    /// (that run is claimable now).
+    pub fn next_wake_at(&self) -> EngineResult<Option<u64>> {
+        let min: Option<i64> = self.store.read(|c| {
+            Ok(c.query_row(
+                "SELECT min(t.wake_at_ms) FROM timers t
+                 JOIN workflows w ON w.id = t.workflow_id
+                 WHERE w.status = 'pending'",
+                [],
+                |r| r.get(0),
+            )?)
+        })?;
+        Ok(min.map(to_u64))
     }
 
     /// Finish the run with its final outcome (G7). Only the lease holder can.
@@ -399,6 +639,10 @@ impl Engine {
             )?;
             c.execute(
                 "DELETE FROM timers WHERE workflow_id = ?1",
+                params![lease.workflow_id.as_str()],
+            )?;
+            c.execute(
+                "DELETE FROM step_failures WHERE workflow_id = ?1",
                 params![lease.workflow_id.as_str()],
             )?;
             Ok(())
@@ -434,6 +678,10 @@ impl Engine {
                     )?;
                     c.execute(
                         "DELETE FROM timers WHERE workflow_id = ?1",
+                        params![id.as_str()],
+                    )?;
+                    c.execute(
+                        "DELETE FROM step_failures WHERE workflow_id = ?1",
                         params![id.as_str()],
                     )?;
                     Ok(())
