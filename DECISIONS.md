@@ -101,3 +101,25 @@ Every decision made on the project, newest section last. Each entry: what, why, 
 **D43. Model-based testing.** A ~100-line in-memory reference model of the guarantees runs random sequences of start/claim/advance-time/record/lookup/complete/cancel/renew/release against both the model and the real engine, comparing every result and the stored state after every operation (64 cases of up to 80 operations per run).
 
 **D44. Not in M2, by design:** step parallelism rules (whether step N+1 may be recorded before N), retries/backoff and timers API (M4), messages (M8). The schema already has the timers table and `claim` already skips sleeping runs.
+
+## Made by the parallel agents (2026-12-19), reviewed and merged by the lead
+
+Full entries, with reasons and rejected options, are in `decisions/`: `crashtest.md` (C1-C11), `docs.md` (DOC1-DOC12), `python-sdk.md` (PY1-PY10), `bench.md`. The ones that matter most:
+
+**D45 (C2, C4). Crash test counts only writes the process acknowledged** (printed after `Store::write` returned), and each restart uses a fresh id range so committed-but-unacknowledged rows never collide.
+
+**D46 (C6, C9). The crash test proves durability under process kill only, not power loss.** A kill keeps the OS cache, so it would pass even with `synchronous=NORMAL`. Proving fsync behaviour needs the planned fault-injecting file layer (M3).
+
+**D47 (PY1, PY3). Python bindings: PyO3 0.30 with the stable ABI (one wheel per OS covers CPython 3.9+), built with maturin.** Package name `engine` is a placeholder and is very likely taken on PyPI; it must change before any publish.
+
+**D48 (PY6). The Python crate has no Rust test binary;** it is tested from Python (pytest) against the built wheel.
+
+**D49 (DOC2, DOC6). The docs include the guarantees spec verbatim (one source of truth) and describe storage from the code, not from the plan.**
+
+**D50 (DOC8). Security reports go through GitHub private advisories.** Code of Conduct adopts Contributor Covenant 2.1 by reference; its contact email is a placeholder for you to fill.
+
+**D51. Merge process.** Each agent worked in its own worktree on `agent/*`; the lead reviewed the diff, merged with `--no-ff`, resolved the one expected conflict (two new workspace members), and re-ran fmt, clippy and the full test suite on the merged result before committing.
+
+**D52. Worktrees live at short paths (`%TEMP%\eng-wt\*`).** The app's automatic worktrees failed because this session's folder path is too long for git on Windows.
+
+**D53. Async model settled: the core is synchronous.** Engine calls block until their transaction commits; SDKs provide async APIs by running core calls off the event loop. Rejected: an async (tokio) core, which would force a runtime on every user and complicate the bindings.

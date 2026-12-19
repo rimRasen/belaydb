@@ -46,25 +46,32 @@ own language and reports results back. This keeps the foreign-function
 interface (FFI) thin and avoids Rust having to call Python or JavaScript
 callbacks.
 
-Planned core API (a sketch; it will change during M2):
+The core API as built in M2 (`engine_core::Engine`; every call is one
+transaction):
 
 ```text
-start_workflow(id, name, input, options) -> Started | AlreadyExists(status)
-claim_runnable(worker_id, lease_ms, limit) -> [WorkflowHandle]
-get_step(workflow_id, index) -> Some(checkpoint) | None
-record_step(workflow_id, index, name, outcome)          // outcome = Ok(bytes) | Err(bytes)
-sleep_until(workflow_id, index, wake_at)
-send(dest_workflow_id, topic, payload, idempotency_key)
-recv(workflow_id, index, topic, timeout)
-complete_workflow(id, outcome) / cancel_workflow(id)
-heartbeat(worker_id)  // extends leases
-list / inspect / gc (operator APIs)
+start_workflow(id, name, input)       -> Started | AlreadyExists { name, status }   (G1, G2)
+claim(worker, limit)                  -> [Lease]   oldest runnable first; attempt += 1
+renew(lease) / release(lease)         extend or give back a lease                    (G6)
+lookup_step(workflow_id, index, name) -> None | Some(outcome) | Divergence           (G10)
+record_step(lease, index, name, outcome)                                             (G3, G6)
+complete(lease, outcome)              final Ok or Err outcome                        (G7)
+cancel(workflow_id)                   no lease needed; idempotent
+get / list / history                  operator reads
 ```
 
-A typical run, from the SDK's point of view: claim a runnable workflow,
-call the user's function, and for every step call ask the core for a
-checkpoint (`get_step`); if there is none, run the step and `record_step` the
-outcome; finally `complete_workflow`.
+Planned later: durable sleep and retries (M4), messages (M8).
+
+A typical run, from the SDK's point of view: `claim` a run, call the user's
+function, and for every step call ask the core for a checkpoint
+(`lookup_step`); if there is none, run the step and `record_step` the
+outcome; finally `complete`. Renew the lease well before it expires.
+
+**Recovery is lease expiry.** A crashed worker stops renewing; its lease
+expires; the next `claim` hands the run to another worker with a higher
+attempt number. That number is a fencing token: every write under a lease
+checks it in the same transaction, so the old worker can never write again,
+whatever any clock says.
 
 ## Payloads are opaque
 
@@ -87,12 +94,13 @@ be stored elsewhere and referenced.
 
 This part exists today; see [Storage design](storage.md).
 
-## Async story (open decision)
+## Async story
 
-The recommendation is a synchronous Rust core on its own threads, with SDKs
-exposing async APIs (Python `asyncio`, Node promises) that wait on those
-threads. That avoids forcing the tokio runtime on users and keeps the FFI
-simple. It is to be settled during M2.
+Decided in M2: the Rust core is synchronous (its calls block until the
+transaction commits) and runs SQLite on its own threads. SDKs expose async
+APIs (Python `asyncio`, Node promises) by running core calls off the event
+loop. This avoids forcing the tokio runtime on users and keeps the FFI
+simple.
 
 ## Determinism traits
 
@@ -120,7 +128,7 @@ date) and a `SplitMix64` from one seed, so one number reproduces a whole run.
 
 ## Other rules the code follows
 
-- `engine-core` does no I/O; it reaches the outside world only through traits.
+- `engine-core` reaches the outside world only through `engine-storage` and the two traits.
 - No `unsafe` code (`unsafe_code = "forbid"` for the whole workspace). The
   only planned exception is the fault-injecting VFS, which will need a written
   justification.
@@ -134,13 +142,14 @@ Crate names use the placeholder prefix `engine-` until the project is named.
 
 | Path | Purpose | State |
 |---|---|---|
-| `crates/engine-core` | Engine logic, no I/O except through traits. Today: `Clock`, `RandomSource` | Traits done; state machine in M2 |
+| `crates/engine-core` | `Engine` state machine, `Clock`, `RandomSource` | Done (M2) |
 | `crates/engine-storage` | SQLite schema, migrations, writer thread, readers | Done (M1) |
 | `crates/engine-sim` | Deterministic simulator and fault-injecting VFS. Today: `SimEnv` | Scaffold; filled in M3 |
 | `crates/engine-cli` | Operator CLI (list, inspect, cancel, retry) | Placeholder; M6 |
-| `sdk/python` | PyO3 bindings and Pythonic API | Placeholder; M5 |
+| `crates/engine-crashtest` | Real-process kill loop checking acknowledged writes survive | Done |
+| `sdk/python` | PyO3 bindings and Pythonic API | Packaging scaffold done; API in M5 |
 | `sdk/typescript` | napi-rs bindings and TypeScript API | Placeholder; M9 |
-| `spec/` | Guarantees spec (optionally a TLA+ model later) | Draft v0 |
+| `spec/` | Guarantees spec (optionally a TLA+ model later) | Draft v1 |
 | `docs/` | This book | — |
 
 Planned later: `bench/` (benchmarks with published method) and `examples/`
