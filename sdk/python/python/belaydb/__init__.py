@@ -1,8 +1,50 @@
-"""Rigor-first durable execution on SQLite (Python SDK, pre-alpha).
+"""Rigor-first durable execution on SQLite (Python SDK).
 
-Only a packaging scaffold so far: the workflow API arrives in milestone M5.
+The contract is ``sdk/python/API.md``. ``belaydb._native`` holds the Rust
+engine bindings and is not public API.
 """
 
-from belaydb._native import sqlite_version, version
+from belaydb._app import App, StepRecord, WorkflowHandle
+from belaydb._errors import (
+    AlreadyFinishedError,
+    BelayError,
+    DivergenceError,
+    DurabilityWarning,
+    LeaseLostError,
+    NotFoundError,
+    NotInStepError,
+    NotInWorkflowError,
+    StepError,
+    StorageError,
+    WorkflowCancelledError,
+    WorkflowConflictError,
+    WorkflowFailedError,
+)
+from belaydb._native import ManualClock, sqlite_version, version
+from belaydb._runtime import Retry, idempotency_key, sleep, sleep_async
 
-__all__ = ["sqlite_version", "version"]
+__all__ = [
+    "AlreadyFinishedError",
+    "App",
+    "BelayError",
+    "DivergenceError",
+    "DurabilityWarning",
+    "LeaseLostError",
+    "ManualClock",
+    "NotFoundError",
+    "NotInStepError",
+    "NotInWorkflowError",
+    "Retry",
+    "StepError",
+    "StepRecord",
+    "StorageError",
+    "WorkflowCancelledError",
+    "WorkflowConflictError",
+    "WorkflowFailedError",
+    "WorkflowHandle",
+    "idempotency_key",
+    "sleep",
+    "sleep_async",
+    "sqlite_version",
+    "version",
+]
