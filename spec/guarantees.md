@@ -33,6 +33,10 @@ This is the contract the engine makes. Every guarantee gets at least one test th
 | G10 | Divergence detection | If on resume a step call's name differs from the name recorded at that index, the engine raises a divergence error and never returns another step's outcome. |
 | G11 | Unsupported setups are loud | Configurations that void G1/G3 (A1–A3) produce a warning or refusal at open time, never silent acceptance. |
 
+## How each is tested
+
+See the correctness report (`docs/src/correctness.md`). G1 and G3 are tested under process crash on three OSes and under simulated power loss (LazyFS, Linux) with a negative control; G3, G6, G7 and G10 by the seeded simulator and the model-based test; G2 and G11 by unit tests.
+
 ## Not guaranteed (stated so nobody assumes otherwise)
 
 - Exactly-once effects in external systems. Use the G4 idempotency key.

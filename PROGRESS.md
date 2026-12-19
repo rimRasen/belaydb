@@ -7,13 +7,14 @@ Decisions are logged in `DECISIONS.md` (agents' full entries in `decisions/`). M
 - **M1 Storage layer.** Writer thread with group commit, savepoints, migrations, refusals.
 - **M2 Core state machine.** `Engine` with lease fencing; model-based property test.
 - **M3 part 1: seeded simulator.** `belaydb-sim::workload` with crashing workers, clock jumps, cancellation; checks G3/G6/G7/G10 and liveness. 1,000 seeds pass.
+- **M3 part 2: power-loss testing.** LazyFS in CI (`power-loss` workflow): 93,169 acknowledged writes survived 100 simulated power cuts with `synchronous=FULL`; negative control with `NORMAL` lost writes in 29/30 cuts. Results and limits in `docs/src/correctness.md`. **M3 complete.**
 - **Agent work, merged:** crash-loop harness (`belaydb-crashtest`), docs site (`docs/`), Python packaging scaffold (`sdk/python`), storage benchmarks (`crates/belaydb-bench`, `bench/README.md`).
 - Workspace: 45 Rust tests + 4 Python tests; fmt and clippy `-D warnings` clean.
 
 ## Next (in order)
-1. **M3 part 2: power-loss testing.** Either a fault-injecting SQLite VFS (needs `unsafe` with a written justification, D-entry required) or LazyFS on Linux CI. Recommendation: LazyFS first (no unsafe, tests the real OS path), VFS later for Windows/macOS.
-2. **M4 Timers and retries**: durable sleep API (timers table already exists), retry with backoff + jitter, per-step timeouts, G8 tests.
-3. **M5 Python SDK API** on top of the packaging scaffold.
+1. **M4 Timers and retries**: durable sleep API (timers table already exists), retry with backoff + jitter, per-step timeouts, G8 tests (decide long-overdue timer handling first).
+2. **M5 Python SDK API** on top of the packaging scaffold.
+3. **M3 follow-ups** (smaller, from the correctness report's "not covered" list): torn-write faults with LazyFS `torn-op`/`torn-seq`; power cut during open (shorter minimum run time); fsync the parent directory when creating a new database file, with a test that shows the need.
 
 ## To investigate
 - Crash-loop throughput falls as restarts accumulate; check `Store::open` time and WAL size across restarts (ties to WAL checkpointing, PLAN §5.7).

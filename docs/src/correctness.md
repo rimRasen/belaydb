@@ -1,0 +1,82 @@
+# Correctness report
+
+This page records what has been tested, how, what it found, and what it does
+**not** cover. It grows with each milestone. Every result here comes from a
+test in the repository that anyone can rerun; numbers are from the CI run
+named next to them.
+
+## 1. Durability under process crash and power loss (storage layer)
+
+**Claim tested:** guarantees G1 (durable start) and G3 (checkpoint
+durability) at the storage layer: once a write is acknowledged, it survives a
+crash.
+
+**Method.** A separate process (`crash-writer`) writes rows from four threads
+at once, so writes are grouped into shared transactions (group commit). It
+prints each row's id only after the engine acknowledged the write. The test
+kills it at a seeded random moment (SIGKILL / TerminateProcess), then checks
+that every printed id is in the database and that `PRAGMA integrity_check`
+passes.
+
+| Fault | How it is simulated | Test | Result |
+|---|---|---|---|
+| Process crash | Kill the writer; the OS cache survives | `crash_loop.rs` (every CI run, Linux/macOS/Windows) | Every acknowledged write present; up to 200 kills and ~22,000 ids per run |
+| Power loss | Kill the writer, then [LazyFS](https://github.com/dsrhaslab/lazyfs) drops every write that was not fsynced (`lazyfs::clear-cache`) | `power_loss.rs` (`power-loss` workflow, Linux) | **93,169 acknowledged ids survived 100 simulated power cuts** with `synchronous=FULL` (CI run 50515570410, 2026-12-19) |
+
+**Negative control.** The same power-loss loop with `synchronous=NORMAL`,
+which does not fsync each commit, **must** lose writes; the workflow fails if
+it doesn't. In the run above it lost acknowledged writes in 29 of 30
+iterations (for example 178 of 1,393 in the first). This shows the harness
+can see lost writes, so the passing `FULL` result is evidence, not an
+artefact of a test that cannot fail.
+
+**Not covered yet**, stated so nobody reads more into the result:
+
+- **Disks that lie about fsync** (assumption A1). LazyFS models an honest
+  disk. A drive or VM that acknowledges fsync early can lose acknowledged
+  writes, and no test here can detect that.
+- **Directory entries.** LazyFS does not document whether it models losing a
+  newly created file's directory entry (which needs an fsync of the
+  directory). So durability of a brand-new database *file* on its very first
+  write is not shown by this test.
+- **Torn and reordered writes.** `clear-cache` drops unsynced data cleanly.
+  LazyFS can also tear individual writes (`torn-op`, `torn-seq`); those
+  faults are not injected yet.
+- **Crash during open.** In the power-loss runs no writer was cut before its
+  first acknowledged write, so a power cut during open or the first migration
+  was not exercised (the process-crash test does cover it).
+- **macOS and Windows** power loss. LazyFS is Linux only.
+- **The engine layer.** These tests write rows through the storage layer.
+  Engine-level faults (crashing workers, leases, clock jumps) are covered by
+  the deterministic simulator, which does not simulate power loss.
+
+**Rerun it.** Locally on Linux with LazyFS mounted (see the
+`power-loss` workflow for the exact setup):
+
+```text
+LAZYFS_MOUNT=... LAZYFS_FIFO=... LAZYFS_FIFO_COMPLETED=... \
+POWERLOSS_ITERATIONS=100 POWERLOSS_SEED=<seed> \
+cargo test -p belaydb-crashtest --test power_loss -- --ignored --test-threads=1
+```
+
+Each run prints its seed. The seed fixes how long each writer runs before
+the cut; exactly which instruction the cut lands on depends on the OS
+scheduler, so a seed narrows a failure down but cannot replay it exactly.
+
+## 2. Engine logic under crashes, clock jumps and cancellation
+
+**Claim tested:** G3, G6, G7, G10 and liveness at the engine layer.
+
+**Method.** The seeded simulator (`belaydb-sim`) drives the engine with
+simulated workers that crash at random points, including after a step's
+side effect but before its checkpoint, plus forward clock jumps, lease
+expiry and cancellation. A checker verifies every guarantee after every call,
+and after a fault-free drain checks that every run finished with a history
+matching its program. The same seed always replays the same run exactly.
+
+**Result:** 1,000 seeds, 203,000 engine calls, 11,605 injected crashes, 8,409
+writes fenced off from workers that had lost their lease, no violation.
+Every CI run checks 40 seeds.
+
+**Not covered yet:** power loss inside the simulator (planned: a
+fault-injecting SQLite file layer), messages and timers (not built yet).
