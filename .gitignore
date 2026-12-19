@@ -8,6 +8,12 @@
 *.sqlite-shm
 .venv/
 __pycache__/
+.pytest_cache/
+*.pyd
+*.so
+*.pdb
+# maturin build outputs
+/sdk/python/dist/
 node_modules/
 .DS_Store
 docs/book/

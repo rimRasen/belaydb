@@ -7,6 +7,7 @@ members = [
     "crates/engine-sim",
     "crates/engine-cli",
     "crates/engine-crashtest",
+    "sdk/python",
 ]
 
 [workspace.package]
