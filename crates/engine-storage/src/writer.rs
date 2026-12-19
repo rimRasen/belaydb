@@ -1,0 +1,269 @@
+//! The single writer thread and group commit.
+//!
+//! SQLite allows one writer at a time. Instead of many threads fighting over
+//! the lock, one thread owns the write connection and callers send it
+//! operations. The thread takes every operation already queued (up to
+//! `max_batch`), runs them in ONE transaction, commits once, and only then
+//! answers each caller. One fsync is shared by the whole batch: that is the
+//! throughput win, and nobody is told "done" before their data is durable.
+//!
+//! Isolation inside a batch: each operation runs inside its own SAVEPOINT.
+//! If it fails or panics, only its own changes are rolled back and the rest
+//! of the batch still commits.
+//!
+//! Batching uses no timers: the thread never waits to collect more work, it
+//! only takes what is already queued. So an idle system adds no latency, and
+//! the writer needs no clock (CLAUDE.md determinism rule).
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
+
+use rusqlite::Connection;
+
+use crate::error::{StoreError, StoreResult};
+
+/// Counters for observing group commit. Snapshot via [`crate::Store::stats`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WriterStats {
+    /// Transactions attempted.
+    pub batches: u64,
+    /// Operations executed (successful or not).
+    pub operations: u64,
+    /// Largest number of operations in one transaction.
+    pub largest_batch: u64,
+    /// Transactions that failed to begin or commit.
+    pub failed_batches: u64,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct AtomicStats {
+    batches: AtomicU64,
+    operations: AtomicU64,
+    largest_batch: AtomicU64,
+    failed_batches: AtomicU64,
+}
+
+impl AtomicStats {
+    pub(crate) fn snapshot(&self) -> WriterStats {
+        WriterStats {
+            batches: self.batches.load(Ordering::Relaxed),
+            operations: self.operations.load(Ordering::Relaxed),
+            largest_batch: self.largest_batch.load(Ordering::Relaxed),
+            failed_batches: self.failed_batches.load(Ordering::Relaxed),
+        }
+    }
+}
+
+/// Outcome of running one operation inside the batch transaction.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum RunStatus {
+    /// Operation finished (successfully or with its own error, rolled back
+    /// to its savepoint). The transaction is still usable.
+    Done,
+    /// The transaction is in an unknown state; the whole batch must abort.
+    Poisoned,
+}
+
+/// A type-erased write operation.
+pub(crate) trait Job: Send {
+    fn run(&mut self, conn: &Connection) -> RunStatus;
+    /// Deliver the final answer. `batch` is the commit outcome for the whole
+    /// transaction; operations that did not succeed report their own error.
+    fn finish(self: Box<Self>, batch: Result<(), &BatchFailure>);
+}
+
+/// Why a whole batch failed. Recreated per caller because SQLite errors are
+/// not `Clone`.
+#[derive(Debug)]
+pub(crate) struct BatchFailure {
+    busy: bool,
+    message: String,
+}
+
+impl BatchFailure {
+    fn from_sqlite(e: &rusqlite::Error) -> Self {
+        let busy = matches!(
+            e.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        );
+        Self {
+            busy,
+            message: e.to_string(),
+        }
+    }
+
+    fn poisoned() -> Self {
+        Self {
+            busy: false,
+            message: "transaction state became unknown during the batch; batch rolled back".into(),
+        }
+    }
+
+    fn to_error(&self) -> StoreError {
+        if self.busy {
+            StoreError::Busy
+        } else {
+            StoreError::TransactionFailed(self.message.clone())
+        }
+    }
+}
+
+pub(crate) struct TypedJob<R, F> {
+    f: Option<F>,
+    result: Option<StoreResult<R>>,
+    reply: SyncSender<StoreResult<R>>,
+}
+
+impl<R, F> TypedJob<R, F> {
+    pub(crate) fn new(f: F, reply: SyncSender<StoreResult<R>>) -> Self {
+        Self {
+            f: Some(f),
+            result: None,
+            reply,
+        }
+    }
+}
+
+impl<R, F> Job for TypedJob<R, F>
+where
+    R: Send + 'static,
+    F: FnOnce(&Connection) -> StoreResult<R> + Send + 'static,
+{
+    fn run(&mut self, conn: &Connection) -> RunStatus {
+        let Some(f) = self.f.take() else {
+            return RunStatus::Done;
+        };
+        if let Err(e) = conn.execute_batch("SAVEPOINT op") {
+            self.result = Some(Err(StoreError::from_sqlite(e)));
+            return RunStatus::Poisoned;
+        }
+
+        let outcome = catch_unwind(AssertUnwindSafe(|| f(conn)));
+
+        // An operation must not end the surrounding transaction itself.
+        if conn.is_autocommit() {
+            self.result = Some(Err(StoreError::TransactionFailed(
+                "a write operation ended the batch transaction itself".into(),
+            )));
+            return RunStatus::Poisoned;
+        }
+
+        let (keep, result) = match outcome {
+            Ok(Ok(v)) => (true, Ok(v)),
+            Ok(Err(e)) => (false, Err(e)),
+            Err(panic) => (
+                false,
+                Err(StoreError::OperationPanicked(panic_message(&panic))),
+            ),
+        };
+        let end = if keep {
+            "RELEASE op"
+        } else {
+            "ROLLBACK TO op; RELEASE op"
+        };
+        self.result = Some(result);
+        match conn.execute_batch(end) {
+            Ok(()) => RunStatus::Done,
+            Err(_) => RunStatus::Poisoned,
+        }
+    }
+
+    fn finish(self: Box<Self>, batch: Result<(), &BatchFailure>) {
+        let answer = match (self.result, batch) {
+            // Our own error wins: our changes were rolled back regardless.
+            (Some(Err(e)), _) => Err(e),
+            (Some(Ok(v)), Ok(())) => Ok(v),
+            (Some(Ok(_)) | None, Err(failure)) => Err(failure.to_error()),
+            (None, Ok(())) => Err(StoreError::TransactionFailed(
+                "operation was not executed".into(),
+            )),
+        };
+        // The caller may have given up waiting; nothing to do then.
+        let _ = self.reply.send(answer);
+    }
+}
+
+fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = panic.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = panic.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "non-string panic payload".to_owned()
+    }
+}
+
+/// Body of the writer thread. Returns when every sender is dropped.
+pub(crate) fn run_writer(
+    conn: Connection,
+    rx: Receiver<Box<dyn Job>>,
+    max_batch: usize,
+    stats: Arc<AtomicStats>,
+) {
+    let max_batch = max_batch.max(1);
+    while let Ok(first) = rx.recv() {
+        let mut batch = vec![first];
+        while batch.len() < max_batch {
+            match rx.try_recv() {
+                Ok(job) => batch.push(job),
+                Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
+            }
+        }
+        run_batch(&conn, batch, &stats);
+    }
+    // Dropping the connection closes it; SQLite checkpoints the WAL on the
+    // last close.
+}
+
+fn run_batch(conn: &Connection, mut batch: Vec<Box<dyn Job>>, stats: &AtomicStats) {
+    let n = batch.len() as u64;
+    stats.batches.fetch_add(1, Ordering::Relaxed);
+    stats.largest_batch.fetch_max(n, Ordering::Relaxed);
+
+    // IMMEDIATE: take the write lock now, so a busy database fails here,
+    // before any operation runs, rather than at COMMIT.
+    if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE") {
+        stats.failed_batches.fetch_add(1, Ordering::Relaxed);
+        let failure = BatchFailure::from_sqlite(&e);
+        for job in batch {
+            job.finish(Err(&failure));
+        }
+        return;
+    }
+
+    let mut poisoned = false;
+    for job in batch.iter_mut() {
+        stats.operations.fetch_add(1, Ordering::Relaxed);
+        if job.run(conn) == RunStatus::Poisoned {
+            poisoned = true;
+            break;
+        }
+    }
+
+    let outcome = if poisoned {
+        // Best effort: if the transaction already ended, ROLLBACK errors and
+        // there is nothing left to undo.
+        let _ = conn.execute_batch("ROLLBACK");
+        Err(BatchFailure::poisoned())
+    } else {
+        match conn.execute_batch("COMMIT") {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                let failure = BatchFailure::from_sqlite(&e);
+                // A failed COMMIT can leave the transaction open.
+                if !conn.is_autocommit() {
+                    let _ = conn.execute_batch("ROLLBACK");
+                }
+                Err(failure)
+            }
+        }
+    };
+    if outcome.is_err() {
+        stats.failed_batches.fetch_add(1, Ordering::Relaxed);
+    }
+    for job in batch {
+        job.finish(outcome.as_ref().map(|_| ()));
+    }
+}

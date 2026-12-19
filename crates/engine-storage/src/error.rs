@@ -1,0 +1,96 @@
+//! Storage errors.
+
+use std::path::PathBuf;
+
+/// Result alias for storage operations.
+pub type StoreResult<T> = Result<T, StoreError>;
+
+/// Everything that can go wrong in the storage layer.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum StoreError {
+    /// An error reported by SQLite.
+    #[error("sqlite: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+
+    /// Another process held the database lock for longer than the busy
+    /// timeout. Safe to retry.
+    #[error("database is busy (locked by another connection beyond the busy timeout)")]
+    Busy,
+
+    /// A file-system error outside SQLite (creating the file, permissions).
+    #[error("i/o error on {path}: {source}")]
+    Io {
+        /// The path involved.
+        path: PathBuf,
+        /// The underlying error.
+        source: std::io::Error,
+    },
+
+    /// The file is on a file system where SQLite locking or fsync cannot be
+    /// trusted (G11, assumption A3).
+    #[error("refusing to open {path}: {reason}")]
+    UnsupportedLocation {
+        /// The path that was refused.
+        path: PathBuf,
+        /// Why it was refused.
+        reason: String,
+    },
+
+    /// The file is a SQLite database that belongs to some other application.
+    #[error(
+        "{path} is a SQLite database that was not created by this engine (application_id {found:#x})"
+    )]
+    ForeignDatabase {
+        /// The path that was refused.
+        path: PathBuf,
+        /// The application_id found in the file (0 when unset).
+        found: i64,
+    },
+
+    /// The database was written by a newer engine version.
+    #[error(
+        "database schema version {found} is newer than this engine supports ({supported}); upgrade the engine"
+    )]
+    SchemaTooNew {
+        /// Version found in the file.
+        found: i64,
+        /// Newest version this build understands.
+        supported: i64,
+    },
+
+    /// SQLite refused to switch to WAL mode.
+    #[error("could not enable WAL journal mode (got {0:?})")]
+    WalUnavailable(String),
+
+    /// The batch transaction this write belonged to failed to begin or
+    /// commit, so the write did not happen.
+    #[error("write transaction failed: {0}")]
+    TransactionFailed(String),
+
+    /// The writer thread has stopped (store closed, or a fatal error).
+    #[error("the writer thread has stopped")]
+    WriterStopped,
+
+    /// A write operation panicked. Its changes were rolled back; other
+    /// operations in the same batch were unaffected.
+    #[error("write operation panicked: {0}")]
+    OperationPanicked(String),
+}
+
+impl StoreError {
+    /// Map a rusqlite error, turning lock contention into [`StoreError::Busy`].
+    pub(crate) fn from_sqlite(e: rusqlite::Error) -> Self {
+        match e.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked) => {
+                StoreError::Busy
+            }
+            _ => StoreError::Sqlite(e),
+        }
+    }
+
+    /// Whether retrying the same operation later may succeed.
+    pub fn is_retryable(&self) -> bool {
+        matches!(self, StoreError::Busy)
+    }
+}

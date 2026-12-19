@@ -1,0 +1,110 @@
+//! Opening connections: file creation, location checks, pragmas.
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OpenFlags};
+
+use crate::config::{StoreConfig, Synchronous};
+use crate::error::{StoreError, StoreResult};
+use crate::location;
+
+/// Something about the configuration that weakens a guarantee. Not fatal;
+/// the SDK must show it to the user (G11: never silent).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OpenWarning {
+    /// `synchronous=NORMAL`: the last commits can be lost on power loss.
+    SynchronousNormal,
+}
+
+impl std::fmt::Display for OpenWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            OpenWarning::SynchronousNormal => f.write_str(
+                "synchronous=NORMAL: recently committed workflows and steps may be lost on power loss (G1/G3 hold only for process crashes)",
+            ),
+        }
+    }
+}
+
+/// Validate the location and create the file (owner-only on Unix) if needed.
+/// Returns the absolute path that every connection then uses.
+pub(crate) fn prepare_file(config: &StoreConfig) -> StoreResult<PathBuf> {
+    let io_err = |source| StoreError::Io {
+        path: config.path.clone(),
+        source,
+    };
+    let path = std::path::absolute(&config.path).map_err(io_err)?;
+
+    if let Some(reason) = location::refuse_reason(&path) {
+        return Err(StoreError::UnsupportedLocation { path, reason });
+    }
+
+    // Create the file ourselves so its permissions are owner-only from the
+    // first byte: checkpoints may hold secrets (PLAN.md §5.7). SQLite gives
+    // the -wal and -shm files the same permissions as the main file.
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(&path).map_err(io_err)?;
+    Ok(path)
+}
+
+/// Open the writer connection: enables WAL and applies write pragmas.
+pub(crate) fn open_writer(path: &Path, config: &StoreConfig) -> StoreResult<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(StoreError::from_sqlite)?;
+    apply_common(&conn, config)?;
+
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))
+        .map_err(StoreError::from_sqlite)?;
+    if !mode.eq_ignore_ascii_case("wal") {
+        return Err(StoreError::WalUnavailable(mode));
+    }
+    Ok(conn)
+}
+
+/// Open a read-only connection. `query_only` makes any accidental write fail.
+pub(crate) fn open_reader(path: &Path, config: &StoreConfig) -> StoreResult<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(StoreError::from_sqlite)?;
+    apply_common(&conn, config)?;
+    conn.execute_batch("PRAGMA query_only = ON")
+        .map_err(StoreError::from_sqlite)?;
+    Ok(conn)
+}
+
+fn apply_common(conn: &Connection, config: &StoreConfig) -> StoreResult<()> {
+    conn.busy_timeout(config.busy_timeout)
+        .map_err(StoreError::from_sqlite)?;
+    // fullfsync: on macOS a plain fsync only reaches the drive's cache;
+    // F_FULLFSYNC is needed for real durability. No effect elsewhere.
+    let sql = format!(
+        "PRAGMA synchronous = {};
+         PRAGMA foreign_keys = ON;
+         PRAGMA fullfsync = ON;
+         PRAGMA checkpoint_fullfsync = ON;",
+        config.synchronous.pragma_value()
+    );
+    conn.execute_batch(&sql).map_err(StoreError::from_sqlite)?;
+    Ok(())
+}
+
+pub(crate) fn warnings_for(config: &StoreConfig) -> Vec<OpenWarning> {
+    let mut w = Vec::new();
+    if config.synchronous == Synchronous::Normal {
+        w.push(OpenWarning::SynchronousNormal);
+    }
+    w
+}

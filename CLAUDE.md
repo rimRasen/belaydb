@@ -15,6 +15,12 @@ Full plan: `PLAN.md`. Current state and next task: `PROGRESS.md`. Promises we ma
 - Format: `cargo fmt --all`
 - Licences/advisories: `cargo deny check` (needs `cargo install cargo-deny`)
 
+## Windows development notes
+- Run cargo from PowerShell, not Git Bash (Git Bash's `link` shadows the MSVC linker).
+- This machine sets `CC=gcc` globally; unset it for the shell first: `Remove-Item Env:CC -ErrorAction SilentlyContinue`. Otherwise the bundled SQLite is compiled with gcc and fails to link (`___chkstk_ms`, `__isnan`).
+- If the checkout path is long, set a short `CARGO_TARGET_DIR` (Windows 260-char path limit breaks build-script linking with `LNK1104`). Use a different one per parallel agent/worktree.
+- Record every design or process decision in `DECISIONS.md`.
+
 ## Architecture rules (do not break)
 - `engine-core` does no I/O. Time only via `engine_core::Clock`, randomness only via `engine_core::RandomSource`. `clippy.toml` bans `SystemTime::now`, `Instant::now` and `thread::sleep` elsewhere. The only exemptions are the sanctioned implementations, marked with `#[allow(clippy::disallowed_methods)]` and a comment.
 - The Rust core never calls user code. SDKs run user functions and report results to the core (PLAN.md §5.2).

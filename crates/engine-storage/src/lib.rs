@@ -1,5 +1,29 @@
 //! SQLite storage layer for the engine.
 //!
-//! Milestone M1 fills this in: schema and forward-only migrations, connection
-//! pragmas (`journal_mode=WAL`, `synchronous=FULL`, `busy_timeout`), a single
-//! writer thread with group commit, and reader connections. See PLAN.md Â§5.3.
+//! - [`Store::open`] creates or opens the database file, refuses unsafe
+//!   locations (G11), applies connection pragmas and runs migrations.
+//! - [`Store::write`] runs a closure on the single writer thread. Concurrent
+//!   writes are grouped into one transaction (group commit) and every caller
+//!   is answered only after that transaction is durably committed.
+//! - [`Store::read`] runs a closure on a pooled read-only connection.
+//!
+//! Design notes are in PLAN.md §5.3 and §5.7 and DECISIONS.md.
+
+mod config;
+mod error;
+mod location;
+mod open;
+mod schema;
+mod store;
+mod writer;
+
+pub use config::{StoreConfig, Synchronous};
+pub use error::{StoreError, StoreResult};
+pub use open::OpenWarning;
+pub use schema::{APPLICATION_ID, SCHEMA_VERSION};
+pub use store::Store;
+pub use writer::WriterStats;
+
+/// Re-exported so callers of [`Store::read`] and [`Store::write`] name the
+/// same `rusqlite` version the store uses.
+pub use rusqlite;
