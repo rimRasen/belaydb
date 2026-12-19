@@ -72,6 +72,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "engine-crashtest"
+version = "0.0.0"
+dependencies = [
+ "engine-core",
+ "engine-storage",
+ "tempfile",
+]
+
+[[package]]
 name = "engine-sim"
 version = "0.0.0"
 dependencies = [
