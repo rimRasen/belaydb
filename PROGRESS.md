@@ -3,25 +3,26 @@
 Decisions are logged in `DECISIONS.md` (agents' full entries in `decisions/`). Milestones are in `PLAN.md` §10.
 
 ## Done
-- **M0 Foundations** (2026-12-19). Open items need the owner: create a GitHub repo and push, confirm CI on 3 OSes; pick the project name.
-- **M1 Storage layer** (2026-12-19). Writer thread with group commit, savepoints, migrations, refusals.
-- **M2 Core state machine** (2026-12-19). `Engine`: start, claim with fencing, renew/release, lookup/record step with divergence detection, complete, cancel, get/list/history. Model-based property test against a reference model.
-- **Parallel agent work merged** (2026-12-19):
-  - `engine-crashtest`: real-process kill loop; every acknowledged write survived in all runs (up to 200 kills, ~22k ids per run).
-  - Docs: mdBook site in `docs/` (concepts glossary, guarantees, architecture, storage, comparison, roadmap), CONTRIBUTING, SECURITY, CODE_OF_CONDUCT, issue/PR templates, docs CI.
-  - Python packaging scaffold: `sdk/python` builds a wheel with maturin; pytest passes locally (4 tests).
-- Workspace: 40 Rust tests + 4 Python tests, clippy `-D warnings` clean.
+- **M0 Foundations.** Open items need the owner: GitHub repo + push (CI has never run), project name.
+- **M1 Storage layer.** Writer thread with group commit, savepoints, migrations, refusals.
+- **M2 Core state machine.** `Engine` with lease fencing; model-based property test.
+- **M3 part 1: seeded simulator.** `engine-sim::workload` with crashing workers, clock jumps, cancellation; checks G3/G6/G7/G10 and liveness. 1,000 seeds pass.
+- **Agent work, merged:** crash-loop harness (`engine-crashtest`), docs site (`docs/`), Python packaging scaffold (`sdk/python`), storage benchmarks (`crates/engine-bench`, `bench/README.md`).
+- Workspace: 45 Rust tests + 4 Python tests; fmt and clippy `-D warnings` clean.
 
-## Next
-1. **M3 Simulator + fault injection** (critical path): seeded simulator driving `Engine` with simulated workers that crash at random points; history checker for G2-G10; fault-injecting SQLite file layer for power-loss tests (needs a written justification for `unsafe`, or LazyFS on Linux CI).
-2. **M4 Timers and retries** (durable sleep API, backoff with jitter, per-step timeouts).
+## Next (in order)
+1. **M3 part 2: power-loss testing.** Either a fault-injecting SQLite VFS (needs `unsafe` with a written justification, D-entry required) or LazyFS on Linux CI. Recommendation: LazyFS first (no unsafe, tests the real OS path), VFS later for Windows/macOS.
+2. **M4 Timers and retries**: durable sleep API (timers table already exists), retry with backoff + jitter, per-step timeouts, G8 tests.
+3. **M5 Python SDK API** on top of the packaging scaffold.
 
 ## To investigate
-- Crash-test agent saw per-run throughput fall as restarts accumulate (200 runs acknowledged no more ids than 50). Check `Store::open` time and WAL size across restarts. Possibly Windows fsync cost; possibly WAL growth (ties to deferred WAL checkpoint work, PLAN §5.7).
-- None of the three GitHub workflows (`ci.yml`, `python.yml`, `docs.yml`) has ever run: there is no remote yet. `cargo deny check` has not been run locally.
+- Crash-loop throughput falls as restarts accumulate; check `Store::open` time and WAL size across restarts (ties to WAL checkpointing, PLAN §5.7).
+- Group commit batches are about half the thread count (D63). Consider a bounded wait once latency targets exist.
+- FULL commit cost on this machine varies 0.6-2 ms between runs (D63).
+- None of the GitHub workflows has run; `cargo deny check` not run locally; MSRV 1.85 build not run locally.
 
 ## Needs the owner
-- Project name (also replaces the PyPI name `engine`, which is very likely taken).
+- Project name (PyPI name `engine` is very likely taken).
 - GitHub repository to push to.
 - Contact email for `CODE_OF_CONDUCT.md`.
 
