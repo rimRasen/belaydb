@@ -1,0 +1,119 @@
+name: Power loss
+
+# Simulated power loss on LazyFS (crates/belaydb-crashtest/tests/power_loss.rs).
+# LazyFS keeps writes in its own cache until fsync; "lazyfs::clear-cache"
+# drops everything unsynced, which is what a disk holds after a power cut.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      iterations:
+        description: Power cuts for the synchronous=FULL test
+        default: "100"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # LazyFS 0.3.1 (2026-05-07), pinned by commit so the fault model can't
+  # change under us. MIT licence.
+  LAZYFS_REPO: https://github.com/dsrhaslab/lazyfs.git
+  LAZYFS_COMMIT: 045a0b3
+
+jobs:
+  lazyfs:
+    # LazyFS documents Ubuntu 20.04 / Debian 11; 24.04 is the closest image
+    # GitHub still offers, and is pinned so a default-image change can't
+    # silently alter the environment.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      LAZYFS_MOUNT: ${{ runner.temp }}/lazyfs.mnt
+      LAZYFS_ROOT: ${{ runner.temp }}/lazyfs.root
+      LAZYFS_FIFO: ${{ runner.temp }}/faults.fifo
+      LAZYFS_FIFO_COMPLETED: ${{ runner.temp }}/faults_completed.fifo
+      LAZYFS_LOG: ${{ runner.temp }}/lazyfs.log
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install LazyFS build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ cmake libfuse3-dev fuse3
+
+      - name: Build LazyFS
+        run: |
+          git clone "$LAZYFS_REPO" "$RUNNER_TEMP/lazyfs-src"
+          cd "$RUNNER_TEMP/lazyfs-src"
+          git checkout "$LAZYFS_COMMIT"
+          (cd libs/libpcache && ./build.sh)
+          (cd lazyfs && ./build.sh)
+
+      # Build before mounting so the build itself never touches LazyFS.
+      - name: Build tests
+        run: cargo test -p belaydb-crashtest --test power_loss --no-run
+
+      - name: Mount LazyFS
+        run: |
+          mkdir -p "$LAZYFS_MOUNT" "$LAZYFS_ROOT"
+          cat > "$RUNNER_TEMP/lazyfs.toml" <<EOF
+          [faults]
+          fifo_path="$LAZYFS_FIFO"
+          fifo_path_completed="$LAZYFS_FIFO_COMPLETED"
+          [cache]
+          apply_eviction=false
+          [cache.simple]
+          custom_size="1gb"
+          blocks_per_page=1
+          [filesystem]
+          log_all_operations=false
+          logfile="$LAZYFS_LOG"
+          EOF
+          cd "$RUNNER_TEMP/lazyfs-src/lazyfs"
+          ./scripts/mount-lazyfs.sh -c "$RUNNER_TEMP/lazyfs.toml" -m "$LAZYFS_MOUNT" -r "$LAZYFS_ROOT"
+          for i in $(seq 1 60); do
+            if mountpoint -q "$LAZYFS_MOUNT" && [ -p "$LAZYFS_FIFO" ] && [ -p "$LAZYFS_FIFO_COMPLETED" ]; then
+              echo "LazyFS mounted"; mount | grep lazyfs || true; exit 0
+            fi
+            sleep 1
+          done
+          echo "LazyFS did not come up"; ls -la "$RUNNER_TEMP"; cat "$LAZYFS_LOG" || true
+          exit 1
+
+      # Runs first: if the harness can't see lost writes with NORMAL, the
+      # FULL result below would mean nothing.
+      - name: Negative control (synchronous=NORMAL must lose writes)
+        env:
+          POWERLOSS_ITERATIONS: "30"
+        run: >
+          cargo test -p belaydb-crashtest --test power_loss --
+          --ignored --exact negative_control_synchronous_normal_loses_writes
+          --test-threads=1 --nocapture
+
+      - name: G1/G3 under power loss (synchronous=FULL)
+        env:
+          POWERLOSS_ITERATIONS: ${{ inputs.iterations || '100' }}
+        run: >
+          cargo test -p belaydb-crashtest --test power_loss --
+          --ignored --exact g1_g3_acknowledged_writes_survive_power_loss
+          --test-threads=1 --nocapture
+
+      - name: Unmount LazyFS
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/lazyfs-src/lazyfs" 2>/dev/null && ./scripts/umount-lazyfs.sh -m "$LAZYFS_MOUNT" || true
+          fusermount3 -uz "$LAZYFS_MOUNT" 2>/dev/null || true
+
+      - name: Upload LazyFS log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lazyfs-log
+          path: ${{ runner.temp }}/lazyfs.log
+          if-no-files-found: ignore

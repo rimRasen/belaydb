@@ -15,13 +15,17 @@
 //!
 //! Any error is fatal: it is reported on stderr and the process exits with
 //! status 2, so the parent can tell "died on its own" from "was killed".
+//!
+//! `CRASH_WRITER_SYNC=normal` opens the store with `synchronous=NORMAL`
+//! instead of the default `FULL`. Only the power-loss negative control uses
+//! it, to show the power-loss test can detect lost writes.
 
 use std::io::Write;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use belaydb_storage::rusqlite::params;
-use belaydb_storage::{Store, StoreConfig};
+use belaydb_storage::{Store, StoreConfig, Synchronous};
 
 /// Concurrent writing threads. Enough to make batches of more than one write
 /// common, few enough to start quickly.
@@ -40,7 +44,15 @@ fn main() {
     // Default config on purpose: synchronous=FULL is what the guarantees are
     // stated for. (Under a process crash NORMAL would also be enough, but
     // the harness should test the configuration users get.)
-    let store = match Store::open(StoreConfig::new(path)) {
+    let mut config = StoreConfig::new(path);
+    match std::env::var("CRASH_WRITER_SYNC").as_deref() {
+        Err(_) | Ok("full") => {}
+        Ok("normal") => config.synchronous = Synchronous::Normal,
+        Ok(other) => fail(&format!(
+            "CRASH_WRITER_SYNC={other:?}: expected full or normal"
+        )),
+    }
+    let store = match Store::open(config) {
         Ok(s) => Arc::new(s),
         Err(e) => fail(&format!("open failed: {e}")),
     };
