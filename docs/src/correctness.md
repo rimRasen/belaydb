@@ -111,3 +111,29 @@ timer") were each caught within 500 cases.
 **Not covered yet (sections 2 and 3):** power loss inside the simulator
 (planned: a fault-injecting SQLite file layer), messages (not built yet),
 wake-up latency after a deadline (depends on the SDK's polling, M5).
+
+## 4. Python SDK
+
+**Method.** The public API is specified in writing (`sdk/python/API.md`)
+before any code. One author implemented the SDK from it; a second author,
+who never saw the implementation, wrote acceptance tests from it. Their tests
+were run against the implementation only after both were finished.
+
+**Result:** all 116 acceptance tests passed against the independent
+implementation on the first run (162 Python tests in all, stable across six
+repeated runs). The test author's list of ambiguities in the spec was used to
+tighten it before the merge.
+
+**Crash recovery (real processes).** A worker process runs a five-step
+workflow with durable sleeps; each step writes to a side-effect log before
+returning. The test kills the process at seeded random moments
+(`Popen.kill()`) and restarts it until the run completes, then checks the
+result, the recorded history, and that no step whose result was recorded ever
+ran again (G3), with re-runs of unrecorded steps bounded by the number of
+kills (G4). 20 seeds, 31 kills: all passed.
+
+**Not covered yet:** the crash test averages only ~1.5 kills per run because
+the workflow finishes quickly; power loss through the Python layer (the
+power-loss test drives the storage layer directly); lease loss to another
+live worker mid-step is tested with a manual clock, not with two real
+processes.
