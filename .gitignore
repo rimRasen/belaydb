@@ -20,5 +20,4 @@ docs/book/
 
 # Machine-local Claude Code settings and helpers
 .claude/settings.local.json
-.claude/clean-build-cache.ps1
 .claude/worktrees/

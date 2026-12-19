@@ -19,7 +19,7 @@ Full plan: `PLAN.md`. Current state and next task: `PROGRESS.md`. Promises we ma
 - Run cargo from PowerShell, not Git Bash (Git Bash's `link` shadows the MSVC linker).
 - This machine sets `CC=gcc` globally; unset it for the shell first: `Remove-Item Env:CC -ErrorAction SilentlyContinue`. Otherwise the bundled SQLite is compiled with gcc and fails to link (`___chkstk_ms`, `__isnan`).
 - If the checkout path is long, set a short `CARGO_TARGET_DIR` (Windows 260-char path limit breaks build-script linking with `LNK1104`). Use a different one per parallel agent/worktree.
-- A Stop hook (machine-local, D71) deletes Rust build output after every turn, so each turn's first build is a full rebuild. Don't rely on build artifacts surviving between turns.
+- A global Stop hook in the owner's `~/.claude/settings.json` (D71, D72) deletes every cargo `target` folder after each Claude Code turn, so each turn's first build is a full rebuild. Don't rely on build artifacts surviving between turns.
 - Record every design or process decision in `DECISIONS.md`.
 
 ## Architecture rules (do not break)
