@@ -51,6 +51,9 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y g++ cmake libfuse3-dev fuse3
+          # mount-lazyfs.sh always passes "-o allow_other", which FUSE only
+          # lets a non-root user do when /etc/fuse.conf says user_allow_other.
+          grep -qx user_allow_other /etc/fuse.conf || echo user_allow_other | sudo tee -a /etc/fuse.conf
 
       - name: Build LazyFS
         run: |
@@ -81,14 +84,20 @@ jobs:
           logfile="$LAZYFS_LOG"
           EOF
           cd "$RUNNER_TEMP/lazyfs-src/lazyfs"
-          ./scripts/mount-lazyfs.sh -c "$RUNNER_TEMP/lazyfs.toml" -m "$LAZYFS_MOUNT" -r "$LAZYFS_ROOT"
+          # Detached (setsid) so LazyFS outlives this step; its own output is
+          # kept for diagnosis.
+          setsid nohup ./scripts/mount-lazyfs.sh -c "$RUNNER_TEMP/lazyfs.toml" \
+            -m "$LAZYFS_MOUNT" -r "$LAZYFS_ROOT" > "$RUNNER_TEMP/lazyfs.stdout" 2>&1 < /dev/null &
           for i in $(seq 1 60); do
             if mountpoint -q "$LAZYFS_MOUNT" && [ -p "$LAZYFS_FIFO" ] && [ -p "$LAZYFS_FIFO_COMPLETED" ]; then
               echo "LazyFS mounted"; mount | grep lazyfs || true; exit 0
             fi
             sleep 1
           done
-          echo "LazyFS did not come up"; ls -la "$RUNNER_TEMP"; cat "$LAZYFS_LOG" || true
+          echo "LazyFS did not come up"
+          echo "--- stdout/stderr"; cat "$RUNNER_TEMP/lazyfs.stdout" || true
+          echo "--- log"; cat "$LAZYFS_LOG" || true
+          echo "--- processes"; pgrep -a lazyfs || true
           exit 1
 
       # Runs first: if the harness can't see lost writes with NORMAL, the
@@ -120,5 +129,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: lazyfs-log
-          path: ${{ runner.temp }}/lazyfs.log
+          path: |
+            ${{ runner.temp }}/lazyfs.log
+            ${{ runner.temp }}/lazyfs.stdout
           if-no-files-found: ignore
