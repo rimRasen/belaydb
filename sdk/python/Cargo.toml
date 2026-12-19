@@ -18,6 +18,7 @@ test = false
 doctest = false
 
 [dependencies]
+belaydb-core.workspace = true
 belaydb-storage.workspace = true
 # abi3-py311: one wheel per OS/arch that works on CPython 3.11 and every later
 # version, instead of one wheel per Python minor version.

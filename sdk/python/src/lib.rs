@@ -1,12 +1,532 @@
-//! Native extension module `belaydb._native`.
+//! Native extension module `belaydb._native`: thin bindings to the engine.
 //!
-//! Packaging scaffold for milestone M5: it proves the Rust -> wheel -> Python
-//! pipeline with two trivial functions. The real workflow API lands in M5.
-//! Users import the pure-Python package `belaydb`, which re-exports from here.
+//! Not public API; the pure-Python package `belaydb` (python/belaydb/) builds
+//! the user-facing SDK on top (sdk/python/API.md). Rules:
+//! - Every engine call releases the GIL (`py.detach`), so a slow SQLite
+//!   commit never blocks other Python threads.
+//! - Payloads cross the boundary as `bytes` + encoding tag; the bindings never
+//!   interpret them (DECISIONS D8).
+//! - Engine errors map to the exception classes defined here, which the
+//!   Python package re-exports.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use belaydb_core::{
+    Clock, Engine as CoreEngine, EngineConfig, EngineError, FailOutcome, Lease as CoreLease,
+    ManualClock as CoreManualClock, Outcome, Payload, RetryPolicy, SleepOutcome, SplitMix64,
+    StartOutcome, SystemClock, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus,
+    step_idempotency_key,
+};
+use belaydb_storage::{Store, StoreConfig, StoreError, Synchronous};
+use pyo3::exceptions::{PyException, PyValueError};
 use pyo3::prelude::*;
+use pyo3::types::{PyBytes, PyDict};
 
-/// Version of the `belaydb-py` crate (the native extension).
+pyo3::create_exception!(
+    _native,
+    BelayError,
+    PyException,
+    "Base class of all belaydb errors."
+);
+pyo3::create_exception!(
+    _native,
+    StorageError,
+    BelayError,
+    "Database failure. `.retryable` is True when retrying may succeed."
+);
+pyo3::create_exception!(_native, NotFoundError, BelayError, "Unknown workflow id.");
+pyo3::create_exception!(
+    _native,
+    AlreadyFinishedError,
+    BelayError,
+    "The run is in a terminal state."
+);
+pyo3::create_exception!(
+    _native,
+    LeaseLostError,
+    BelayError,
+    "The caller's lease is no longer valid (G6)."
+);
+pyo3::create_exception!(
+    _native,
+    DivergenceError,
+    BelayError,
+    "Replay called a different step than the history has (G10)."
+);
+pyo3::create_exception!(
+    _native,
+    StepAlreadyRecordedError,
+    BelayError,
+    "This step position already has a checkpoint (G3)."
+);
+
+fn storage_error(py: Python<'_>, msg: String, retryable: bool) -> PyErr {
+    let err = StorageError::new_err(msg);
+    // Attaching an attribute to a fresh exception object cannot fail in
+    // practice; if it ever did, the error is still raised without it.
+    let _ = err.value(py).setattr("retryable", retryable);
+    err
+}
+
+fn store_err(py: Python<'_>, e: StoreError) -> PyErr {
+    let retryable = e.is_retryable();
+    storage_error(py, e.to_string(), retryable)
+}
+
+fn engine_err(py: Python<'_>, e: EngineError) -> PyErr {
+    let msg = e.to_string();
+    match e {
+        EngineError::Store(s) => store_err(py, s),
+        EngineError::LeaseLost { .. } => LeaseLostError::new_err(msg),
+        EngineError::Divergence { .. } => DivergenceError::new_err(msg),
+        EngineError::StepAlreadyRecorded { .. } => StepAlreadyRecordedError::new_err(msg),
+        EngineError::NotFound(_) => NotFoundError::new_err(msg),
+        EngineError::AlreadyFinished { .. } => AlreadyFinishedError::new_err(msg),
+        EngineError::InvalidArgument(_) => PyValueError::new_err(msg),
+        EngineError::Corrupt(_) => storage_error(py, msg, false),
+        _ => BelayError::new_err(msg),
+    }
+}
+
+fn wid(id: &str) -> PyResult<WorkflowId> {
+    WorkflowId::new(id).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+fn payload(bytes: &[u8], encoding: &str) -> PyResult<Payload> {
+    Payload::new(bytes, encoding).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+fn outcome(kind: &str, bytes: &[u8], encoding: &str) -> PyResult<Outcome> {
+    let p = payload(bytes, encoding)?;
+    match kind {
+        "ok" => Ok(Outcome::Ok(p)),
+        "err" => Ok(Outcome::Err(p)),
+        other => Err(PyValueError::new_err(format!(
+            "outcome kind must be 'ok' or 'err', got {other:?}"
+        ))),
+    }
+}
+
+/// (kind, bytes, encoding) for Python.
+fn outcome_tuple(py: Python<'_>, o: Outcome) -> (String, Py<PyBytes>, String) {
+    let (kind, p) = match o {
+        Outcome::Ok(p) => ("ok", p),
+        Outcome::Err(p) => ("err", p),
+    };
+    (
+        kind.to_owned(),
+        PyBytes::new(py, &p.bytes).unbind(),
+        p.encoding,
+    )
+}
+
+fn ms(seconds_ms: u64) -> Duration {
+    Duration::from_millis(seconds_ms)
+}
+
+/// A clock that only moves when told to. For tests (API.md section 9).
+#[pyclass(frozen, module = "belaydb._native")]
+struct ManualClock {
+    inner: Arc<CoreManualClock>,
+}
+
+#[pymethods]
+impl ManualClock {
+    #[new]
+    #[pyo3(signature = (start_ms = 1_767_225_600_000))]
+    fn new(start_ms: u64) -> Self {
+        Self {
+            inner: Arc::new(CoreManualClock::new(start_ms)),
+        }
+    }
+
+    /// Move time forward by `seconds` (wall clock and monotonic).
+    fn advance(&self, seconds: f64) -> PyResult<()> {
+        if !seconds.is_finite() || seconds < 0.0 {
+            return Err(PyValueError::new_err(
+                "seconds must be a finite number >= 0",
+            ));
+        }
+        self.inner.advance(Duration::from_secs_f64(seconds));
+        Ok(())
+    }
+
+    /// Set wall-clock time to `ms` since the epoch (may go backward).
+    fn set(&self, ms: u64) {
+        self.inner.set_wall_ms(ms);
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.inner.now_unix_ms()
+    }
+}
+
+/// Permission to execute one run (engine `Lease`). Immutable.
+#[pyclass(frozen, module = "belaydb._native")]
+struct Lease {
+    inner: CoreLease,
+}
+
+#[pymethods]
+impl Lease {
+    #[getter]
+    fn workflow_id(&self) -> &str {
+        self.inner.workflow_id.as_str()
+    }
+    #[getter]
+    fn name(&self) -> &str {
+        &self.inner.name
+    }
+    #[getter]
+    fn input<'py>(&self, py: Python<'py>) -> Option<Bound<'py, PyBytes>> {
+        self.inner
+            .input
+            .as_ref()
+            .map(|p| PyBytes::new(py, &p.bytes))
+    }
+    #[getter]
+    fn input_encoding(&self) -> Option<&str> {
+        self.inner.input.as_ref().map(|p| p.encoding.as_str())
+    }
+    #[getter]
+    fn owner(&self) -> &str {
+        self.inner.owner.as_str()
+    }
+    #[getter]
+    fn attempt(&self) -> u32 {
+        self.inner.attempt
+    }
+    #[getter]
+    fn expires_at_ms(&self) -> u64 {
+        self.inner.expires_at_ms
+    }
+    fn __repr__(&self) -> String {
+        format!(
+            "Lease(workflow_id={:?}, attempt={}, expires_at_ms={})",
+            self.inner.workflow_id.as_str(),
+            self.inner.attempt,
+            self.inner.expires_at_ms
+        )
+    }
+}
+
+fn status_str(s: WorkflowStatus) -> &'static str {
+    match s {
+        WorkflowStatus::Pending => "pending",
+        WorkflowStatus::Completed => "completed",
+        WorkflowStatus::Failed => "failed",
+        WorkflowStatus::Cancelled => "cancelled",
+    }
+}
+
+fn info_dict<'py>(py: Python<'py>, info: WorkflowInfo) -> PyResult<Bound<'py, PyDict>> {
+    let d = PyDict::new(py);
+    d.set_item("workflow_id", info.id.as_str())?;
+    d.set_item("name", &info.name)?;
+    d.set_item("status", status_str(info.status))?;
+    d.set_item("outcome", info.outcome.map(|o| outcome_tuple(py, o)))?;
+    d.set_item("attempt", info.attempt)?;
+    d.set_item("lease_owner", info.lease_owner)?;
+    d.set_item("lease_expires_at_ms", info.lease_expires_at_ms)?;
+    d.set_item("created_at_ms", info.created_at_ms)?;
+    d.set_item("updated_at_ms", info.updated_at_ms)?;
+    Ok(d)
+}
+
+/// The engine over one database file.
+#[pyclass(frozen, module = "belaydb._native")]
+struct Engine {
+    engine: CoreEngine,
+    clock: Arc<dyn Clock>,
+    warnings: Vec<String>,
+}
+
+#[pymethods]
+impl Engine {
+    #[new]
+    #[pyo3(signature = (path, *, lease_ms = 30_000, synchronous = "full", clock = None, seed = None))]
+    fn new(
+        py: Python<'_>,
+        path: PathBuf,
+        lease_ms: u64,
+        synchronous: &str,
+        clock: Option<&ManualClock>,
+        seed: Option<u64>,
+    ) -> PyResult<Self> {
+        let mut config = StoreConfig::new(path);
+        config.synchronous = match synchronous {
+            "full" => Synchronous::Full,
+            "normal" => Synchronous::Normal,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "synchronous must be 'full' or 'normal', got {other:?}"
+                )));
+            }
+        };
+        if lease_ms == 0 {
+            return Err(PyValueError::new_err("lease_ms must be > 0"));
+        }
+        let store = py
+            .detach(|| Store::open(config))
+            .map_err(|e| store_err(py, e))?;
+        let warnings = store.warnings().iter().map(ToString::to_string).collect();
+        let clock: Arc<dyn Clock> = match clock {
+            Some(c) => c.inner.clone(),
+            None => Arc::new(SystemClock::new()),
+        };
+        let mut engine = CoreEngine::new(
+            Arc::new(store),
+            clock.clone(),
+            EngineConfig {
+                lease_duration: ms(lease_ms),
+            },
+        );
+        if let Some(seed) = seed {
+            engine = engine.with_rng(SplitMix64::from_seed(seed));
+        }
+        Ok(Self {
+            engine,
+            clock,
+            warnings,
+        })
+    }
+
+    /// Warnings about weakened guarantees (e.g. synchronous=normal).
+    #[getter]
+    fn warnings(&self) -> Vec<String> {
+        self.warnings.clone()
+    }
+
+    /// Engine time in ms since the epoch (the manual clock, if one is used).
+    fn now_ms(&self) -> u64 {
+        self.clock.now_unix_ms()
+    }
+
+    /// Returns (started, name, status). `started` is False when a run with
+    /// this id already existed (G2); then name/status are that run's.
+    #[pyo3(signature = (workflow_id, name, input = None, encoding = None))]
+    fn start_workflow(
+        &self,
+        py: Python<'_>,
+        workflow_id: &str,
+        name: &str,
+        input: Option<&[u8]>,
+        encoding: Option<&str>,
+    ) -> PyResult<(bool, String, String)> {
+        let id = wid(workflow_id)?;
+        let input = match (input, encoding) {
+            (Some(b), Some(e)) => Some(payload(b, e)?),
+            (None, None) => None,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "input and encoding must be given together",
+                ));
+            }
+        };
+        let out = py
+            .detach(|| self.engine.start_workflow(&id, name, input))
+            .map_err(|e| engine_err(py, e))?;
+        Ok(match out {
+            StartOutcome::Started => (true, name.to_owned(), "pending".to_owned()),
+            StartOutcome::AlreadyExists { name, status } => {
+                (false, name, status_str(status).to_owned())
+            }
+        })
+    }
+
+    fn claim(&self, py: Python<'_>, worker_id: &str, limit: usize) -> PyResult<Vec<Lease>> {
+        let worker = WorkerId::new(worker_id).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let leases = py
+            .detach(|| self.engine.claim(&worker, limit))
+            .map_err(|e| engine_err(py, e))?;
+        Ok(leases.into_iter().map(|inner| Lease { inner }).collect())
+    }
+
+    fn renew(&self, py: Python<'_>, lease: &Lease) -> PyResult<Lease> {
+        let inner = py
+            .detach(|| self.engine.renew(&lease.inner))
+            .map_err(|e| engine_err(py, e))?;
+        Ok(Lease { inner })
+    }
+
+    fn release(&self, py: Python<'_>, lease: &Lease) -> PyResult<()> {
+        py.detach(|| self.engine.release(&lease.inner))
+            .map_err(|e| engine_err(py, e))
+    }
+
+    /// None, or (kind, bytes, encoding) with kind 'ok' | 'err'.
+    fn lookup_step(
+        &self,
+        py: Python<'_>,
+        workflow_id: &str,
+        index: u32,
+        name: &str,
+    ) -> PyResult<Option<(String, Py<PyBytes>, String)>> {
+        let id = wid(workflow_id)?;
+        let found = py
+            .detach(|| self.engine.lookup_step(&id, index, name))
+            .map_err(|e| engine_err(py, e))?;
+        Ok(found.map(|o| outcome_tuple(py, o)))
+    }
+
+    #[allow(clippy::too_many_arguments)] // mirrors the Python call signature
+    fn record_step(
+        &self,
+        py: Python<'_>,
+        lease: &Lease,
+        index: u32,
+        name: &str,
+        kind: &str,
+        data: &[u8],
+        encoding: &str,
+    ) -> PyResult<()> {
+        let o = outcome(kind, data, encoding)?;
+        py.detach(|| self.engine.record_step(&lease.inner, index, name, o))
+            .map_err(|e| engine_err(py, e))
+    }
+
+    /// None if the sleep is over (or zero); else the wake-up deadline in ms.
+    /// A non-None result means the lease was given back: stop the run.
+    fn sleep(
+        &self,
+        py: Python<'_>,
+        lease: &Lease,
+        index: u32,
+        name: &str,
+        duration_ms: u64,
+    ) -> PyResult<Option<u64>> {
+        let out = py
+            .detach(|| {
+                self.engine
+                    .sleep(&lease.inner, index, name, ms(duration_ms))
+            })
+            .map_err(|e| engine_err(py, e))?;
+        Ok(match out {
+            SleepOutcome::Elapsed => None,
+            SleepOutcome::Sleeping { wake_at_ms } => Some(wake_at_ms),
+        })
+    }
+
+    /// ('retry', failures, wake_at_ms) — lease given back, stop the run — or
+    /// ('gave_up', attempts, None) — the error is now the step's outcome.
+    #[allow(clippy::too_many_arguments)] // mirrors the Python call signature
+    fn fail_step(
+        &self,
+        py: Python<'_>,
+        lease: &Lease,
+        index: u32,
+        name: &str,
+        error: &[u8],
+        encoding: &str,
+        max_attempts: u32,
+        initial_backoff_ms: u64,
+        max_backoff_ms: u64,
+    ) -> PyResult<(String, u32, Option<u64>)> {
+        let err = payload(error, encoding)?;
+        let policy = RetryPolicy {
+            max_attempts,
+            initial_backoff: ms(initial_backoff_ms),
+            max_backoff: ms(max_backoff_ms),
+        };
+        let out = py
+            .detach(|| {
+                self.engine
+                    .fail_step(&lease.inner, index, name, err, &policy)
+            })
+            .map_err(|e| engine_err(py, e))?;
+        Ok(match out {
+            FailOutcome::RetryScheduled {
+                failures,
+                wake_at_ms,
+            } => ("retry".to_owned(), failures, Some(wake_at_ms)),
+            FailOutcome::GaveUp { attempts } => ("gave_up".to_owned(), attempts, None),
+        })
+    }
+
+    fn complete(
+        &self,
+        py: Python<'_>,
+        lease: &Lease,
+        kind: &str,
+        data: &[u8],
+        encoding: &str,
+    ) -> PyResult<()> {
+        let o = outcome(kind, data, encoding)?;
+        py.detach(|| self.engine.complete(&lease.inner, o))
+            .map_err(|e| engine_err(py, e))
+    }
+
+    fn cancel(&self, py: Python<'_>, workflow_id: &str) -> PyResult<()> {
+        let id = wid(workflow_id)?;
+        py.detach(|| self.engine.cancel(&id))
+            .map_err(|e| engine_err(py, e))
+    }
+
+    /// None, or a dict: workflow_id, name, status, outcome (None or
+    /// (kind, bytes, encoding)), attempt, lease_owner, lease_expires_at_ms,
+    /// created_at_ms, updated_at_ms.
+    fn get<'py>(&self, py: Python<'py>, workflow_id: &str) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let id = wid(workflow_id)?;
+        let info = py
+            .detach(|| self.engine.get(&id))
+            .map_err(|e| engine_err(py, e))?;
+        info.map(|i| info_dict(py, i)).transpose()
+    }
+
+    /// Runs, newest first; `status` filters ('pending', 'completed', ...).
+    #[pyo3(signature = (status = None, limit = 100))]
+    fn list<'py>(
+        &self,
+        py: Python<'py>,
+        status: Option<&str>,
+        limit: usize,
+    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let status = match status {
+            None => None,
+            Some("pending") => Some(WorkflowStatus::Pending),
+            Some("completed") => Some(WorkflowStatus::Completed),
+            Some("failed") => Some(WorkflowStatus::Failed),
+            Some("cancelled") => Some(WorkflowStatus::Cancelled),
+            Some(other) => {
+                return Err(PyValueError::new_err(format!("unknown status {other:?}")));
+            }
+        };
+        let rows = py
+            .detach(|| self.engine.list(status, limit))
+            .map_err(|e| engine_err(py, e))?;
+        rows.into_iter().map(|i| info_dict(py, i)).collect()
+    }
+
+    /// [(index, name, kind, bytes, encoding)] in index order.
+    #[allow(clippy::type_complexity)]
+    fn history(
+        &self,
+        py: Python<'_>,
+        workflow_id: &str,
+    ) -> PyResult<Vec<(u32, String, String, Py<PyBytes>, String)>> {
+        let id = wid(workflow_id)?;
+        let steps = py
+            .detach(|| self.engine.history(&id))
+            .map_err(|e| engine_err(py, e))?;
+        Ok(steps
+            .into_iter()
+            .map(|(idx, name, o)| {
+                let (kind, bytes, enc) = outcome_tuple(py, o);
+                (idx, name, kind, bytes, enc)
+            })
+            .collect())
+    }
+
+    /// Earliest suspended-run deadline (ms), or None.
+    fn next_wake_at(&self, py: Python<'_>) -> PyResult<Option<u64>> {
+        py.detach(|| self.engine.next_wake_at())
+            .map_err(|e| engine_err(py, e))
+    }
+}
+
+/// Version of the native extension (the `belaydb-py` crate).
 #[pyfunction]
 fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -15,13 +535,46 @@ fn version() -> &'static str {
 /// Version of the SQLite library bundled into the engine.
 #[pyfunction]
 fn sqlite_version() -> &'static str {
-    belaydb_storage::Store::sqlite_version()
+    Store::sqlite_version()
+}
+
+/// A random worker id (128 bits, hex).
+#[pyfunction]
+fn random_worker_id() -> String {
+    let mut rng = SplitMix64::from_entropy();
+    WorkerId::random(&mut rng).to_string()
+}
+
+/// Stable idempotency key for step `index` of run `workflow_id` (G4).
+#[pyfunction(name = "step_idempotency_key")]
+fn idempotency_key(workflow_id: &str, index: u32) -> PyResult<String> {
+    Ok(step_idempotency_key(&wid(workflow_id)?, index))
 }
 
 /// The `belaydb._native` module.
 #[pymodule]
 fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    let py = m.py();
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(sqlite_version, m)?)?;
+    m.add_function(wrap_pyfunction!(random_worker_id, m)?)?;
+    m.add_function(wrap_pyfunction!(idempotency_key, m)?)?;
+    m.add_class::<Engine>()?;
+    m.add_class::<Lease>()?;
+    m.add_class::<ManualClock>()?;
+    m.add("SLEEP_ENCODING", belaydb_core::SLEEP_ENCODING)?;
+    m.add("BelayError", py.get_type::<BelayError>())?;
+    m.add("StorageError", py.get_type::<StorageError>())?;
+    m.add("NotFoundError", py.get_type::<NotFoundError>())?;
+    m.add(
+        "AlreadyFinishedError",
+        py.get_type::<AlreadyFinishedError>(),
+    )?;
+    m.add("LeaseLostError", py.get_type::<LeaseLostError>())?;
+    m.add("DivergenceError", py.get_type::<DivergenceError>())?;
+    m.add(
+        "StepAlreadyRecordedError",
+        py.get_type::<StepAlreadyRecordedError>(),
+    )?;
     Ok(())
 }

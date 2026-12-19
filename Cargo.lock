@@ -65,6 +65,7 @@ dependencies = [
 name = "belaydb-py"
 version = "0.0.0"
 dependencies = [
+ "belaydb-core",
  "belaydb-storage",
  "pyo3",
 ]

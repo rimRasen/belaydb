@@ -1,4 +1,25 @@
-"""Type stubs for the Rust extension module ``belaydb._native``."""
+"""Type stubs for the Rust extension module ``belaydb._native``.
+
+Not public API: the ``belaydb`` package builds the SDK on top of it
+(sdk/python/API.md). Every engine call releases the GIL.
+"""
+
+import os
+from typing import Literal
+
+SLEEP_ENCODING: str
+"""Encoding tag of a durable sleep's checkpoint; its bytes are the deadline (ms) as text."""
+
+class BelayError(Exception): ...
+
+class StorageError(BelayError):
+    retryable: bool
+
+class NotFoundError(BelayError): ...
+class AlreadyFinishedError(BelayError): ...
+class LeaseLostError(BelayError): ...
+class DivergenceError(BelayError): ...
+class StepAlreadyRecordedError(BelayError): ...
 
 def version() -> str:
     """Version of the native extension (the ``belaydb-py`` crate)."""
@@ -7,3 +28,99 @@ def version() -> str:
 def sqlite_version() -> str:
     """Version of the SQLite library bundled into the engine."""
     ...
+
+def random_worker_id() -> str:
+    """A random worker id (128 bits, hex)."""
+    ...
+
+def step_idempotency_key(workflow_id: str, index: int) -> str:
+    """Stable idempotency key for step ``index`` of run ``workflow_id`` (G4)."""
+    ...
+
+class ManualClock:
+    """A clock that only moves when told to. For tests."""
+
+    def __init__(self, start_ms: int = 1_767_225_600_000) -> None: ...
+    def advance(self, seconds: float) -> None: ...
+    def set(self, ms: int) -> None: ...
+    def now_ms(self) -> int: ...
+
+class Lease:
+    """Permission to execute one run. Immutable."""
+
+    @property
+    def workflow_id(self) -> str: ...
+    @property
+    def name(self) -> str: ...
+    @property
+    def input(self) -> bytes | None: ...
+    @property
+    def input_encoding(self) -> str | None: ...
+    @property
+    def owner(self) -> str: ...
+    @property
+    def attempt(self) -> int: ...
+    @property
+    def expires_at_ms(self) -> int: ...
+
+OutcomeTuple = tuple[Literal["ok", "err"], bytes, str]
+
+class Engine:
+    def __init__(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        lease_ms: int = 30_000,
+        synchronous: Literal["full", "normal"] = "full",
+        clock: ManualClock | None = None,
+        seed: int | None = None,
+    ) -> None: ...
+    @property
+    def warnings(self) -> list[str]: ...
+    def now_ms(self) -> int: ...
+    def start_workflow(
+        self,
+        workflow_id: str,
+        name: str,
+        input: bytes | None = None,
+        encoding: str | None = None,
+    ) -> tuple[bool, str, str]:
+        """(started, name, status); started=False when the id already existed."""
+        ...
+    def claim(self, worker_id: str, limit: int) -> list[Lease]: ...
+    def renew(self, lease: Lease) -> Lease: ...
+    def release(self, lease: Lease) -> None: ...
+    def lookup_step(self, workflow_id: str, index: int, name: str) -> OutcomeTuple | None: ...
+    def record_step(
+        self,
+        lease: Lease,
+        index: int,
+        name: str,
+        kind: Literal["ok", "err"],
+        data: bytes,
+        encoding: str,
+    ) -> None: ...
+    def sleep(self, lease: Lease, index: int, name: str, duration_ms: int) -> int | None:
+        """None if over; else the deadline (ms) and the lease was given back."""
+        ...
+    def fail_step(
+        self,
+        lease: Lease,
+        index: int,
+        name: str,
+        error: bytes,
+        encoding: str,
+        max_attempts: int,
+        initial_backoff_ms: int,
+        max_backoff_ms: int,
+    ) -> tuple[Literal["retry", "gave_up"], int, int | None]:
+        """('retry', failures, wake_at_ms) or ('gave_up', attempts, None)."""
+        ...
+    def complete(
+        self, lease: Lease, kind: Literal["ok", "err"], data: bytes, encoding: str
+    ) -> None: ...
+    def cancel(self, workflow_id: str) -> None: ...
+    def get(self, workflow_id: str) -> dict | None: ...
+    def list(self, status: str | None = None, limit: int = 100) -> list[dict]: ...
+    def history(self, workflow_id: str) -> list[tuple[int, str, str, bytes, str]]: ...
+    def next_wake_at(self) -> int | None: ...
