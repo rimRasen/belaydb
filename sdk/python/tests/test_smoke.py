@@ -32,4 +32,6 @@ def test_sqlite_version_is_bundled_sqlite3() -> None:
 def test_reexports_are_the_native_functions() -> None:
     assert belaydb.version is _native.version
     assert belaydb.sqlite_version is _native.sqlite_version
-    assert set(belaydb.__all__) == {"sqlite_version", "version"}
+    assert {"sqlite_version", "version"} <= set(belaydb.__all__)
+    # Every name in __all__ exists (the SDK's public API, API.md).
+    assert all(hasattr(belaydb, name) for name in belaydb.__all__)

@@ -1,0 +1,331 @@
+"""`App`, decorators and run handles (API.md sections 2-4)."""
+
+from __future__ import annotations
+
+import functools
+import inspect
+import math
+import os
+import threading
+import time
+import uuid
+import warnings
+from dataclasses import dataclass
+from typing import Any, Callable, Literal, NamedTuple, TypeVar
+
+from belaydb import _native
+from belaydb._errors import (
+    BelayError,
+    DurabilityWarning,
+    NotFoundError,
+    WorkflowCancelledError,
+    WorkflowConflictError,
+    WorkflowFailedError,
+)
+from belaydb._runtime import (
+    JSON,
+    NO_RETRY,
+    Retry,
+    StepDef,
+    call_async_step,
+    call_sync_step,
+    decode_payload,
+    encode_json,
+    split_failure,
+    validate_name,
+)
+
+F = TypeVar("F", bound=Callable[..., Any])
+
+_WORKFLOW_ATTR = "__belaydb_workflow__"
+_STEP_ATTR = "__belaydb_step__"
+
+
+@dataclass(frozen=True)
+class WorkflowDef:
+    fn: Callable[..., Any]
+    name: str
+    is_async: bool
+    app_id: int
+
+
+class StepRecord(NamedTuple):
+    """One recorded step of a run (API.md section 4)."""
+
+    index: int
+    name: str
+    ok: bool
+    value: Any
+
+
+def _check_seconds(name: str, value: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{name} must be a number of seconds")
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a finite number > 0")
+    return float(value)
+
+
+class App:
+    """A belaydb application over one database file (API.md section 2)."""
+
+    def __init__(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        lease_seconds: float = 30.0,
+        synchronous: Literal["full", "normal"] = "full",
+        clock: _native.ManualClock | None = None,
+    ) -> None:
+        lease_seconds = _check_seconds("lease_seconds", lease_seconds)
+        self.lease_seconds = lease_seconds
+        self._lease_ms = max(1, round(lease_seconds * 1000))
+        self._engine_obj: _native.Engine | None = _native.Engine(
+            os.fspath(path), lease_ms=self._lease_ms, synchronous=synchronous, clock=clock
+        )
+        self._lock = threading.Lock()
+        self._workflows: dict[str, WorkflowDef] = {}
+        # Workflow names this App does not define, and their run ids, seen
+        # by its workers (API.md section 6: released, never executed here).
+        self._skip_names: set[str] = set()
+        self._skip_ids: set[str] = set()
+        for message in self._engine_obj.warnings:
+            warnings.warn(message, DurabilityWarning, stacklevel=2)
+
+    # --- lifecycle
+
+    @property
+    def _engine(self) -> _native.Engine:
+        engine = self._engine_obj
+        if engine is None:
+            raise BelayError("this App is closed")
+        return engine
+
+    def close(self) -> None:
+        """Close the engine. Further use of this App raises BelayError."""
+        # The native Engine has no close(); dropping the last reference frees
+        # it (and its SQLite connections). Handles and workers reach the
+        # engine only through this App, so this is the last reference unless
+        # a worker is still running.
+        self._engine_obj = None
+
+    def __enter__(self) -> App:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    # --- decorators
+
+    def workflow(self, name: str | None = None) -> Callable[[F], F]:
+        if callable(name):
+            raise TypeError("use @app.workflow() with parentheses")
+
+        def decorate(fn: F) -> F:
+            if not callable(fn):
+                raise TypeError("@app.workflow() decorates a function")
+            wf_name = validate_name("workflow", name if name is not None else fn.__qualname__)
+            is_async = inspect.iscoroutinefunction(fn)
+            if is_async:
+
+                @functools.wraps(fn)
+                async def wrapper(*args: Any, **kwargs: Any) -> Any:
+                    # Called directly: plain code (API.md section 11).
+                    return await fn(*args, **kwargs)
+
+            else:
+
+                @functools.wraps(fn)
+                def wrapper(*args: Any, **kwargs: Any) -> Any:
+                    return fn(*args, **kwargs)
+
+            definition = WorkflowDef(fn=fn, name=wf_name, is_async=is_async, app_id=id(self))
+            with self._lock:
+                if wf_name in self._workflows:
+                    raise ValueError(f"a workflow named {wf_name!r} is already defined in this App")
+                self._workflows[wf_name] = definition
+            setattr(wrapper, _WORKFLOW_ATTR, definition)
+            return wrapper  # type: ignore[return-value]
+
+        return decorate
+
+    def step(
+        self,
+        name: str | None = None,
+        retry: Retry | None = None,
+        timeout: float | None = None,
+    ) -> Callable[[F], F]:
+        if callable(name):
+            raise TypeError("use @app.step() with parentheses")
+        if retry is not None and not isinstance(retry, Retry):
+            raise TypeError("retry must be a belaydb.Retry")
+        if timeout is not None:
+            timeout = _check_seconds("timeout", timeout)
+
+        def decorate(fn: F) -> F:
+            if not callable(fn):
+                raise TypeError("@app.step() decorates a function")
+            step_name = validate_name("step", name if name is not None else fn.__qualname__)
+            is_async = inspect.iscoroutinefunction(fn)
+            if timeout is not None and not is_async:
+                raise TypeError(
+                    "timeout= is only supported on async def steps: a thread cannot be "
+                    "interrupted, and letting it run on would hide side effects"
+                )
+            definition = StepDef(
+                fn=fn,
+                name=step_name,
+                retry=retry if retry is not None else NO_RETRY,
+                timeout=timeout,
+                is_async=is_async,
+            )
+            if is_async:
+
+                @functools.wraps(fn)
+                def wrapper(*args: Any, **kwargs: Any) -> Any:
+                    return call_async_step(definition, args, kwargs)
+
+                # The wrapper returns a coroutine but is a plain function (so
+                # misuse from a sync workflow fails at the call); say so to
+                # inspect.iscoroutinefunction.
+                mark = getattr(inspect, "markcoroutinefunction", None)
+                if mark is not None:
+                    wrapper = mark(wrapper)
+            else:
+
+                @functools.wraps(fn)
+                def wrapper(*args: Any, **kwargs: Any) -> Any:
+                    return call_sync_step(definition, args, kwargs)
+
+            setattr(wrapper, _STEP_ATTR, definition)
+            return wrapper  # type: ignore[return-value]
+
+        return decorate
+
+    def _workflow_def(self, name: str) -> WorkflowDef | None:
+        with self._lock:
+            return self._workflows.get(name)
+
+    # --- starting and observing
+
+    def start(
+        self, workflow_fn: Callable[..., Any], /, *args: Any, workflow_id: str | None = None, **kwargs: Any
+    ) -> WorkflowHandle:
+        definition = getattr(workflow_fn, _WORKFLOW_ATTR, None)
+        if not isinstance(definition, WorkflowDef):
+            raise TypeError("app.start() needs a function decorated with @app.workflow()")
+        if workflow_id is None:
+            workflow_id = str(uuid.uuid4())
+        elif not isinstance(workflow_id, str):
+            raise TypeError("workflow_id must be a str")
+        data = encode_json({"args": list(args), "kwargs": kwargs})
+        started, name, _status = self._engine.start_workflow(
+            workflow_id, definition.name, data, JSON
+        )
+        if not started and name != definition.name:
+            raise WorkflowConflictError(workflow_id, name, definition.name)
+        return WorkflowHandle(self, workflow_id)
+
+    def handle(self, workflow_id: str) -> WorkflowHandle:
+        if not isinstance(workflow_id, str):
+            raise TypeError("workflow_id must be a str")
+        return WorkflowHandle(self, workflow_id)
+
+    # --- workers
+
+    def run_worker(
+        self,
+        *,
+        concurrency: int = 4,
+        poll_interval: float = 1.0,
+        until_idle: bool = False,
+        stop: threading.Event | None = None,
+    ) -> None:
+        from belaydb._worker import Worker
+
+        Worker(
+            self,
+            concurrency=concurrency,
+            poll_interval=poll_interval,
+            until_idle=until_idle,
+            stop=stop,
+        ).run()
+
+
+class WorkflowHandle:
+    """A reference to one run by id (API.md section 4)."""
+
+    def __init__(self, app: App, workflow_id: str) -> None:
+        self._app = app
+        self.workflow_id = workflow_id
+
+    def __repr__(self) -> str:
+        return f"WorkflowHandle({self.workflow_id!r})"
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, WorkflowHandle):
+            return NotImplemented
+        return self._app is other._app and self.workflow_id == other.workflow_id
+
+    def __hash__(self) -> int:
+        return hash(self.workflow_id)
+
+    def _info(self) -> dict[str, Any]:
+        info = self._app._engine.get(self.workflow_id)
+        if info is None:
+            raise NotFoundError(f"unknown workflow id {self.workflow_id!r}")
+        return info
+
+    def status(self) -> str:
+        return str(self._info()["status"])
+
+    def result(self, timeout: float | None = None, poll_interval: float = 0.1) -> Any:
+        if timeout is not None and (not isinstance(timeout, (int, float)) or timeout < 0):
+            raise ValueError("timeout must be a number >= 0 or None")
+        poll_interval = _check_seconds("poll_interval", poll_interval)
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            info = self._info()
+            status = info["status"]
+            if status == "completed":
+                _kind, data, encoding = info["outcome"]
+                return decode_payload(bytes(data), encoding)
+            if status == "failed":
+                _kind, data, encoding = info["outcome"]
+                try:
+                    value = decode_payload(bytes(data), encoding)
+                except (BelayError, ValueError):
+                    value = {"type": "Error", "message": ""}
+                etype, message, _ = split_failure(value)
+                raise WorkflowFailedError(etype, message, self.workflow_id)
+            if status == "cancelled":
+                raise WorkflowCancelledError(self.workflow_id)
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        f"workflow {self.workflow_id!r} not finished after {timeout} s"
+                    )
+                time.sleep(min(poll_interval, remaining))
+            else:
+                time.sleep(poll_interval)
+
+    def cancel(self) -> None:
+        self._app._engine.cancel(self.workflow_id)
+
+    def history(self) -> list[StepRecord]:
+        engine = self._app._engine
+        if engine.get(self.workflow_id) is None:
+            raise NotFoundError(f"unknown workflow id {self.workflow_id!r}")
+        records = []
+        for index, name, kind, data, encoding in engine.history(self.workflow_id):
+            value = decode_payload(bytes(data), encoding)
+            ok = kind == "ok"
+            if not ok:
+                etype, message, _ = split_failure(value)
+                value = {"type": etype, "message": message}
+            records.append(StepRecord(index, name, ok, value))
+        return records
+
+
+__all__ = ["App", "StepRecord", "WorkflowHandle"]
