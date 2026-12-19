@@ -28,7 +28,7 @@ This is the contract the engine makes. Every guarantee gets at least one test th
 | G5 | Exactly-once transactional steps | A transactional step's own database writes and its checkpoint commit atomically: after any crash, either both are present or neither is. |
 | G6 | Single owner | At most one lease on a run is valid at any instant. Every write made under a lease (record step, renew, release, complete) checks, in the same transaction, that the run is pending, the lease's owner and attempt number match the stored ones, and the lease has not expired; otherwise it fails with `LeaseLost`. Each claim increments the attempt number, so a worker whose lease expired can never write again for that run, whatever any clock says. |
 | G7 | One terminal state | A run reaches at most one terminal state (completed, failed, cancelled), and once reached it never changes. |
-| G8 | Durable timers | A durable sleep never wakes before its deadline (wall-clock), and is never lost across crashes. Wake latency after the deadline is bounded while a worker is running; the bound is documented and measured. |
+| G8 | Durable timers | A run suspended by a durable sleep or a retry delay is never handed to a worker (`claim`) before its deadline, measured by the wall clock when the claim commits, and the deadline is stored so no crash loses it. A backward clock jump can only delay waking. Once due, the run is handed out by the next `claim` call; how soon that happens depends on how often workers poll (`next_wake_at` tells them when), and the SDK documents its poll interval. |
 | G9 | Messages (v0.2) | Once `send` returns, the message is never lost; it is consumed by at most one `recv` step of the destination run; sends with the same idempotency key are delivered once. |
 | G10 | Divergence detection | If on resume a step call's name differs from the name recorded at that index, the engine raises a divergence error and never returns another step's outcome. |
 | G11 | Unsupported setups are loud | Configurations that void G1/G3 (A1–A3) produce a warning or refusal at open time, never silent acceptance. |
@@ -47,5 +47,4 @@ See the correctness report (`docs/src/correctness.md`). G1 and G3 are tested und
 
 ## Open questions
 
-- G8: what to do with timers whose deadline is far in the past after a long outage (fire all at once, or rate-limit?).
 - Whether G5 is in v0.1 or v0.2 (it needs the SDK to share the engine's transaction).

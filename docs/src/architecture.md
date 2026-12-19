@@ -54,13 +54,18 @@ start_workflow(id, name, input)       -> Started | AlreadyExists { name, status 
 claim(worker, limit)                  -> [Lease]   oldest runnable first; attempt += 1
 renew(lease) / release(lease)         extend or give back a lease                    (G6)
 lookup_step(workflow_id, index, name) -> None | Some(outcome) | Divergence           (G10)
+sleep(lease, index, name, duration)   -> Elapsed | Sleeping { wake_at }              (G8)
+fail_step(lease, index, name, err, policy) -> RetryScheduled { wake_at } | GaveUp
+next_wake_at()                        earliest pending deadline, for idle workers
 record_step(lease, index, name, outcome)                                             (G3, G6)
 complete(lease, outcome)              final Ok or Err outcome                        (G7)
 cancel(workflow_id)                   no lease needed; idempotent
 get / list / history                  operator reads
 ```
 
-Planned later: durable sleep and retries (M4), messages (M8).
+Planned later: messages (M8).
+
+**Sleeps and retries are suspensions.** Both store a deadline in `timers` and give the lease back; `claim` skips a run whose deadline is still ahead and deletes its timers when it hands the run out. So waking up is just becoming claimable again, and no deadline can fire early, whatever happens to the worker that set it. A sleep is recorded as the step's checkpoint at once (its payload is the deadline), so a replay passes straight through it. A failed step has no checkpoint until it succeeds or its retry budget is spent; its failure count is stored in `step_failures`, so a crash can't reset the budget.
 
 A typical run, from the SDK's point of view: `claim` a run, call the user's
 function, and for every step call ask the core for a checkpoint

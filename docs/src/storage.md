@@ -200,12 +200,24 @@ step without a row has not finished.
 | `attempts` | At least 1 |
 | `finished_at_ms` | Wall-clock milliseconds |
 
-`timers`: durable sleeps.
+`timers`: suspended runs (durable sleeps and retry delays). A run is not claimable while it has a timer in the future.
 
 | Column | Notes |
 |---|---|
 | `workflow_id`, `idx` | Primary key; deleting the workflow deletes its timers |
 | `wake_at_ms` | Wall-clock deadline, indexed by `timers_by_wake` |
+
+`step_failures` (schema v2): failure counts of steps waiting to be retried.
+
+| Column | Meaning |
+|---|---|
+| `workflow_id`, `idx` | Primary key |
+| `name` | Step name, checked for divergence like a checkpoint's |
+| `failures` | Failed executions so far (≥ 1) |
+| `last_error`, `last_error_encoding` | The most recent error payload |
+| `updated_at_ms` | Time of the last failure |
+
+A row exists only between a step's first failure and its final outcome (success or giving up), when it is deleted.
 
 `steps` and `timers` are `WITHOUT ROWID` tables, stored directly in
 primary-key order.
