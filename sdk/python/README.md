@@ -7,14 +7,14 @@ package exposes two functions that prove the Rust → wheel → Python pipeline:
 ```python
 import belaydb
 belaydb.version()         # version of the native extension, e.g. "0.0.0"
-belaydb.sqlite_version()  # SQLite bundled into the engine, e.g. "3.53.2"
+belaydb.sqlite_version()  # SQLite bundled into the engine, e.g. "3.55.0"
 ```
 
 ## Layout
 
 ```
 sdk/python/
-  Cargo.toml          Rust crate `belaydb-py` (cdylib, PyO3, stable ABI abi3-py39)
+  Cargo.toml          Rust crate `belaydb-py` (cdylib, PyO3, stable ABI abi3-py311)
   src/lib.rs          native module `belaydb._native`
   pyproject.toml      maturin build config (mixed Rust/Python layout)
   python/belaydb/     pure-Python package: __init__.py, _native.pyi stubs, py.typed
@@ -24,11 +24,11 @@ sdk/python/
 The crate is a member of the root Cargo workspace, so `cargo clippy --workspace`
 checks it. It has no Rust tests (`test = false`): it is tested from Python.
 
-One wheel per OS/architecture works on every CPython from 3.9 up (stable ABI).
+One wheel per OS/architecture works on every CPython from 3.11 up (stable ABI).
 
 ## Build and test (development)
 
-Needs Rust (MSRV in the root `Cargo.toml`) and Python 3.9 or newer.
+Needs Rust (MSRV in the root `Cargo.toml`) and Python 3.11 or newer.
 
 Linux / macOS:
 
@@ -67,5 +67,5 @@ maturin sdist --out dist             # source distribution (includes crates/ pat
 
 CI (`.github/workflows/python.yml`) builds the wheel on Linux (manylinux),
 macOS and Windows, installs each wheel into a clean Python, and runs pytest
-against it (latest CPython on all three, plus CPython 3.9 on Linux). Nothing is
+against it (latest CPython on all three, plus CPython 3.11 on Linux). Nothing is
 published to PyPI yet; that happens at the v0.1 release (M7).

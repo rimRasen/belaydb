@@ -91,7 +91,7 @@ Detected with PowerShell (`Win32_OperatingSystem`, `Win32_Processor`,
 | Disk write cache / power-loss protection | unknown |
 | Power plan | vendor "performance" plan; laptop power source not recorded |
 | Rust | 1.92.0 stable, `bench` profile (optimised) |
-| SQLite | bundled with `rusqlite` 0.40.2 (`libsqlite3-sys` 0.38.2) |
+| SQLite | bundled with `rusqlite` 0.40.2 (`libsqlite3-sys` 0.38.2, SQLite 3.53.2). Since upgraded to `rusqlite` 0.44 / SQLite 3.55.0 for RUSTSEC-2026-0459 (DECISIONS D67); these results predate the upgrade. |
 | Other load | other build jobs were running on the same machine at times (parallel agents working on this repository). CPU load sampled just before runs 2 and 3: 11 % and 3 %. Not controlled. |
 
 The core count split (6P + 8E) is Intel's published spec for this CPU, not

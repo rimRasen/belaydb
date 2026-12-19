@@ -498,17 +498,18 @@ mod model {
                             StartOutcome::Started => Res::Ok,
                             StartOutcome::AlreadyExists { .. } => Res::AlreadyRecorded,
                         };
-                        let want = if m.runs.contains_key(&i) {
-                            Res::AlreadyRecorded
-                        } else {
-                            m.runs.insert(i, Run {
-                                created: m.now,
-                                status: WorkflowStatus::Pending,
-                                attempt: 0,
-                                lease: None,
-                                steps: BTreeMap::new(),
-                            });
-                            Res::Ok
+                        let want = match m.runs.entry(i) {
+                            std::collections::btree_map::Entry::Occupied(_) => Res::AlreadyRecorded,
+                            std::collections::btree_map::Entry::Vacant(slot) => {
+                                slot.insert(Run {
+                                    created: m.now,
+                                    status: WorkflowStatus::Pending,
+                                    attempt: 0,
+                                    lease: None,
+                                    steps: BTreeMap::new(),
+                                });
+                                Res::Ok
+                            }
                         };
                         (got, want)
                     }

@@ -34,7 +34,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      # abi3: one wheel per OS/arch serves every CPython >= 3.9.
+      # abi3: one wheel per OS/arch serves every CPython >= 3.11.
       - uses: PyO3/maturin-action@v1
         with:
           working-directory: sdk/python
@@ -75,10 +75,13 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python: ["3.x"]
         include:
-          # Oldest CPython the abi3 wheel claims to support.
+          # Oldest CPython the abi3 wheel claims to support. Pinned to an
+          # Ubuntu image that still ships it; the wheel artifact is the one
+          # built for ubuntu-latest (manylinux, runs on both).
           - os: ubuntu-latest
-            python: "3.9"
-    runs-on: ${{ matrix.os }}
+            python: "3.11"
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner || matrix.os }}
     defaults:
       run:
         shell: bash

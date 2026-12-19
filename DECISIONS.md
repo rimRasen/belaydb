@@ -158,3 +158,13 @@ Full entries, with reasons and rejected options, are in `decisions/`: `crashtest
 **D65. Code of Conduct contact: hany.sohi@gmail.com** (given by you for this purpose).
 
 **D66. GitHub repository created private.** Publishing the code is easy to do later and hard to undo; a private repo still runs CI. Make it public when you are ready (Settings → General → Change visibility, or `gh repo edit --visibility public --accept-visibility-change-consequences`).
+
+## First CI run (2026-12-19)
+
+The first CI run on GitHub passed on Linux, macOS and Windows (fmt, clippy, all tests, wheels, docs) and failed three jobs. Fixes:
+
+**D67. Security fix: upgrade to `rusqlite` 0.44 (bundled SQLite 3.55.0); minimum Rust raised from 1.85 to 1.89.** `cargo deny` reported RUSTSEC-2026-0459 / CVE-2026-119375: SQLite before 3.54.0 can return uninitialized memory when it opens a database together with a `-wal` file of a different page size. Exposure is local (an attacker must plant crafted files that the engine then opens), but a rigor-first engine should not ship a known CVE, and we have no users who depend on the old minimum Rust. The patched crates need Rust 1.88-1.89. Rejected: suppressing the advisory in `deny.toml` (would hide exactly what that job exists to catch); pinning a system SQLite (loses the "same tested SQLite everywhere" property, D31). The benchmark results in `bench/` were measured before the upgrade and say so.
+
+**D68. Python floor raised from 3.9 to 3.11 (`abi3-py311`).** 3.9 and 3.10 are end-of-life, and GitHub's Ubuntu 26.04 runner no longer offers 3.9. The oldest-Python test job runs on `ubuntu-24.04` so it does not break again when the default image drops another version.
+
+**D69. Model test uses the `entry` API.** Clippy in Rust 1.89 flags `contains_key` followed by `insert`; newer clippy did not. CI's minimum-version job exists to catch exactly this.

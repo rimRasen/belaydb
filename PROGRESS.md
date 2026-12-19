@@ -19,7 +19,6 @@ Decisions are logged in `DECISIONS.md` (agents' full entries in `decisions/`). M
 - Crash-loop throughput falls as restarts accumulate; check `Store::open` time and WAL size across restarts (ties to WAL checkpointing, PLAN §5.7).
 - Group commit batches are about half the thread count (D63). Consider a bounded wait once latency targets exist.
 - FULL commit cost on this machine varies 0.6-2 ms between runs (D63).
-- None of the GitHub workflows has run; `cargo deny check` not run locally; MSRV 1.85 build not run locally.
 
 ## Needs the owner
 - Project name (PyPI name `engine` is very likely taken).

@@ -16,7 +16,7 @@ Start with:
 
 ## Building and testing
 
-You need a stable Rust toolchain (minimum supported version: 1.85).
+You need a stable Rust toolchain (minimum supported version: 1.89).
 
 ```sh
 cargo build --workspace

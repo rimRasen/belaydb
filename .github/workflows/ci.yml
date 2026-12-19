@@ -32,7 +32,7 @@ jobs:
         include:
           # Minimum supported Rust version, declared in Cargo.toml.
           - os: ubuntu-latest
-            rust: "1.85"
+            rust: "1.89"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

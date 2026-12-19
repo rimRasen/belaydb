@@ -12,8 +12,8 @@ belaydb-storage.workspace = true
 tempfile = "3.27.0"
 
 [dev-dependencies]
-# 0.7, not 0.8: criterion 0.8 needs Rust 1.86 and the workspace MSRV (CI
-# job) is 1.85. See decisions/bench.md. No default features: we need neither
+# 0.7 was chosen when the MSRV was 1.85 (criterion 0.8 needs 1.86); the MSRV
+# is now 1.89 (DECISIONS D67), so 0.8 is possible. See decisions/bench.md. No default features: we need neither
 # plots nor rayon, and fewer dependencies means less for cargo-deny to vet.
 criterion = { version = "0.7.0", default-features = false, features = ["cargo_bench_support"] }
 

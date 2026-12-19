@@ -6,7 +6,7 @@ build-backend = "maturin"
 name = "belaydb"
 description = "Rigor-first durable execution on SQLite (Python SDK, pre-alpha)."
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.11"
 license = "MIT OR Apache-2.0"
 classifiers = [
     "Development Status :: 1 - Planning",
@@ -28,7 +28,7 @@ test = ["pytest>=8"]
 python-source = "python"
 module-name = "belaydb._native"
 manifest-path = "Cargo.toml"
-# abi3 (stable ABI, CPython >= 3.9) is enabled in Cargo.toml, so plain cargo
+# abi3 (stable ABI, CPython >= 3.11) is enabled in Cargo.toml, so plain cargo
 # builds and maturin builds compile the same code.
 
 [tool.pytest.ini_options]
