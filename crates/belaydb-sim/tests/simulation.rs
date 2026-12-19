@@ -9,10 +9,11 @@ fn env_u64(name: &str) -> Option<u64> {
     std::env::var(name).ok().and_then(|v| v.parse().ok())
 }
 
-/// G3, G6, G7, G10 and liveness under random worker crashes, clock jumps,
-/// lease expiry and cancellation.
+/// G3, G6, G7, G8, G10, retry budgets and liveness under random worker
+/// crashes, forward and backward clock jumps, lease expiry, cancellation,
+/// durable sleeps and flaky steps with retries.
 #[test]
-fn g3_g6_g7_g10_hold_across_seeds() {
+fn g3_g6_g7_g8_g10_hold_across_seeds() {
     let seeds: Vec<u64> = match env_u64("SIM_SEED") {
         Some(s) => vec![s],
         None => {
@@ -24,14 +25,7 @@ fn g3_g6_g7_g10_hold_across_seeds() {
     let mut totals = workload::Report::default();
     for seed in seeds {
         match workload::run(seed, WorkloadConfig::default()) {
-            Ok(r) => {
-                totals.calls += r.calls;
-                totals.crashes += r.crashes;
-                totals.duplicate_effects += r.duplicate_effects;
-                totals.fenced_writes += r.fenced_writes;
-                totals.completed += r.completed;
-                totals.cancelled += r.cancelled;
-            }
+            Ok(r) => totals.add(&r),
             Err(v) => panic!("{v}"),
         }
     }
@@ -41,6 +35,15 @@ fn g3_g6_g7_g10_hold_across_seeds() {
     assert!(totals.duplicate_effects > 0, "{totals:?}");
     assert!(totals.fenced_writes > 0, "{totals:?}");
     assert!(totals.completed > 0, "{totals:?}");
+    // M4: sleeps, retries and give-ups must all have happened, and some run
+    // must have been claimed after a deadline (where G8 is checked).
+    assert!(totals.sleeps_suspended > 0, "{totals:?}");
+    assert!(totals.zero_sleeps > 0, "{totals:?}");
+    assert!(totals.retries_scheduled > 0, "{totals:?}");
+    assert!(totals.gave_up > 0, "{totals:?}");
+    assert!(totals.claimed_after_deadline > 0, "{totals:?}");
+    assert!(totals.backward_jumps > 0, "{totals:?}");
+    assert!(totals.zombie_writes > 0, "{totals:?}");
 }
 
 /// The same seed must produce the same run, event for event.
