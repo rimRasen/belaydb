@@ -64,7 +64,7 @@ Settings → Pages → Build and deployment → Source: **GitHub Actions**. Then
    cargo publish --dry-run --locked -p belaydb-storage -p belaydb-core -p belaydb
    ```
 
-4. Publish. **This can't be undone.** Paste the token when asked. It stays in this window's memory and is not written to a file or to the command history:
+4. Publish. **This can't be undone.** Run the first line exactly as it is, and only *then* copy the token and paste it at the prompt: the text in quotes is just the label, and copying a command afterwards would replace the token in the clipboard. The token stays in this window's memory and is not written to a file or to the command history:
 
    ```powershell
    $secure = Read-Host "crates.io token" -AsSecureString

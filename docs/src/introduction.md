@@ -38,7 +38,7 @@ If the vocabulary above is new to you, read [Concepts](concepts.md) first.
 | M4 Durable sleep and retries | Done |
 | M5 Python SDK | Done |
 | M6 Operator command line, structured logs | Done |
-| M7 v0.1 release | Prepared, not published yet |
+| M7 v0.1 release | Done: 0.1.0 published on 2026-12-21 |
 
 See the [Roadmap](roadmap.md) for what comes next.
 
