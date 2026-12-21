@@ -6,7 +6,7 @@ All notable changes, by release. Versions follow [Semantic Versioning](https://s
 
 ## [Unreleased]
 
-## [0.1.0] - not released yet
+## [0.1.0] - 2026-12-21
 
 First release.
 
