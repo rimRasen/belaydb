@@ -132,6 +132,23 @@ result, the recorded history, and that no step whose result was recorded ever
 ran again (G3), with re-runs of unrecorded steps bounded by the number of
 kills (G4). 20 seeds, 31 kills: all passed.
 
+**Bugs these tests missed.** A code review on 2026-12-21 found two serious
+bugs in the SDK that all 162 tests passed over. Both are fixed, each with a
+regression test that failed before the fix:
+
+- *Swapped results.* Steps of parallel branches shared one counter, so their
+  positions depended on which branch was faster. On replay a branch could get
+  another branch's result, with no error (it broke G3 and G10). The only test
+  of `gather` had one step per branch.
+- *A run that never finished.* If a lease expired while its step was still
+  executing, the same worker could claim the run again; when the first
+  execution ended, the worker stopped renewing the second one's lease. A step
+  longer than the lease then restarted forever.
+
+The lesson: the acceptance tests were written from the spec, and the spec did
+not mention parallel branches. The simulator drives the Rust engine, not the
+Python worker, so it could not see either bug.
+
 **Not covered yet:** the crash test averages only ~1.5 kills per run because
 the workflow finishes quickly; power loss through the Python layer (the
 power-loss test drives the storage layer directly); lease loss to another

@@ -32,11 +32,14 @@ are where the engine draws its lines. Code *between* steps may run again on
 recovery; a *finished* step does not.
 
 Each step call has a **step index**: its position in the run, counted from 0
-in the order the workflow calls steps.
+in the order the workflow calls steps. When a workflow runs parts in
+parallel, each parallel **branch** counts its own steps from 0. Branches
+finish in any order, so one shared count would give their steps different
+numbers on a replay.
 
 ## Checkpoint
 
-A **checkpoint** is the saved record of a finished step: its index, its name,
+A **checkpoint** is the saved record of a finished step: its position, its name,
 and its outcome (the value it returned, or the error it raised). In this
 engine a step's checkpoint is one row in the `steps` table; the row existing
 *is* the proof that the step finished (see [Storage design](storage.md)).

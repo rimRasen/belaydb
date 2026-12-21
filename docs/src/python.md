@@ -175,6 +175,30 @@ async def agent(question: str) -> str:
     return answer
 ```
 
+Run parts of a workflow in parallel with `asyncio.gather` or
+`asyncio.TaskGroup`:
+
+```python
+async def research(topic: str) -> str:
+    page = await fetch(topic)
+    return await summarize(page)
+
+@app.workflow()
+async def report(a: str, b: str) -> list[str]:
+    return await asyncio.gather(research(a), research(b))
+```
+
+Each parallel branch numbers its own steps, so on replay each one gets its own
+results back, whichever finished first. Two rules:
+
+- Don't let *which branch finishes first* decide what runs next
+  (`asyncio.as_completed`, `asyncio.wait(..., FIRST_COMPLETED)`, queues
+  between branches). That order can change on a replay, and the engine cannot
+  always detect it.
+- If one branch sleeps or waits for a retry, the whole run is suspended. Steps
+  still executing in the other branches run again on resume, so give them
+  idempotency keys.
+
 Async workflows await async steps and may call sync steps directly (keep
 those short: they run on the event loop's thread). Use `belaydb.sleep_async`
 in async workflows and `belaydb.sleep` in sync ones; mixing them, or calling

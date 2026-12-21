@@ -80,6 +80,7 @@ Both are called with parentheses (`@app.workflow()`), always.
   decoration. Step names need not be unique.
 - **Step identity** inside a run is (position, name): the n-th step call of
   the run, counting from 0 in call order, including `belaydb.sleep` calls.
+  Parallel branches count their own steps (section 7).
   Workflow code must call steps in the same order on every replay given the
   same input and step results (determinism). Use steps for anything that
   reads the clock, randomness, files, the network or other state.
@@ -154,7 +155,8 @@ app.handle(workflow_id: str) -> WorkflowHandle
   cancelling a completed or failed run raises `belaydb.AlreadyFinishedError`.
   A worker executing it stops at its next engine call.
 - `.history() -> list[StepRecord]`: recorded steps in order;
-  `StepRecord(index: int, name: str, ok: bool, value: Any)`; `value` is the
+  `StepRecord(index: int, name: str, ok: bool, value: Any, branch: str = "")`,
+  the main line (`branch=""`) first, then each parallel branch; `value` is the
   decoded result, or for a failed step a dict `{"type", "message"}` with
   `ok=False`, or for a sleep `{"sleep_until_ms": int}` with `ok=True` and the
   name `"belaydb.sleep"`.
@@ -232,6 +234,19 @@ app.run_worker(
 - `belaydb.sleep_async` in async workflows; `belaydb.sleep` there raises
   `TypeError`. `belaydb.sleep_async` in a sync workflow raises `TypeError`
   when awaited (it is an `async def`, so it cannot raise before).
+- **Parallel branches.** Every task that workflow code creates
+  (`asyncio.gather`, `asyncio.TaskGroup`, `asyncio.create_task`) is a branch
+  that numbers its own steps from 0. Branches are numbered in the order they
+  are created: `"0"`, `"1"`, and `"1.0"` for the first one created inside
+  `"1"`. So a replay gives every branch its own results, whichever finishes
+  first. Step calls passed straight to `gather`, as in `gather(a(), b())`, are
+  made by the caller and count in the caller's branch.
+- **Do not let completion order steer a workflow.** It can differ on a replay.
+  Do not use `asyncio.as_completed`, `asyncio.wait(..., FIRST_COMPLETED)` or
+  queues between branches to decide which steps to call. If two calls of the
+  same step swap places, the engine cannot detect it.
+- When one branch suspends the run (a sleep or a scheduled retry), steps still
+  executing in other branches are not recorded and run again on resume (G4).
 - Calling an async step outside a workflow returns the coroutine of the
   plain function, which the caller awaits (no durability), like section 3.
 

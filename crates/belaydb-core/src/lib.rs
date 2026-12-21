@@ -18,5 +18,5 @@ pub use error::{EngineError, EngineResult};
 pub use rng::{RandomSource, SplitMix64};
 pub use types::{
     FailOutcome, Lease, MAX_ID_LEN, Outcome, Payload, RetryPolicy, SleepOutcome, StartOutcome,
-    WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus, step_idempotency_key,
+    StepPos, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus, step_idempotency_key,
 };

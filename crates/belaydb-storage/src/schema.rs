@@ -86,6 +86,61 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (workflow_id, idx)
     ) STRICT, WITHOUT ROWID;
     "#,
+    // v3: a step's position is (branch, idx), not idx alone (DECISIONS D101).
+    //
+    // Parallel branches of one run finish in any order, so one shared counter
+    // cannot give their steps the same positions on every replay. `branch` is
+    // '' for the run's main line and a path such as '0' or '1.0' for parallel
+    // branches. SQLite cannot change a primary key in place, so the tables
+    // are rebuilt; everything recorded before v3 belongs to the main line.
+    r#"
+    CREATE TABLE steps_v3 (
+        workflow_id    TEXT    NOT NULL REFERENCES workflows (id) ON DELETE CASCADE,
+        branch         TEXT    NOT NULL,
+        idx            INTEGER NOT NULL CHECK (idx >= 0),
+        name           TEXT    NOT NULL,
+        outcome        TEXT    NOT NULL CHECK (outcome IN ('ok', 'err')),
+        payload        BLOB,
+        encoding       TEXT,
+        attempts       INTEGER NOT NULL DEFAULT 1 CHECK (attempts >= 1),
+        finished_at_ms INTEGER NOT NULL,
+        PRIMARY KEY (workflow_id, branch, idx)
+    ) STRICT, WITHOUT ROWID;
+    INSERT INTO steps_v3
+        SELECT workflow_id, '', idx, name, outcome, payload, encoding, attempts, finished_at_ms
+        FROM steps;
+    DROP TABLE steps;
+    ALTER TABLE steps_v3 RENAME TO steps;
+
+    CREATE TABLE timers_v3 (
+        workflow_id TEXT    NOT NULL REFERENCES workflows (id) ON DELETE CASCADE,
+        branch      TEXT    NOT NULL,
+        idx         INTEGER NOT NULL CHECK (idx >= 0),
+        wake_at_ms  INTEGER NOT NULL,
+        PRIMARY KEY (workflow_id, branch, idx)
+    ) STRICT, WITHOUT ROWID;
+    INSERT INTO timers_v3 SELECT workflow_id, '', idx, wake_at_ms FROM timers;
+    DROP TABLE timers;
+    ALTER TABLE timers_v3 RENAME TO timers;
+    CREATE INDEX timers_by_wake ON timers (wake_at_ms);
+
+    CREATE TABLE step_failures_v3 (
+        workflow_id         TEXT    NOT NULL REFERENCES workflows (id) ON DELETE CASCADE,
+        branch              TEXT    NOT NULL,
+        idx                 INTEGER NOT NULL CHECK (idx >= 0),
+        name                TEXT    NOT NULL,
+        failures            INTEGER NOT NULL CHECK (failures >= 1),
+        last_error          BLOB,
+        last_error_encoding TEXT,
+        updated_at_ms       INTEGER NOT NULL,
+        PRIMARY KEY (workflow_id, branch, idx)
+    ) STRICT, WITHOUT ROWID;
+    INSERT INTO step_failures_v3
+        SELECT workflow_id, '', idx, name, failures, last_error, last_error_encoding, updated_at_ms
+        FROM step_failures;
+    DROP TABLE step_failures;
+    ALTER TABLE step_failures_v3 RENAME TO step_failures;
+    "#,
 ];
 
 /// Check ownership and bring the schema up to [`SCHEMA_VERSION`].
@@ -184,5 +239,59 @@ mod tests {
             })
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(kept, 1);
+    }
+
+    /// v2 -> v3 rebuilds three tables: every row must arrive unchanged, on
+    /// the main line (`branch = ''`), with foreign keys still enforced.
+    #[test]
+    fn upgrades_v2_steps_timers_and_failures_to_the_main_branch() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let path = dir.path().join("v2.db");
+        let conn = Connection::open(&path).unwrap_or_else(|e| panic!("{e}"));
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys = ON; PRAGMA application_id = {APPLICATION_ID};
+             {} {} PRAGMA user_version = 2;
+             INSERT INTO workflows (id, name, status, created_at_ms, updated_at_ms)
+             VALUES ('w', 'flow', 'pending', 0, 0);
+             INSERT INTO steps VALUES ('w', 0, 'a', 'ok', x'31', 'json', 2, 7);
+             INSERT INTO steps VALUES ('w', 1, 'b', 'err', x'32', 'json', 1, 8);
+             INSERT INTO timers VALUES ('w', 2, 99);
+             INSERT INTO step_failures VALUES ('w', 2, 'c', 3, x'33', 'json', 9);",
+            MIGRATIONS[0], MIGRATIONS[1]
+        ))
+        .unwrap_or_else(|e| panic!("{e}"));
+
+        migrate(&conn, &path).unwrap_or_else(|e| panic!("{e}"));
+
+        let row = |sql: &str| -> String {
+            conn.query_row(sql, [], |r| r.get(0))
+                .unwrap_or_else(|e| panic!("{sql}: {e}"))
+        };
+        assert_eq!(
+            row(
+                "SELECT group_concat(concat_ws('|', workflow_id, branch, idx, name, outcome,
+                        hex(payload), encoding, attempts, finished_at_ms), ' ' ORDER BY idx)
+                 FROM steps"
+            ),
+            "w||0|a|ok|31|json|2|7 w||1|b|err|32|json|1|8"
+        );
+        assert_eq!(
+            row("SELECT concat_ws('|', workflow_id, branch, idx, wake_at_ms) FROM timers"),
+            "w||2|99"
+        );
+        assert_eq!(
+            row(
+                "SELECT concat_ws('|', workflow_id, branch, idx, name, failures,
+                        hex(last_error), last_error_encoding, updated_at_ms) FROM step_failures"
+            ),
+            "w||2|c|3|33|json|9"
+        );
+        assert_eq!(
+            tables(&conn),
+            ["step_failures", "steps", "timers", "workflows"]
+        );
+        conn.execute("DELETE FROM workflows", [])
+            .unwrap_or_else(|e| panic!("{e}"));
+        assert_eq!(row("SELECT CAST(count(*) AS TEXT) FROM steps"), "0");
     }
 }

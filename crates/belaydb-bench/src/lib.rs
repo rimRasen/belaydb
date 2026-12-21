@@ -91,8 +91,9 @@ impl BenchDb {
         self.store.write(move |conn| {
             let mut stmt = conn.prepare_cached(
                 "INSERT INTO steps
-                     (workflow_id, idx, name, outcome, payload, encoding, attempts, finished_at_ms)
-                 VALUES (?1, ?2, 'step', 'ok', ?3, 'raw', 1, ?2)",
+                     (workflow_id, branch, idx, name, outcome, payload, encoding, attempts,
+                      finished_at_ms)
+                 VALUES (?1, '', ?2, 'step', 'ok', ?3, 'raw', 1, ?2)",
             )?;
             stmt.execute(params![WORKFLOW_ID, idx, &payload[..]])?;
             Ok(())

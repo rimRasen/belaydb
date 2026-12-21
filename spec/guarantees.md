@@ -7,7 +7,7 @@ This is the contract the engine makes. Every guarantee gets at least one test th
 - **Returns** means the call returned success to the caller. A call that errored or never returned promises nothing.
 - **Crash** means any of: process killed (`SIGKILL`, `TerminateProcess`), panic, OS crash, or power loss.
 - **Run** means one execution of a workflow, identified by its workflow ID.
-- **Step index** is the position of a step call within a run, counted from 0 in call order.
+- **Step position** is (branch, index). A run's main line and each parallel branch started from it number their own step calls from 0 in call order. Branches are numbered when they are started, never by when they run or finish. Where this page says *index* it means this position.
 
 ## Assumptions (outside these, guarantees G1 and G3 are void)
 
@@ -15,7 +15,7 @@ This is the contract the engine makes. Every guarantee gets at least one test th
 - **A2** `synchronous=FULL` (the default). With `NORMAL`, the last committed transactions may be lost on power loss (but not on process crash).
 - **A3** The file is not on a network file system (NFS, SMB). The engine refuses known network paths.
 - **A4** Processes sharing one database file run on the same host. Clock jumps cannot break G6 (writes are fenced by an attempt number stored in the database), but a large forward jump can expire a live lease early, causing an extra re-execution of steps whose results were not yet recorded (allowed by G4).
-- **A5** Workflow code is deterministic in which steps it calls and in what order, given the same inputs and step results. Violations are detected by G10, not silently accepted.
+- **A5** Workflow code is deterministic in which steps each branch calls and in what order, and in the order it starts branches, given the same inputs and step results. In particular it must not depend on which parallel branch finishes first. G10 detects violations that change a step's *name* at a position; it cannot detect two calls of the *same* step that swap positions, or recorded steps that are no longer called.
 
 ## Guarantees
 

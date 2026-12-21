@@ -25,12 +25,14 @@ from belaydb import _native
 from belaydb._errors import BelayError, LeaseLostError, NotFoundError, StorageError
 from belaydb._runtime import (
     JSON,
+    Branch,
     RunContext,
     _Abandoned,
+    _branch_var,
     _Diverged,
-    _run_var,
     _RunInterrupt,
     _Suspended,
+    branch_task_factory,
     encode_json,
     failure_payload,
 )
@@ -157,7 +159,10 @@ class Worker:
         self.stop = stop
         self.worker_id = _native.random_worker_id()
         self._lock = threading.Lock()
-        self._running: dict[str, tuple[RunContext, concurrent.futures.Future[None]]] = {}
+        # Keyed by execution, not by run id: after a lease expires this worker
+        # can claim a run again while its old execution is still inside a
+        # step. Each must be renewed and counted on its own (DECISIONS D100).
+        self._running: dict[RunContext, concurrent.futures.Future[None]] = {}
         self._changed = threading.Event()
         self._shutdown = threading.Event()
         self._pool: concurrent.futures.ThreadPoolExecutor | None = None
@@ -269,8 +274,8 @@ class Worker:
             pool = self._ensure_pool()
             future = pool.submit(contextvars.Context().run, self._run_sync, ctx, definition)
         with self._lock:
-            self._running[ctx.workflow_id] = (ctx, future)
-        future.add_done_callback(lambda _f, wid=ctx.workflow_id: self._done(wid))
+            self._running[ctx] = future
+        future.add_done_callback(lambda _f, ctx=ctx: self._done(ctx))
         return True
 
     def _give_back(self, lease: Any) -> None:
@@ -279,9 +284,9 @@ class Worker:
         except BelayError as e:
             log.warning("could not release run %s (%s)", lease.workflow_id, type(e).__name__)
 
-    def _done(self, workflow_id: str) -> None:
+    def _done(self, ctx: RunContext) -> None:
         with self._lock:
-            self._running.pop(workflow_id, None)
+            self._running.pop(ctx, None)
         self._changed.set()
 
     def _ensure_pool(self) -> concurrent.futures.ThreadPoolExecutor:
@@ -294,6 +299,7 @@ class Worker:
     def _ensure_loop(self) -> asyncio.AbstractEventLoop:
         if self._loop is None:
             loop = asyncio.new_event_loop()
+            loop.set_task_factory(branch_task_factory)
             ready = threading.Event()
 
             def serve() -> None:
@@ -310,7 +316,7 @@ class Worker:
     # ------------------------------------------------------------ execution
 
     def _run_sync(self, ctx: RunContext, definition: WorkflowDef) -> None:
-        _run_var.set(ctx)
+        _branch_var.set(Branch(ctx))
         exc: BaseException | None = None
         result: Any = None
         try:
@@ -324,7 +330,7 @@ class Worker:
             log.exception("internal error finishing run %s", ctx.workflow_id)
 
     async def _run_async(self, ctx: RunContext, definition: WorkflowDef) -> None:
-        _run_var.set(ctx)
+        _branch_var.set(Branch(ctx))
         exc: BaseException | None = None
         result: Any = None
         try:
@@ -362,7 +368,7 @@ class Worker:
         interval = self.app.lease_seconds / 3.0
         while not self._shutdown.wait(interval):
             with self._lock:
-                contexts = [ctx for ctx, _f in self._running.values()]
+                contexts = list(self._running)
             for ctx in contexts:
                 if ctx.dead or ctx.abandoned.is_set():
                     continue
@@ -383,11 +389,11 @@ class Worker:
 
     def _finish_all(self) -> None:
         with self._lock:
-            running = list(self._running.values())
-        for ctx, _f in running:
+            running = dict(self._running)
+        for ctx in running:
             ctx.stopping = True
         if running:
-            concurrent.futures.wait([f for _c, f in running])
+            concurrent.futures.wait(running.values())
         self._shutdown.set()
         if self._renewer is not None:
             self._renewer.join()

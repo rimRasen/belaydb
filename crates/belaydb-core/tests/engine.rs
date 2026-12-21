@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use belaydb_core::{
     Engine, EngineConfig, EngineError, FailOutcome, Lease, ManualClock, Outcome, Payload,
-    RetryPolicy, SleepOutcome, SplitMix64, StartOutcome, WorkerId, WorkflowId, WorkflowStatus,
+    RetryPolicy, SleepOutcome, SplitMix64, StartOutcome, StepPos, WorkerId, WorkflowId,
+    WorkflowStatus,
 };
 use belaydb_storage::rusqlite::params;
 use belaydb_storage::{Store, StoreConfig};
@@ -91,6 +92,68 @@ fn g1_g2_start_is_durable_and_idempotent() {
     assert_eq!(engine.list(None, 10).unwrap().len(), 1);
 }
 
+/// G3, G10: the same index in different branches is a different step, for
+/// checkpoints, failure counts and sleeps, also after reopening; history
+/// lists branches in numeric order.
+#[test]
+fn g3_g10_branches_have_their_own_positions() {
+    let f = fixture();
+    let id = wid("wf");
+    let at = |branch: &str, index: u32| StepPos::new(branch, index).unwrap();
+    f.engine.start_workflow(&id, "flow", None).unwrap();
+    let a = claim_one(&f, "a");
+    for branch in ["10", "2", "", "2.0"] {
+        f.engine
+            .record_step(
+                &a,
+                at(branch, 0),
+                "s",
+                Outcome::Ok(json(&format!("{branch:?}"))),
+            )
+            .unwrap();
+    }
+    let policy = RetryPolicy {
+        max_attempts: 2,
+        initial_backoff: Duration::ZERO,
+        max_backoff: Duration::ZERO,
+    };
+    assert!(matches!(
+        f.engine
+            .fail_step(&a, at("2", 1), "s", json("1"), &policy)
+            .unwrap(),
+        FailOutcome::RetryScheduled { failures: 1, .. }
+    ));
+    // Another branch's failure at the same index has its own budget.
+    let a = claim_one(&f, "a");
+    assert!(matches!(
+        f.engine
+            .fail_step(&a, at("10", 1), "s", json("1"), &policy)
+            .unwrap(),
+        FailOutcome::RetryScheduled { failures: 1, .. }
+    ));
+    let a = claim_one(&f, "a");
+    f.engine
+        .sleep(&a, at("2.0", 1), "nap", Duration::from_secs(1))
+        .unwrap();
+
+    drop(f.engine);
+    let engine = engine_at(&f.path, &f.clock);
+    let order: Vec<String> = engine
+        .history(&id)
+        .unwrap()
+        .iter()
+        .map(|(p, _, _)| p.to_string())
+        .collect();
+    assert_eq!(order, ["0", "2/0", "2.0/0", "2.0/1", "10/0"]);
+    for branch in ["10", "2", "", "2.0"] {
+        assert_eq!(
+            engine.lookup_step(&id, at(branch, 0), "s").unwrap(),
+            Some(Outcome::Ok(json(&format!("{branch:?}"))))
+        );
+    }
+    assert_eq!(engine.lookup_step(&id, at("3", 0), "s").unwrap(), None);
+}
+
 /// G3: once recorded, a checkpoint is returned byte-for-byte and can never
 /// be recorded again, even after reopening.
 #[test]
@@ -113,7 +176,7 @@ fn g3_checkpoint_is_returned_and_never_rerecorded() {
     );
     assert!(matches!(
         f.engine.record_step(&lease, 0, "fetch", out.clone()),
-        Err(EngineError::StepAlreadyRecorded { index: 0, .. })
+        Err(EngineError::StepAlreadyRecorded { step, .. }) if step == StepPos::from(0)
     ));
 
     // Empty payloads and error outcomes round-trip too.
@@ -283,11 +346,12 @@ fn g10_divergence_is_detected() {
         .unwrap();
     match f.engine.lookup_step(&id, 0, "send_email") {
         Err(EngineError::Divergence {
-            index: 0,
+            step,
             recorded,
             called,
             ..
         }) => {
+            assert_eq!(step, StepPos::from(0));
             assert_eq!(recorded, "fetch_user");
             assert_eq!(called, "send_email");
         }
@@ -311,7 +375,7 @@ fn sleeping_runs_are_not_claimed_until_due() {
         .store()
         .write(move |c| {
             c.execute(
-                "INSERT INTO timers (workflow_id, idx, wake_at_ms) VALUES ('wf', 0, ?1)",
+                "INSERT INTO timers (workflow_id, branch, idx, wake_at_ms) VALUES ('wf', '', 0, ?1)",
                 params![wake],
             )?;
             Ok(())
@@ -974,6 +1038,21 @@ mod model {
         }
     }
 
+    /// Where the model's step `s` lives in the engine: steps 0 and 1 share
+    /// index 0 on the main line and in a branch, so a query that forgets the
+    /// branch disagrees with the model. Same order as the plain numbers.
+    fn pos(s: u32) -> StepPos {
+        match s {
+            0 => StepPos::from(0),
+            1 => StepPos::new("0", 0).unwrap(),
+            _ => StepPos::new("0", 1).unwrap(),
+        }
+    }
+
+    fn unpos(p: &StepPos) -> u32 {
+        (0..3).find(|s| pos(*s) == *p).unwrap()
+    }
+
     /// Stored per-run state the public API does not expose: step attempts,
     /// pending failure counts and timers.
     type Stored = (Vec<(u32, String, u32)>, Vec<(u32, String, u32)>, Vec<u64>);
@@ -984,12 +1063,15 @@ mod model {
             .read(|c| {
                 let rows = |sql: &str| -> belaydb_storage::rusqlite::Result<Vec<(u32, String, u32)>> {
                     let mut st = c.prepare(sql)?;
-                    st.query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                        .collect()
+                    st.query_map(params![id], |r| {
+                        let p = StepPos::new(&r.get::<_, String>(0)?, r.get(1)?).unwrap();
+                        Ok((unpos(&p), r.get(2)?, r.get(3)?))
+                    })?
+                    .collect()
                 };
-                let steps = rows("SELECT idx, name, attempts FROM steps WHERE workflow_id = ?1 ORDER BY idx")?;
+                let steps = rows("SELECT branch, idx, name, attempts FROM steps WHERE workflow_id = ?1 ORDER BY branch, idx")?;
                 let failures = rows(
-                    "SELECT idx, name, failures FROM step_failures WHERE workflow_id = ?1 ORDER BY idx",
+                    "SELECT branch, idx, name, failures FROM step_failures WHERE workflow_id = ?1 ORDER BY branch, idx",
                 )?;
                 let mut st = c.prepare("SELECT wake_at_ms FROM timers WHERE workflow_id = ?1 ORDER BY idx")?;
                 let timers = st
@@ -1063,7 +1145,7 @@ mod model {
                     }
                     Op::Record(w, i, s, n) => {
                         let Some(lease) = held.get(&(w, i)) else { continue };
-                        let got = classify(e.record_step(lease, s, STEP_NAMES[n], Outcome::Ok(json("1"))));
+                        let got = classify(e.record_step(lease, pos(s), STEP_NAMES[n], Outcome::Ok(json("1"))));
                         let want = match m.lease_ok(i, w, lease.attempt) {
                             Err(e) => e,
                             Ok(()) => {
@@ -1082,7 +1164,7 @@ mod model {
                     }
                     Op::Sleep(w, i, s, n, d) => {
                         let Some(lease) = held.get(&(w, i)) else { continue };
-                        let got = match e.sleep(lease, s, STEP_NAMES[n], Duration::from_millis(d)) {
+                        let got = match e.sleep(lease, pos(s), STEP_NAMES[n], Duration::from_millis(d)) {
                             Ok(SleepOutcome::Elapsed) => Res::Elapsed,
                             Ok(SleepOutcome::Sleeping { wake_at_ms }) => Res::Sleeping(wake_at_ms),
                             Err(err) => classify::<()>(Err(err)),
@@ -1092,7 +1174,7 @@ mod model {
                     Op::Fail(w, i, s, n, p) => {
                         let Some(lease) = held.get(&(w, i)) else { continue };
                         let policy = policy(p);
-                        let got = match e.fail_step(lease, s, STEP_NAMES[n], json("\"boom\""), &policy) {
+                        let got = match e.fail_step(lease, pos(s), STEP_NAMES[n], json("\"boom\""), &policy) {
                             Ok(FailOutcome::RetryScheduled { failures, wake_at_ms }) => {
                                 Res::RetryScheduled(failures, wake_at_ms)
                             }
@@ -1124,7 +1206,7 @@ mod model {
                         (got, want)
                     }
                     Op::Lookup(i, s, n) => {
-                        let got = match e.lookup_step(&wid(IDS[i]), s, STEP_NAMES[n]) {
+                        let got = match e.lookup_step(&wid(IDS[i]), pos(s), STEP_NAMES[n]) {
                             Ok(found) => Res::Found(found.map(|o| (STEP_NAMES[n].to_string(), kind_of(&o)))),
                             Err(err) => classify::<()>(Err(err)),
                         };
@@ -1222,7 +1304,7 @@ mod model {
                         .history(&wid(id))
                         .unwrap()
                         .iter()
-                        .map(|(s, name, o)| (*s, name.clone(), kind_of(o)))
+                        .map(|(s, name, o)| (unpos(s), name.clone(), kind_of(o)))
                         .collect();
                     let want_history: Vec<(u32, String, Kind)> = run
                         .steps

@@ -150,7 +150,7 @@ def test_lease_lost_mid_step_means_no_writes(tmp_path, clock):
         return "done"
 
     h = app.start(wf)
-    stop, t = run_in_thread(app, poll_interval=0.01)
+    stop, t = run_in_thread(app, poll_interval=0.01, concurrency=1)
     assert started.wait(5)
     # The lease expires (engine time) and another worker claims the run.
     clock.advance(31)
@@ -397,3 +397,181 @@ def test_async_suspension_inside_taskgroup(tmp_path, clock):
     clock.advance(1)
     drain(app)
     assert h.result() == ["ok", "fine"]
+
+
+# ------------------------------------------- lease lost to the same worker
+
+
+def test_g6_run_reclaimed_by_same_worker_keeps_its_lease_renewed(tmp_path):
+    """Regression (D100): a worker can re-claim a run whose old execution is
+    still inside a step (its lease expired, e.g. after a laptop resumed). When
+    the old execution ended, it used to unregister the new one, whose lease
+    was then never renewed, so a step longer than the lease ran forever."""
+    clock = belaydb.ManualClock()
+    app = belaydb.App(tmp_path / "o.db", lease_seconds=0.6, clock=clock)
+    starts = []
+    gates = [threading.Event(), threading.Event()]
+
+    @app.step()
+    def long():
+        n = len(starts)
+        starts.append(n)
+        gates[min(n, 1)].wait(20)
+        return n
+
+    @app.workflow()
+    def wf():
+        return long()
+
+    h = app.start(wf)
+    stop, t = run_in_thread(app, poll_interval=0.01)
+    wait_for(lambda: len(starts) == 1)
+    clock.advance(3600)  # the lease expires under the running step
+    wait_for(lambda: len(starts) == 2)  # same worker, second execution
+    gates[0].set()  # the old execution ends
+    # Real time passes and engine time follows: only renewal keeps the lease.
+    for _ in range(40):
+        time.sleep(0.05)
+        clock.advance(0.05)
+    assert len(starts) == 2, "the live execution lost its lease"
+    gates[1].set()
+    assert h.result(timeout=5) == 1
+    stop.set()
+    t.join(timeout=5)
+
+
+# -------------------------------------------------- parallel async branches
+
+
+def _branchy(app, spawn, *, same_names):
+    """Two branches of two steps each; the first branch's first step is the
+    slower one, so second steps finish in the opposite order of creation."""
+    first_results = []
+
+    @app.step(name="fetch")
+    async def fetch(x):
+        await asyncio.sleep(0.05 if x == "A" else 0)
+        return x
+
+    @app.step(name="summarize")
+    async def summarize(x):
+        return f"summary-{x}"
+
+    @app.step(name="translate")
+    async def translate(x):
+        return f"translation-{x}"
+
+    async def branch(x):
+        v = await fetch(x)
+        return await (summarize if same_names or x == "A" else translate)(v)
+
+    @app.workflow(name="wf")
+    async def wf():
+        r = await spawn(branch)
+        first_results.append(r)
+        await belaydb.sleep_async(60)
+        return r
+
+    return wf, first_results
+
+
+async def _gather(branch):
+    return await asyncio.gather(branch("A"), branch("B"))
+
+
+async def _task_group(branch):
+    async with asyncio.TaskGroup() as tg:
+        tasks = [tg.create_task(branch(x)) for x in "AB"]
+    return [t.result() for t in tasks]
+
+
+async def _nested(branch):
+    async def outer(x):
+        return (await asyncio.gather(branch(x), branch(x + x)))[0]
+
+    return await asyncio.gather(outer("A"), outer("B"))
+
+
+async def _own_context(branch):
+    # Both tasks are given the same context object explicitly.
+    import contextvars
+
+    ctx = contextvars.copy_context()
+    loop = asyncio.get_running_loop()
+    return await asyncio.gather(*(loop.create_task(branch(x), context=ctx) for x in "AB"))
+
+
+@pytest.mark.parametrize("same_names", [True, False])
+@pytest.mark.parametrize("spawn", [_gather, _task_group, _nested, _own_context])
+def test_g3_g10_parallel_branches_replay_their_own_results(tmp_path, clock, spawn, same_names):
+    """Regression (D101): positions of steps in parallel branches used to
+    depend on which branch was faster, so a replay could return one branch's
+    result to another, or report a divergence for correct code."""
+    app = belaydb.App(tmp_path / "b.db", clock=clock)
+    wf, first = _branchy(app, spawn, same_names=same_names)
+    handles = [app.start(wf) for _ in range(8)]
+    drain(app)
+    clock.advance(61)
+    drain(app)
+    want = ["summary-A", "summary-B" if same_names else "translation-B"]
+    assert first == [want] * 16  # 8 first runs and 8 replays
+    assert [h.result(timeout=5) for h in handles] == [want] * 8
+
+
+def test_g4_parallel_branches_have_distinct_stable_keys(tmp_path, clock):
+    app = belaydb.App(tmp_path / "k.db", clock=clock)
+    seen = {}
+
+    @app.step(name="s", retry=belaydb.Retry(max_attempts=3, initial_backoff=1, max_backoff=1))
+    async def s(x, n):
+        seen.setdefault((x, n), set()).add(belaydb.idempotency_key())
+        if (x, n) == ("B", 1) and len(seen) and not s.failed:
+            s.failed = True
+            raise RuntimeError("once")
+        return n
+
+    s.failed = False
+
+    async def branch(x):
+        await s(x, 0)
+        return await s(x, 1)
+
+    @app.workflow(name="wf")
+    async def wf():
+        await s("root", 0)
+        return await asyncio.gather(branch("A"), branch("B"))
+
+    h = app.start(wf, workflow_id="keys")
+    for _ in range(4):
+        drain(app)
+        clock.advance(5)
+    assert h.result(timeout=5) == [1, 1]
+    assert all(len(keys) == 1 for keys in seen.values())  # stable across retries
+    assert len(set.union(*seen.values())) == 5  # distinct per step
+    assert [(r.branch, r.index) for r in h.history()] == [
+        ("", 0), ("0", 0), ("0", 1), ("1", 0), ("1", 1),
+    ]
+
+
+def test_sync_steps_in_threads_belong_to_the_branch_that_started_them(tmp_path, clock):
+    app = belaydb.App(tmp_path / "th.db", clock=clock)
+
+    @app.step(name="s")
+    def s(x, n):
+        time.sleep(0.03 if x == "A" else 0)
+        return f"{x}{n}"
+
+    def two(x):
+        return [s(x, 0), s(x, 1)]
+
+    @app.workflow(name="wf")
+    async def wf():
+        r = await asyncio.gather(asyncio.to_thread(two, "A"), asyncio.to_thread(two, "B"))
+        await belaydb.sleep_async(60)
+        return r
+
+    h = app.start(wf)
+    drain(app)
+    clock.advance(61)
+    drain(app)
+    assert h.result(timeout=5) == [["A0", "A1"], ["B0", "B1"]]

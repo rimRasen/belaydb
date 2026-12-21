@@ -162,14 +162,16 @@ fn foreign_keys_are_enforced() {
     let err = store
         .write(|c| {
             c.execute(
-                "INSERT INTO steps (workflow_id, idx, name, outcome, finished_at_ms)
-                 VALUES ('missing', 0, 's', 'ok', 0)",
+                "INSERT INTO steps (workflow_id, branch, idx, name, outcome, finished_at_ms)
+                 VALUES ('missing', '', 0, 's', 'ok', 0)",
                 [],
             )?;
             Ok(())
         })
         .unwrap_err();
     assert!(matches!(err, StoreError::Sqlite(_)), "{err}");
+    // Not just any constraint: a missing column would fail this insert too.
+    assert!(err.to_string().contains("FOREIGN KEY"), "{err}");
 }
 
 #[test]

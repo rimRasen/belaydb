@@ -1,6 +1,6 @@
 //! Engine errors.
 
-use crate::types::{WorkflowId, WorkflowStatus};
+use crate::types::{StepPos, WorkflowId, WorkflowStatus};
 use belaydb_storage::StoreError;
 
 /// Result alias for engine operations.
@@ -28,13 +28,13 @@ pub enum EngineError {
     /// Workflow code called a different step than the one recorded at this
     /// position: the code changed or is not deterministic (G10).
     #[error(
-        "workflow {workflow_id} diverged at step {index}: history has {recorded:?}, code called {called:?}"
+        "workflow {workflow_id} diverged at step {step}: history has {recorded:?}, code called {called:?}"
     )]
     Divergence {
         /// The run.
         workflow_id: WorkflowId,
         /// Step position.
-        index: u32,
+        step: StepPos,
         /// Step name stored in the history.
         recorded: String,
         /// Step name the code asked for now.
@@ -42,12 +42,12 @@ pub enum EngineError {
     },
 
     /// This step position already has a checkpoint (G3).
-    #[error("step {index} of workflow {workflow_id} is already recorded")]
+    #[error("step {step} of workflow {workflow_id} is already recorded")]
     StepAlreadyRecorded {
         /// The run.
         workflow_id: WorkflowId,
         /// Step position.
-        index: u32,
+        step: StepPos,
     },
 
     /// No run with this ID.

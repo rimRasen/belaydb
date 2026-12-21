@@ -193,7 +193,7 @@ step without a row has not finished.
 
 | Column | Notes |
 |---|---|
-| `workflow_id`, `idx` | Primary key; `idx >= 0`; deleting the workflow deletes its steps |
+| `workflow_id`, `branch`, `idx` | Primary key; `branch` is `''` for the main line or a path such as `1.0` for a parallel branch (schema v3); `idx >= 0`; deleting the workflow deletes its steps |
 | `name` | Step name, used for divergence detection (G10) |
 | `outcome` | `ok` or `err` |
 | `payload`, `encoding` | Opaque result or error, and its encoding tag |
@@ -204,14 +204,14 @@ step without a row has not finished.
 
 | Column | Notes |
 |---|---|
-| `workflow_id`, `idx` | Primary key; deleting the workflow deletes its timers |
+| `workflow_id`, `branch`, `idx` | Primary key; deleting the workflow deletes its timers |
 | `wake_at_ms` | Wall-clock deadline, indexed by `timers_by_wake` |
 
 `step_failures` (schema v2): failure counts of steps waiting to be retried.
 
 | Column | Meaning |
 |---|---|
-| `workflow_id`, `idx` | Primary key |
+| `workflow_id`, `branch`, `idx` | Primary key |
 | `name` | Step name, checked for divergence like a checkpoint's |
 | `failures` | Failed executions so far (≥ 1) |
 | `last_error`, `last_error_encoding` | The most recent error payload |

@@ -56,6 +56,8 @@ class StepRecord(NamedTuple):
     name: str
     ok: bool
     value: Any
+    # Parallel branch the step ran in; "" is the run's main line.
+    branch: str = ""
 
 
 def _check_seconds(name: str, value: float) -> float:
@@ -318,13 +320,13 @@ class WorkflowHandle:
         if engine.get(self.workflow_id) is None:
             raise NotFoundError(f"unknown workflow id {self.workflow_id!r}")
         records = []
-        for index, name, kind, data, encoding in engine.history(self.workflow_id):
+        for index, name, kind, data, encoding, branch in engine.history(self.workflow_id):
             value = decode_payload(bytes(data), encoding)
             ok = kind == "ok"
             if not ok:
                 etype, message, _ = split_failure(value)
                 value = {"type": etype, "message": message}
-            records.append(StepRecord(index, name, ok, value))
+            records.append(StepRecord(index, name, ok, value, branch))
         return records
 
 

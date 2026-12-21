@@ -37,7 +37,7 @@ def test_claim_record_lookup_complete(env):
     info = engine.get("wf")
     assert info["status"] == "completed"
     assert info["outcome"] == ("ok", b'"done"', "json")
-    assert engine.history("wf") == [(0, "s", "ok", b"42", "json")]
+    assert engine.history("wf") == [(0, "s", "ok", b"42", "json", "")]
 
 
 def test_lease_lost_and_errors_map(env):

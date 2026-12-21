@@ -313,12 +313,99 @@ pub enum FailOutcome {
     },
 }
 
+/// Position of a step call within a run: the parallel branch it runs in, and
+/// its place in that branch, counted from 0 in call order.
+///
+/// Branches exist because parallel parts of a workflow finish in any order.
+/// With one counter for the whole run, which step gets which number would
+/// depend on timing, and a replay could hand one branch another's results.
+/// Numbering each branch on its own keeps every position the same on every
+/// replay (G3, G10; DECISIONS D101).
+///
+/// The run's main line is the empty path. The n-th branch started from a
+/// branch appends `n` to that branch's path. SDKs must number branches when
+/// they are *started*, which workflow code does in a fixed order, never by
+/// when they make progress.
+///
+/// A plain `u32` converts to that position on the main line.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StepPos {
+    branch: Vec<u32>,
+    index: u32,
+}
+
+impl StepPos {
+    /// Position `index` in the branch with this path text: `""` for the main
+    /// line, else decimal numbers joined by dots, such as `"0"` or `"1.0"`.
+    /// Only the canonical spelling is accepted (no signs or leading zeros),
+    /// so one position can never be stored under two spellings.
+    pub fn new(branch: &str, index: u32) -> EngineResult<Self> {
+        let bad = || EngineError::InvalidArgument(format!("invalid branch path {branch:?}"));
+        if branch.len() > MAX_ID_LEN {
+            return Err(EngineError::InvalidArgument(format!(
+                "branches are nested too deeply: the path is {} bytes; the limit is {MAX_ID_LEN}",
+                branch.len()
+            )));
+        }
+        let path = if branch.is_empty() {
+            Vec::new()
+        } else {
+            branch
+                .split('.')
+                .map(|part| {
+                    let n: u32 = part.parse().map_err(|_| bad())?;
+                    if n.to_string() == part {
+                        Ok(n)
+                    } else {
+                        Err(bad())
+                    }
+                })
+                .collect::<EngineResult<_>>()?
+        };
+        Ok(Self {
+            branch: path,
+            index,
+        })
+    }
+
+    /// The branch path as text; empty for the main line.
+    pub fn branch(&self) -> String {
+        let parts: Vec<String> = self.branch.iter().map(u32::to_string).collect();
+        parts.join(".")
+    }
+
+    /// Place within the branch, from 0.
+    pub fn index(&self) -> u32 {
+        self.index
+    }
+}
+
+impl From<u32> for StepPos {
+    fn from(index: u32) -> Self {
+        Self {
+            branch: Vec::new(),
+            index,
+        }
+    }
+}
+
+/// `2` on the main line, `1.0/2` in branch `1.0`.
+impl std::fmt::Display for StepPos {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.branch.is_empty() {
+            write!(f, "{}", self.index)
+        } else {
+            write!(f, "{}/{}", self.branch(), self.index)
+        }
+    }
+}
+
 /// Stable idempotency key for one step of one run (G4). Same value on every
 /// retry of that step, different for every other step. Length-prefixed so no
-/// choice of workflow ID can collide with another (ID, index) pair.
-pub fn step_idempotency_key(workflow_id: &WorkflowId, step_index: u32) -> String {
+/// choice of workflow ID can collide with another (ID, position) pair.
+pub fn step_idempotency_key(workflow_id: &WorkflowId, step: impl Into<StepPos>) -> String {
     let id = workflow_id.as_str();
-    format!("{}:{}:{}", id.len(), id, step_index)
+    format!("{}:{}:{}", id.len(), id, step.into())
 }
 
 #[cfg(test)]
@@ -342,6 +429,44 @@ mod tests {
         // Naive "id:index" would make ("a:1", 2) and ("a", "1:2") look alike.
         assert_ne!(step_idempotency_key(&a, 2), step_idempotency_key(&b, 12));
         assert_ne!(step_idempotency_key(&a, 2), "a:1:2");
+        // Main-line keys keep the format they had before branches existed.
+        assert_eq!(step_idempotency_key(&b, 2), "1:a:2");
+        let keys: std::collections::BTreeSet<String> = ["", "0", "1", "0.0", "0.1"]
+            .iter()
+            .flat_map(|branch| (0..3).map(move |i| pos(branch, i)))
+            .map(|p| step_idempotency_key(&b, p))
+            .collect();
+        assert_eq!(keys.len(), 15);
+    }
+
+    fn pos(branch: &str, index: u32) -> StepPos {
+        StepPos::new(branch, index).unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    #[test]
+    fn step_positions_have_one_spelling_and_a_numeric_order() {
+        assert_eq!(pos("", 3), StepPos::from(3));
+        assert_eq!(pos("1.0", 2).branch(), "1.0");
+        assert_eq!(pos("1.0", 2).to_string(), "1.0/2");
+        assert_eq!(pos("", 2).to_string(), "2");
+        for bad in [
+            ".",
+            "0.",
+            ".0",
+            "01",
+            "+1",
+            "-1",
+            " 1",
+            "a",
+            "1..2",
+            "4294967296",
+        ] {
+            assert!(StepPos::new(bad, 0).is_err(), "{bad:?}");
+        }
+        assert!(StepPos::new(&["0"; 129].join("."), 0).is_err());
+        // Main line first, then branches by number, not by text.
+        let sorted = [pos("", 9), pos("2", 0), pos("2.0", 0), pos("10", 0)];
+        assert!(sorted.is_sorted());
     }
 
     fn policy(max: u32, initial_ms: u64, cap_ms: u64) -> RetryPolicy {

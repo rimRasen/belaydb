@@ -27,7 +27,7 @@ use crate::error::{EngineError, EngineResult};
 use crate::rng::{RandomSource, SplitMix64};
 use crate::types::{
     FailOutcome, Lease, MAX_ID_LEN, Outcome, Payload, RetryPolicy, SleepOutcome, StartOutcome,
-    WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus,
+    StepPos, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus,
 };
 
 /// Encoding tag of the checkpoint a durable sleep records. Its bytes are the
@@ -134,14 +134,19 @@ fn check_lease(c: &Connection, lease: &Lease, now: i64) -> EngineResult<()> {
     }
 }
 
-/// Check that nothing is recorded at `index` yet, and return how many times
+/// Check that nothing is recorded at `pos` yet, and return how many times
 /// this step has already failed. A finished step or a failure recorded
 /// under a different name is an error (G3, G10).
-fn ensure_slot_free(c: &Connection, wf: &WorkflowId, index: u32, name: &str) -> EngineResult<u32> {
+fn ensure_slot_free(
+    c: &Connection,
+    wf: &WorkflowId,
+    pos: &StepPos,
+    name: &str,
+) -> EngineResult<u32> {
     let existing: Option<String> = c
         .query_row(
-            "SELECT name FROM steps WHERE workflow_id = ?1 AND idx = ?2",
-            params![wf.as_str(), index],
+            "SELECT name FROM steps WHERE workflow_id = ?1 AND branch = ?2 AND idx = ?3",
+            params![wf.as_str(), pos.branch(), pos.index()],
             |r| r.get(0),
         )
         .optional()?;
@@ -149,12 +154,12 @@ fn ensure_slot_free(c: &Connection, wf: &WorkflowId, index: u32, name: &str) -> 
         return Err(if recorded == name {
             EngineError::StepAlreadyRecorded {
                 workflow_id: wf.clone(),
-                index,
+                step: pos.clone(),
             }
         } else {
             EngineError::Divergence {
                 workflow_id: wf.clone(),
-                index,
+                step: pos.clone(),
                 recorded,
                 called: name.to_owned(),
             }
@@ -162,8 +167,8 @@ fn ensure_slot_free(c: &Connection, wf: &WorkflowId, index: u32, name: &str) -> 
     }
     let failed: Option<(String, i64)> = c
         .query_row(
-            "SELECT name, failures FROM step_failures WHERE workflow_id = ?1 AND idx = ?2",
-            params![wf.as_str(), index],
+            "SELECT name, failures FROM step_failures WHERE workflow_id = ?1 AND branch = ?2 AND idx = ?3",
+            params![wf.as_str(), pos.branch(), pos.index()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
@@ -171,7 +176,7 @@ fn ensure_slot_free(c: &Connection, wf: &WorkflowId, index: u32, name: &str) -> 
         None => Ok(0),
         Some((recorded, _)) if recorded != name => Err(EngineError::Divergence {
             workflow_id: wf.clone(),
-            index,
+            step: pos.clone(),
             recorded,
             called: name.to_owned(),
         }),
@@ -179,11 +184,11 @@ fn ensure_slot_free(c: &Connection, wf: &WorkflowId, index: u32, name: &str) -> 
     }
 }
 
-/// Write the checkpoint for `index` and clear its failure count.
+/// Write the checkpoint for `pos` and clear its failure count.
 fn insert_checkpoint(
     c: &Connection,
     wf: &WorkflowId,
-    index: u32,
+    pos: &StepPos,
     name: &str,
     outcome: &Outcome,
     attempts: u32,
@@ -191,11 +196,13 @@ fn insert_checkpoint(
 ) -> EngineResult<()> {
     let (kind, payload) = outcome.parts();
     c.execute(
-        "INSERT INTO steps (workflow_id, idx, name, outcome, payload, encoding, attempts, finished_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        "INSERT INTO steps
+           (workflow_id, branch, idx, name, outcome, payload, encoding, attempts, finished_at_ms)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             wf.as_str(),
-            index,
+            pos.branch(),
+            pos.index(),
             name,
             kind,
             payload.bytes,
@@ -205,8 +212,8 @@ fn insert_checkpoint(
         ],
     )?;
     c.execute(
-        "DELETE FROM step_failures WHERE workflow_id = ?1 AND idx = ?2",
-        params![wf.as_str(), index],
+        "DELETE FROM step_failures WHERE workflow_id = ?1 AND branch = ?2 AND idx = ?3",
+        params![wf.as_str(), pos.branch(), pos.index()],
     )?;
     c.execute(
         "UPDATE workflows SET updated_at_ms = ?1 WHERE id = ?2",
@@ -220,13 +227,13 @@ fn insert_checkpoint(
 fn suspend(
     c: &Connection,
     wf: &WorkflowId,
-    index: u32,
+    pos: &StepPos,
     wake_at: i64,
     now: i64,
 ) -> EngineResult<()> {
     c.execute(
-        "INSERT OR REPLACE INTO timers (workflow_id, idx, wake_at_ms) VALUES (?1, ?2, ?3)",
-        params![wf.as_str(), index, wake_at],
+        "INSERT OR REPLACE INTO timers (workflow_id, branch, idx, wake_at_ms) VALUES (?1, ?2, ?3, ?4)",
+        params![wf.as_str(), pos.branch(), pos.index(), wake_at],
     )?;
     c.execute(
         "UPDATE workflows SET lease_owner = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?1
@@ -403,22 +410,23 @@ impl Engine {
         })
     }
 
-    /// Look up the checkpoint at `index`. `name` is the step the code is
+    /// Look up the checkpoint at `step`. `name` is the step the code is
     /// calling now; if history recorded a different step there, this fails
     /// with [`EngineError::Divergence`] instead of returning it (G10).
     /// `None` means the step has not finished yet and must be executed.
     pub fn lookup_step(
         &self,
         workflow_id: &WorkflowId,
-        index: u32,
+        step: impl Into<StepPos>,
         name: &str,
     ) -> EngineResult<Option<Outcome>> {
+        let pos = step.into();
         type StepRow = (String, String, Option<Vec<u8>>, Option<String>);
         let row: Option<StepRow> =
             self.store.read(|c| {
                 Ok(c.query_row(
-                    "SELECT name, outcome, payload, encoding FROM steps WHERE workflow_id = ?1 AND idx = ?2",
-                    params![workflow_id.as_str(), index],
+                    "SELECT name, outcome, payload, encoding FROM steps WHERE workflow_id = ?1 AND branch = ?2 AND idx = ?3",
+                    params![workflow_id.as_str(), pos.branch(), pos.index()],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .optional()?)
@@ -429,7 +437,7 @@ impl Engine {
         if recorded != name {
             return Err(EngineError::Divergence {
                 workflow_id: workflow_id.clone(),
-                index,
+                step: pos.clone(),
                 recorded,
                 called: name.to_owned(),
             });
@@ -445,26 +453,27 @@ impl Engine {
         }
     }
 
-    /// Save the checkpoint for step `index` (G3). Only the current lease
+    /// Save the checkpoint for `step` (G3). Only the current lease
     /// holder can do this (G6). Once it returns, the step never runs again
     /// for this run.
     pub fn record_step(
         &self,
         lease: &Lease,
-        index: u32,
+        step: impl Into<StepPos>,
         name: &str,
         outcome: Outcome,
     ) -> EngineResult<()> {
         validate_name(name)?;
+        let pos = step.into();
         let (lease, name, clock) = (lease.clone(), name.to_owned(), Arc::clone(&self.clock));
         self.store.write_with(move |c| {
             let now = to_i64(clock.now_unix_ms());
             check_lease(c, &lease, now)?;
-            let failures = ensure_slot_free(c, &lease.workflow_id, index, &name)?;
+            let failures = ensure_slot_free(c, &lease.workflow_id, &pos, &name)?;
             insert_checkpoint(
                 c,
                 &lease.workflow_id,
-                index,
+                &pos,
                 &name,
                 &outcome,
                 failures.saturating_add(1),
@@ -473,7 +482,7 @@ impl Engine {
         })
     }
 
-    /// Durable sleep at step `index` (G8).
+    /// Durable sleep at `step` (G8).
     ///
     /// The first call records the deadline (now + `duration`) as the step's
     /// checkpoint, suspends the run and gives the lease back: the worker must
@@ -484,16 +493,17 @@ impl Engine {
     pub fn sleep(
         &self,
         lease: &Lease,
-        index: u32,
+        step: impl Into<StepPos>,
         name: &str,
         duration: Duration,
     ) -> EngineResult<SleepOutcome> {
         validate_name(name)?;
+        let pos = step.into();
         let (lease, name, clock) = (lease.clone(), name.to_owned(), Arc::clone(&self.clock));
         self.store.write_with(move |c| {
             let now = to_i64(clock.now_unix_ms());
             check_lease(c, &lease, now)?;
-            match ensure_slot_free(c, &lease.workflow_id, index, &name) {
+            match ensure_slot_free(c, &lease.workflow_id, &pos, &name) {
                 Ok(_) => {}
                 // Replay after waking: the sleep is already in the history.
                 Err(EngineError::StepAlreadyRecorded { .. }) => return Ok(SleepOutcome::Elapsed),
@@ -507,7 +517,7 @@ impl Engine {
             insert_checkpoint(
                 c,
                 &lease.workflow_id,
-                index,
+                &pos,
                 &name,
                 &Outcome::Ok(marker),
                 1,
@@ -516,14 +526,14 @@ impl Engine {
             if wake_at <= now {
                 return Ok(SleepOutcome::Elapsed);
             }
-            suspend(c, &lease.workflow_id, index, wake_at, now)?;
+            suspend(c, &lease.workflow_id, &pos, wake_at, now)?;
             Ok(SleepOutcome::Sleeping {
                 wake_at_ms: to_u64(wake_at),
             })
         })
     }
 
-    /// Report that step `index` failed with `error`.
+    /// Report that `step` failed with `error`.
     ///
     /// The failure count is durable, so a crash does not reset the retry
     /// budget. While attempts remain, the run is suspended until the backoff
@@ -534,13 +544,14 @@ impl Engine {
     pub fn fail_step(
         &self,
         lease: &Lease,
-        index: u32,
+        step: impl Into<StepPos>,
         name: &str,
         error: Payload,
         policy: &RetryPolicy,
     ) -> EngineResult<FailOutcome> {
         validate_name(name)?;
         policy.validate()?;
+        let pos = step.into();
         let (lease, name, clock, rng, policy) = (
             lease.clone(),
             name.to_owned(),
@@ -551,12 +562,12 @@ impl Engine {
         self.store.write_with(move |c| {
             let now = to_i64(clock.now_unix_ms());
             check_lease(c, &lease, now)?;
-            let failures = ensure_slot_free(c, &lease.workflow_id, index, &name)?.saturating_add(1);
+            let failures = ensure_slot_free(c, &lease.workflow_id, &pos, &name)?.saturating_add(1);
             if failures >= policy.max_attempts {
                 insert_checkpoint(
                     c,
                     &lease.workflow_id,
-                    index,
+                    &pos,
                     &name,
                     &Outcome::Err(error),
                     failures,
@@ -566,15 +577,17 @@ impl Engine {
             }
             c.execute(
                 "INSERT INTO step_failures
-                   (workflow_id, idx, name, failures, last_error, last_error_encoding, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                 ON CONFLICT (workflow_id, idx) DO UPDATE SET
+                   (workflow_id, branch, idx, name, failures, last_error, last_error_encoding,
+                    updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ON CONFLICT (workflow_id, branch, idx) DO UPDATE SET
                    failures = excluded.failures, last_error = excluded.last_error,
                    last_error_encoding = excluded.last_error_encoding,
                    updated_at_ms = excluded.updated_at_ms",
                 params![
                     lease.workflow_id.as_str(),
-                    index,
+                    pos.branch(),
+                    pos.index(),
                     name,
                     failures,
                     error.bytes,
@@ -588,7 +601,7 @@ impl Engine {
                 .next_below(1_000_001);
             let delay = to_i64(policy.delay_ms(failures, jitter));
             let wake_at = now.saturating_add(delay);
-            suspend(c, &lease.workflow_id, index, wake_at, now)?;
+            suspend(c, &lease.workflow_id, &pos, wake_at, now)?;
             Ok(FailOutcome::RetryScheduled {
                 failures,
                 wake_at_ms: to_u64(wake_at),
@@ -731,23 +744,32 @@ impl Engine {
         rows.into_iter().collect()
     }
 
-    /// The recorded step history of a run, in index order.
-    pub fn history(&self, id: &WorkflowId) -> EngineResult<Vec<(u32, String, Outcome)>> {
-        type Row = (i64, String, String, Option<Vec<u8>>, Option<String>);
+    /// The recorded step history of a run, ordered by position: the main
+    /// line first, then each parallel branch.
+    pub fn history(&self, id: &WorkflowId) -> EngineResult<Vec<(StepPos, String, Outcome)>> {
+        type Row = (String, i64, String, String, Option<Vec<u8>>, Option<String>);
         let rows: Vec<Row> = self.store.read(|c| {
             let mut st = c.prepare(
-                "SELECT idx, name, outcome, payload, encoding FROM steps
-                 WHERE workflow_id = ?1 ORDER BY idx",
+                "SELECT branch, idx, name, outcome, payload, encoding FROM steps
+                 WHERE workflow_id = ?1",
             )?;
             let rows = st
                 .query_map(params![id.as_str()], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                    ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows)
         })?;
-        rows.into_iter()
-            .map(|(idx, name, kind, payload, encoding)| {
+        let mut steps = rows
+            .into_iter()
+            .map(|(branch, idx, name, kind, payload, encoding)| {
                 let payload = payload_from(payload, encoding)?
                     .ok_or_else(|| EngineError::Corrupt("step without payload".into()))?;
                 let outcome = match kind.as_str() {
@@ -757,9 +779,14 @@ impl Engine {
                         return Err(EngineError::Corrupt(format!("unknown outcome {other:?}")));
                     }
                 };
-                Ok((to_u32(idx, "step index")?, name, outcome))
+                let pos = StepPos::new(&branch, to_u32(idx, "step index")?)
+                    .map_err(|e| EngineError::Corrupt(e.to_string()))?;
+                Ok((pos, name, outcome))
             })
-            .collect()
+            .collect::<EngineResult<Vec<_>>>()?;
+        // Sorted here, not in SQL: branch "10" comes after "2".
+        steps.sort_by(|a, b| a.0.cmp(&b.0));
+        Ok(steps)
     }
 }
 

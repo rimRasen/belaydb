@@ -16,7 +16,7 @@ use std::time::Duration;
 use belaydb_core::{
     Clock, Engine as CoreEngine, EngineConfig, EngineError, FailOutcome, Lease as CoreLease,
     ManualClock as CoreManualClock, Outcome, Payload, RetryPolicy, SleepOutcome, SplitMix64,
-    StartOutcome, SystemClock, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus,
+    StartOutcome, StepPos, SystemClock, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus,
     step_idempotency_key,
 };
 use belaydb_storage::{Store, StoreConfig, StoreError, Synchronous};
@@ -92,6 +92,12 @@ fn engine_err(py: Python<'_>, e: EngineError) -> PyErr {
 
 fn wid(id: &str) -> PyResult<WorkflowId> {
     WorkflowId::new(id).map_err(|e| PyValueError::new_err(e.to_string()))
+}
+
+/// A step position: `index` within the parallel branch with path `branch`
+/// ("" is the run's main line).
+fn pos(branch: &str, index: u32) -> PyResult<StepPos> {
+    StepPos::new(branch, index).map_err(|e| PyValueError::new_err(e.to_string()))
 }
 
 fn payload(bytes: &[u8], encoding: &str) -> PyResult<Payload> {
@@ -357,21 +363,25 @@ impl Engine {
     }
 
     /// None, or (kind, bytes, encoding) with kind 'ok' | 'err'.
+    #[pyo3(signature = (workflow_id, index, name, branch = ""))]
     fn lookup_step(
         &self,
         py: Python<'_>,
         workflow_id: &str,
         index: u32,
         name: &str,
+        branch: &str,
     ) -> PyResult<Option<(String, Py<PyBytes>, String)>> {
         let id = wid(workflow_id)?;
+        let at = pos(branch, index)?;
         let found = py
-            .detach(|| self.engine.lookup_step(&id, index, name))
+            .detach(|| self.engine.lookup_step(&id, at, name))
             .map_err(|e| engine_err(py, e))?;
         Ok(found.map(|o| outcome_tuple(py, o)))
     }
 
     #[allow(clippy::too_many_arguments)] // mirrors the Python call signature
+    #[pyo3(signature = (lease, index, name, kind, data, encoding, branch = ""))]
     fn record_step(
         &self,
         py: Python<'_>,
@@ -381,14 +391,17 @@ impl Engine {
         kind: &str,
         data: &[u8],
         encoding: &str,
+        branch: &str,
     ) -> PyResult<()> {
         let o = outcome(kind, data, encoding)?;
-        py.detach(|| self.engine.record_step(&lease.inner, index, name, o))
+        let at = pos(branch, index)?;
+        py.detach(|| self.engine.record_step(&lease.inner, at, name, o))
             .map_err(|e| engine_err(py, e))
     }
 
     /// None if the sleep is over (or zero); else the wake-up deadline in ms.
     /// A non-None result means the lease was given back: stop the run.
+    #[pyo3(signature = (lease, index, name, duration_ms, branch = ""))]
     fn sleep(
         &self,
         py: Python<'_>,
@@ -396,12 +409,11 @@ impl Engine {
         index: u32,
         name: &str,
         duration_ms: u64,
+        branch: &str,
     ) -> PyResult<Option<u64>> {
+        let at = pos(branch, index)?;
         let out = py
-            .detach(|| {
-                self.engine
-                    .sleep(&lease.inner, index, name, ms(duration_ms))
-            })
+            .detach(|| self.engine.sleep(&lease.inner, at, name, ms(duration_ms)))
             .map_err(|e| engine_err(py, e))?;
         Ok(match out {
             SleepOutcome::Elapsed => None,
@@ -412,6 +424,8 @@ impl Engine {
     /// ('retry', failures, wake_at_ms) — lease given back, stop the run — or
     /// ('gave_up', attempts, None) — the error is now the step's outcome.
     #[allow(clippy::too_many_arguments)] // mirrors the Python call signature
+    #[pyo3(signature = (lease, index, name, error, encoding, max_attempts,
+                        initial_backoff_ms, max_backoff_ms, branch = ""))]
     fn fail_step(
         &self,
         py: Python<'_>,
@@ -423,7 +437,9 @@ impl Engine {
         max_attempts: u32,
         initial_backoff_ms: u64,
         max_backoff_ms: u64,
+        branch: &str,
     ) -> PyResult<(String, u32, Option<u64>)> {
+        let at = pos(branch, index)?;
         let err = payload(error, encoding)?;
         let policy = RetryPolicy {
             max_attempts,
@@ -431,10 +447,7 @@ impl Engine {
             max_backoff: ms(max_backoff_ms),
         };
         let out = py
-            .detach(|| {
-                self.engine
-                    .fail_step(&lease.inner, index, name, err, &policy)
-            })
+            .detach(|| self.engine.fail_step(&lease.inner, at, name, err, &policy))
             .map_err(|e| engine_err(py, e))?;
         Ok(match out {
             FailOutcome::RetryScheduled {
@@ -499,22 +512,23 @@ impl Engine {
         rows.into_iter().map(|i| info_dict(py, i)).collect()
     }
 
-    /// [(index, name, kind, bytes, encoding)] in index order.
+    /// [(index, name, kind, bytes, encoding, branch)]: the main line (branch
+    /// "") first, then each parallel branch, in index order.
     #[allow(clippy::type_complexity)]
     fn history(
         &self,
         py: Python<'_>,
         workflow_id: &str,
-    ) -> PyResult<Vec<(u32, String, String, Py<PyBytes>, String)>> {
+    ) -> PyResult<Vec<(u32, String, String, Py<PyBytes>, String, String)>> {
         let id = wid(workflow_id)?;
         let steps = py
             .detach(|| self.engine.history(&id))
             .map_err(|e| engine_err(py, e))?;
         Ok(steps
             .into_iter()
-            .map(|(idx, name, o)| {
+            .map(|(at, name, o)| {
                 let (kind, bytes, enc) = outcome_tuple(py, o);
-                (idx, name, kind, bytes, enc)
+                (at.index(), name, kind, bytes, enc, at.branch())
             })
             .collect())
     }
@@ -546,9 +560,12 @@ fn random_worker_id() -> String {
 }
 
 /// Stable idempotency key for step `index` of run `workflow_id` (G4).
-#[pyfunction(name = "step_idempotency_key")]
-fn idempotency_key(workflow_id: &str, index: u32) -> PyResult<String> {
-    Ok(step_idempotency_key(&wid(workflow_id)?, index))
+#[pyfunction(name = "step_idempotency_key", signature = (workflow_id, index, branch = ""))]
+fn idempotency_key(workflow_id: &str, index: u32, branch: &str) -> PyResult<String> {
+    Ok(step_idempotency_key(
+        &wid(workflow_id)?,
+        pos(branch, index)?,
+    ))
 }
 
 /// The `belaydb._native` module.

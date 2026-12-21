@@ -1,9 +1,10 @@
 """Per-run execution state and the step/sleep machinery (API.md sections 3, 5, 7, 10).
 
-A running workflow has a :class:`RunContext` stored in a ``ContextVar``.
-Context variables are per thread and per asyncio task, so the same code works
-for sync workflows (one pool thread per run) and async workflows (one task per
-run on the worker's loop).
+A running workflow has a :class:`RunContext`, reached through the
+:class:`Branch` stored in a ``ContextVar``. Context variables are per thread
+and per asyncio task, so the same code works for sync workflows (one pool
+thread per run) and async workflows (one task per run on the worker's loop,
+plus one task and one branch per parallel part).
 
 Suspension, abandonment and divergence unwind workflow code with internal
 exceptions that derive from ``BaseException``: user code that catches
@@ -21,7 +22,7 @@ import math
 import threading
 import unicodedata
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
 from belaydb import _native
 from belaydb._errors import (
@@ -163,6 +164,68 @@ class StepDef:
 
 
 # --------------------------------------------------------------------------
+# Step positions (API.md section 3, DECISIONS D101)
+
+
+class StepPos(NamedTuple):
+    """Position of a step call: its branch and its place in that branch."""
+
+    branch: str
+    index: int
+
+    def __str__(self) -> str:
+        return f"{self.branch}/{self.index}" if self.branch else str(self.index)
+
+
+class Branch:
+    """One sequential line of a run's code, numbering its own steps.
+
+    Parallel branches finish in any order, so a counter shared by the whole
+    run would number their steps differently on a replay and hand one branch
+    another's results. Each branch therefore counts for itself, and gets its
+    own number when it is *created*, which the parent's code does in a fixed
+    order. When it runs or finishes plays no part.
+    """
+
+    def __init__(self, run: RunContext, path: str = "") -> None:
+        self.run = run
+        self.path = path
+        self._lock = threading.Lock()  # threads started by the branch share it
+        self._steps = 0
+        self._children = 0
+
+    def next_pos(self) -> StepPos:
+        with self._lock:
+            index = self._steps
+            self._steps += 1
+        return StepPos(self.path, index)
+
+    def child(self) -> Branch:
+        with self._lock:
+            n = self._children
+            self._children += 1
+        return Branch(self.run, f"{self.path}.{n}" if self.path else str(n))
+
+
+def branch_task_factory(loop: asyncio.AbstractEventLoop, coro: Any, **kwargs: Any) -> Any:
+    """Task factory of the worker's loop: a task that workflow code creates
+    (``gather``, ``TaskGroup``, ``create_task``) becomes a new branch.
+
+    Runs inside ``create_task``, so in the creator's order. Tasks created
+    inside a step are not workflow code and get no branch.
+    """
+    parent = _branch_var.get()
+    if parent is not None and _step_var.get() is None:
+        given = kwargs.get("context")
+        # An explicitly passed context is copied, not used directly: two tasks
+        # may be given the same one, and they must not share a branch.
+        context = contextvars.copy_context() if given is None else given.copy()
+        context.run(_branch_var.set, parent.child())
+        kwargs["context"] = context
+    return asyncio.Task(coro, loop=loop, **kwargs)
+
+
+# --------------------------------------------------------------------------
 # Run context
 
 
@@ -176,7 +239,6 @@ class RunContext:
         self.is_async = is_async
         self._lease = lease
         self._lock = threading.Lock()
-        self._next_index = 0
         # Set by the renewal thread when the lease turned out to be lost, or
         # by an engine call that failed with LeaseLost.
         self.abandoned = threading.Event()
@@ -204,12 +266,6 @@ class RunContext:
 
     def should_stop(self) -> bool:
         return self.stopping or (self.stop_event is not None and self.stop_event.is_set())
-
-    def next_index(self) -> int:
-        with self._lock:
-            idx = self._next_index
-            self._next_index += 1
-            return idx
 
     # Every engine call made on behalf of workflow code goes through here, so
     # the error mapping of API.md section 6 is in one place.
@@ -259,21 +315,21 @@ class RunContext:
 
     # --- step protocol (sync; async code runs these via asyncio.to_thread)
 
-    def lookup(self, idx: int, name: str) -> tuple[bool, Any] | None:
-        found = self.call("lookup_step", self.workflow_id, idx, name)
+    def lookup(self, pos: StepPos, name: str) -> tuple[bool, Any] | None:
+        found = self.call("lookup_step", self.workflow_id, pos.index, name, pos.branch)
         if found is None:
             return None
         kind, data, encoding = found
         if encoding == SLEEP_ENCODING and name != SLEEP_STEP_NAME:
             raise self.stop_with(
-                _Diverged(f"step {idx} of run {self.workflow_id!r} is a sleep, not {name!r}")
+                _Diverged(f"step {pos} of run {self.workflow_id!r} is a sleep, not {name!r}")
             )
         return (kind == "ok", decode_payload(bytes(data), encoding))
 
-    def record_ok(self, idx: int, name: str, data: bytes) -> None:
-        self.call("record_step", self.lease, idx, name, "ok", data, JSON)
+    def record_ok(self, pos: StepPos, name: str, data: bytes) -> None:
+        self.call("record_step", self.lease, pos.index, name, "ok", data, JSON, pos.branch)
 
-    def report_failure(self, idx: int, step: StepDef, exc: BaseException) -> StepError:
+    def report_failure(self, pos: StepPos, step: StepDef, exc: BaseException) -> StepError:
         """Report a failed execution. Suspends (raises) or returns the StepError."""
         policy = step.retry
         # The engine does not return a step's attempt count on lookup, so the
@@ -283,39 +339,40 @@ class RunContext:
         kind, count, _wake = self.call(
             "fail_step",
             self.lease,
-            idx,
+            pos.index,
             step.name,
             encode_json(payload),
             JSON,
             policy.max_attempts,
             seconds_to_ms(policy.initial_backoff),
             seconds_to_ms(policy.max_backoff),
+            pos.branch,
         )
         if kind == "retry":
-            log.debug("step %s of run %s failed; retry scheduled", idx, self.workflow_id)
+            log.debug("step %s of run %s failed; retry scheduled", pos, self.workflow_id)
             self.suspend()
         return StepError(step.name, payload["type"], payload["message"], count)
 
-    def sleep_ms(self, idx: int, ms: int) -> None:
-        wake = self.call("sleep", self.lease, idx, SLEEP_STEP_NAME, ms)
+    def sleep_ms(self, pos: StepPos, ms: int) -> None:
+        wake = self.call("sleep", self.lease, pos.index, SLEEP_STEP_NAME, ms, pos.branch)
         if wake is not None:
             self.suspend()
 
 
-_run_var: contextvars.ContextVar[RunContext | None] = contextvars.ContextVar(
-    "belaydb_run", default=None
+_branch_var: contextvars.ContextVar[Branch | None] = contextvars.ContextVar(
+    "belaydb_branch", default=None
 )
-# (workflow_id, step index) while a step function executes.
-_step_var: contextvars.ContextVar[tuple[str, int] | None] = contextvars.ContextVar(
+# (workflow_id, step position) while a step function executes.
+_step_var: contextvars.ContextVar[tuple[str, StepPos] | None] = contextvars.ContextVar(
     "belaydb_step", default=None
 )
 
 
-def current_run() -> RunContext | None:
-    """The run executing in this thread/task, unless inside a step."""
+def current_branch() -> Branch | None:
+    """The branch executing in this thread/task, unless inside a step."""
     if _step_var.get() is not None:
         return None
-    return _run_var.get()
+    return _branch_var.get()
 
 
 def recorded_value(ok: bool, value: Any, step_name: str) -> Any:
@@ -330,17 +387,18 @@ def recorded_value(ok: bool, value: Any, step_name: str) -> Any:
 
 
 def call_sync_step(step: StepDef, args: tuple, kwargs: dict) -> Any:
-    ctx = current_run()
-    if ctx is None:
+    branch = current_branch()
+    if branch is None:
         # Outside a workflow (or nested in a step): a plain function call.
         return step.fn(*args, **kwargs)
-    idx = ctx.next_index()
-    found = ctx.lookup(idx, step.name)
+    ctx = branch.run
+    pos = branch.next_pos()
+    found = ctx.lookup(pos, step.name)
     if found is not None:
         return recorded_value(found[0], found[1], step.name)
     if ctx.should_stop():
         ctx.abandon_for_stop()
-    token = _step_var.set((ctx.workflow_id, idx))
+    token = _step_var.set((ctx.workflow_id, pos))
     try:
         result = step.fn(*args, **kwargs)
     except Exception as exc:
@@ -350,22 +408,24 @@ def call_sync_step(step: StepDef, args: tuple, kwargs: dict) -> Any:
     finally:
         _step_var.reset(token)
     if failure is not None:
-        err = ctx.report_failure(idx, step, failure)
+        err = ctx.report_failure(pos, step, failure)
         raise err from failure
     # A non-serializable result raises TypeError into the workflow, and
     # nothing is recorded (API.md section 3).
     data = encode_json(result)
-    ctx.record_ok(idx, step.name, data)
+    ctx.record_ok(pos, step.name, data)
     return json.loads(data)
 
 
-async def _run_async_step(ctx: RunContext, idx: int, step: StepDef, args: tuple, kwargs: dict) -> Any:
-    found = await asyncio.to_thread(ctx.lookup, idx, step.name)
+async def _run_async_step(
+    ctx: RunContext, pos: StepPos, step: StepDef, args: tuple, kwargs: dict
+) -> Any:
+    found = await asyncio.to_thread(ctx.lookup, pos, step.name)
     if found is not None:
         return recorded_value(found[0], found[1], step.name)
     if ctx.should_stop():
         ctx.abandon_for_stop()
-    token = _step_var.set((ctx.workflow_id, idx))
+    token = _step_var.set((ctx.workflow_id, pos))
     failure: Exception | None = None
     try:
         coro = step.fn(*args, **kwargs)
@@ -385,38 +445,40 @@ async def _run_async_step(ctx: RunContext, idx: int, step: StepDef, args: tuple,
     finally:
         _step_var.reset(token)
     if failure is not None:
-        err = await asyncio.to_thread(ctx.report_failure, idx, step, failure)
+        err = await asyncio.to_thread(ctx.report_failure, pos, step, failure)
         raise err from failure
     data = encode_json(result)
-    await asyncio.to_thread(ctx.record_ok, idx, step.name, data)
+    await asyncio.to_thread(ctx.record_ok, pos, step.name, data)
     return json.loads(data)
 
 
 def call_async_step(step: StepDef, args: tuple, kwargs: dict) -> Any:
-    ctx = current_run()
-    if ctx is None:
+    branch = current_branch()
+    if branch is None:
         return step.fn(*args, **kwargs)
+    ctx = branch.run
     if not ctx.is_async:
         raise TypeError(
             f"async step {step.name!r} called from sync workflow {ctx.name!r}; "
             "make the workflow `async def` or the step a plain `def`"
         )
-    # The position is taken at call time, so concurrent calls
-    # (asyncio.gather) get positions in call order, deterministically.
-    idx = ctx.next_index()
-    return _run_async_step(ctx, idx, step, args, kwargs)
+    # The position is taken at call time, so `gather(a(), b())` numbers the two
+    # steps in call order, in the caller's branch.
+    pos = branch.next_pos()
+    return _run_async_step(ctx, pos, step, args, kwargs)
 
 
 # --------------------------------------------------------------------------
 # Sleep and helpers
 
 
-def _sleep_ctx(seconds: float, *, want_async: bool) -> RunContext:
+def _sleep_branch(seconds: float, *, want_async: bool) -> Branch:
     if _step_var.get() is not None:
         raise NotInWorkflowError("belaydb.sleep cannot be called inside a step")
-    ctx = _run_var.get()
-    if ctx is None:
+    branch = _branch_var.get()
+    if branch is None:
         raise NotInWorkflowError("belaydb.sleep can only be called inside a running workflow")
+    ctx = branch.run
     if ctx.is_async and not want_async:
         raise TypeError("use `await belaydb.sleep_async(...)` in an async workflow")
     if not ctx.is_async and want_async:
@@ -425,21 +487,19 @@ def _sleep_ctx(seconds: float, *, want_async: bool) -> RunContext:
         raise TypeError("seconds must be a number")
     if math.isnan(seconds) or seconds < 0:
         raise ValueError("seconds must be >= 0")
-    return ctx
+    return branch
 
 
 def sleep(seconds: float) -> None:
     """Durable sleep in a sync workflow (API.md section 5)."""
-    ctx = _sleep_ctx(seconds, want_async=False)
-    idx = ctx.next_index()
-    ctx.sleep_ms(idx, seconds_to_ms(seconds))
+    branch = _sleep_branch(seconds, want_async=False)
+    branch.run.sleep_ms(branch.next_pos(), seconds_to_ms(seconds))
 
 
 async def sleep_async(seconds: float) -> None:
     """Durable sleep in an async workflow: ``await belaydb.sleep_async(s)``."""
-    ctx = _sleep_ctx(seconds, want_async=True)
-    idx = ctx.next_index()
-    await asyncio.to_thread(ctx.sleep_ms, idx, seconds_to_ms(seconds))
+    branch = _sleep_branch(seconds, want_async=True)
+    await asyncio.to_thread(branch.run.sleep_ms, branch.next_pos(), seconds_to_ms(seconds))
 
 
 def idempotency_key() -> str:
@@ -447,5 +507,5 @@ def idempotency_key() -> str:
     cur = _step_var.get()
     if cur is None:
         raise NotInStepError("idempotency_key() can only be called inside a running step")
-    workflow_id, idx = cur
-    return _native.step_idempotency_key(workflow_id, idx)
+    workflow_id, pos = cur
+    return _native.step_idempotency_key(workflow_id, pos.index, pos.branch)

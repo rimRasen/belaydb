@@ -1095,13 +1095,17 @@ impl Sim {
             }
             // Every recorded outcome is exactly what was recorded: results,
             // sleep deadlines, and the error of a step that gave up (G3).
-            for (pos, (idx, _, outcome)) in history.iter().enumerate() {
-                let want = self.expected.get(&(run, *idx));
-                if usize::try_from(*idx).ok() != Some(pos) || want != Some(outcome) {
+            for (pos, (step, _, outcome)) in history.iter().enumerate() {
+                let idx = step.index();
+                let want = self.expected.get(&(run, idx));
+                if !step.branch().is_empty()
+                    || usize::try_from(idx).ok() != Some(pos)
+                    || want != Some(outcome)
+                {
                     return Err(self.violation(
                         "G3",
                         format!(
-                            "run{run} history entry {pos} is step {idx} with {outcome:?}, \
+                            "run{run} history entry {pos} is step {step} with {outcome:?}, \
                              expected {want:?}"
                         ),
                     ));
