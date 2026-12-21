@@ -26,9 +26,9 @@ use crate::clock::Clock;
 use crate::error::{EngineError, EngineResult};
 use crate::rng::{RandomSource, SplitMix64};
 use crate::types::{
-    FailOutcome, Lease, MAX_ID_LEN, Outcome, Payload, RetryPolicy, RetryingStep, RunDetails,
-    RunFilter, RunState, SleepOutcome, StartOutcome, StepPos, StepRecord, WorkerId, WorkflowId,
-    WorkflowInfo, WorkflowStatus,
+    Claimed, FailOutcome, Lease, MAX_FINGERPRINT_LEN, MAX_ID_LEN, Outcome, Payload, RetryPolicy,
+    RetryingStep, RunDetails, RunFilter, RunState, SleepOutcome, StartOutcome, StepCall, StepPos,
+    StepRecord, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus,
 };
 
 /// Encoding tag of the checkpoint a durable sleep records. Its bytes are the
@@ -219,13 +219,37 @@ fn pending_failures(
     }
 }
 
+/// A validated [`StepCall`] that can move to the writer thread.
+struct OwnedCall {
+    name: String,
+    fingerprint: Option<Vec<u8>>,
+}
+
+impl OwnedCall {
+    fn new(call: StepCall<'_>) -> EngineResult<Self> {
+        validate_name(call.name)?;
+        if let Some(f) = call.fingerprint
+            && !(1..=MAX_FINGERPRINT_LEN).contains(&f.len())
+        {
+            return Err(EngineError::InvalidArgument(format!(
+                "a fingerprint has 1 to {MAX_FINGERPRINT_LEN} bytes, not {}",
+                f.len()
+            )));
+        }
+        Ok(Self {
+            name: call.name.to_owned(),
+            fingerprint: call.fingerprint.map(<[u8]>::to_vec),
+        })
+    }
+}
+
 /// Write the checkpoint for `pos` and clear its failure count. Finishing a
 /// step is progress, so the count of recoveries starts again.
 fn insert_checkpoint(
     c: &Connection,
     wf: &WorkflowId,
     pos: &StepPos,
-    name: &str,
+    call: &OwnedCall,
     outcome: &Outcome,
     attempts: u32,
     now: i64,
@@ -233,18 +257,20 @@ fn insert_checkpoint(
     let (kind, payload) = outcome.parts();
     c.execute(
         "INSERT INTO steps
-           (workflow_id, branch, idx, name, outcome, payload, encoding, attempts, finished_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+           (workflow_id, branch, idx, name, outcome, payload, encoding, attempts, finished_at_ms,
+            fingerprint)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             wf.as_str(),
             pos.branch(),
             pos.index(),
-            name,
+            call.name,
             kind,
             payload.bytes,
             payload.encoding,
             attempts.max(1),
-            now
+            now,
+            call.fingerprint
         ],
     )?;
     c.execute(
@@ -295,24 +321,31 @@ const RUNNABLE: [&str; 3] = [
 const NEXT_WAKE: &str = "SELECT min(wake_at_ms) FROM workflows INDEXED BY workflows_waking
      WHERE status = 'pending' AND wake_at_ms IS NOT NULL";
 
-/// Fail the runs whose lease expired once too often without progress.
-fn give_up_on_poison_runs(c: &Connection, max_recoveries: u32, now: i64) -> EngineResult<()> {
-    let ids: Vec<String> = c
+/// Fail the runs whose lease expired once too often without progress. Returns
+/// their IDs and names.
+fn give_up_on_poison_runs(
+    c: &Connection,
+    max_recoveries: u32,
+    now: i64,
+) -> EngineResult<Vec<(WorkflowId, String)>> {
+    let runs: Vec<(String, String)> = c
         .prepare_cached(
-            "SELECT id FROM workflows INDEXED BY workflows_leased
+            "SELECT id, name FROM workflows INDEXED BY workflows_leased
              WHERE status = 'pending' AND lease_owner IS NOT NULL
                AND lease_expires_at_ms <= ?1 AND recoveries >= ?2",
         )?
-        .query_map(params![now, max_recoveries], |r| r.get(0))?
+        .query_map(params![now, max_recoveries], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<Result<_, _>>()?;
-    for id in ids {
+    let mut given_up = Vec::with_capacity(runs.len());
+    for (id, name) in runs {
         let error = Outcome::Err(Payload {
             bytes: max_recoveries.to_string().into_bytes(),
             encoding: RECOVERY_LIMIT_ENCODING.to_owned(),
         });
         finish(c, &id, WorkflowStatus::Failed, Some(&error), now)?;
+        given_up.push((WorkflowId::new(id)?, name));
     }
-    Ok(())
+    Ok(given_up)
 }
 
 fn status_of(c: &Connection, id: &WorkflowId) -> EngineResult<WorkflowStatus> {
@@ -460,17 +493,24 @@ impl Engine {
     ///
     /// A run whose lease expired again after
     /// [`max_recoveries`](EngineConfig::max_recoveries) takeovers in a row
-    /// without progress is failed here instead.
+    /// without progress is failed here instead. [`Engine::claim_reporting`]
+    /// also says which.
     pub fn claim(&self, worker: &WorkerId, limit: usize) -> EngineResult<Vec<Lease>> {
+        Ok(self.claim_reporting(worker, limit)?.leases)
+    }
+
+    /// Like [`Engine::claim`], and also returns the runs that this call gave
+    /// up on, so that an SDK can tell somebody.
+    pub fn claim_reporting(&self, worker: &WorkerId, limit: usize) -> EngineResult<Claimed> {
         if limit == 0 {
-            return Ok(Vec::new());
+            return Ok(Claimed::default());
         }
         let (worker, clock, lease_ms) = (worker.clone(), Arc::clone(&self.clock), self.lease_ms);
         let max_recoveries = self.max_recoveries;
         self.store.write_with(move |c| {
             let now = to_i64(clock.now_unix_ms());
             let expires = now.saturating_add(lease_ms);
-            give_up_on_poison_runs(c, max_recoveries, now)?;
+            let given_up = give_up_on_poison_runs(c, max_recoveries, now)?;
 
             // The oldest `limit` runs overall are among the oldest `limit` of
             // each kind.
@@ -514,7 +554,7 @@ impl Engine {
                     expires_at_ms: to_u64(expires),
                 });
             }
-            Ok(leases)
+            Ok(Claimed { leases, given_up })
         })
     }
 
@@ -552,54 +592,70 @@ impl Engine {
         })
     }
 
-    /// Look up the checkpoint at `step`. `name` is the step the code is
+    /// Look up the checkpoint at `step`. `call` is the step the code is
     /// calling now; if history recorded a different step there, this fails
-    /// with [`EngineError::Divergence`] instead of returning it (G10). So does
-    /// a different step that failed there and is waiting for its retry, so
-    /// that the caller finds out before it runs the wrong step.
+    /// with [`EngineError::Divergence`] instead of returning it, and if it
+    /// recorded the same step with other arguments, with
+    /// [`EngineError::ArgumentsChanged`] (G10). So does a different step that
+    /// failed there and is waiting for its retry, so that the caller finds
+    /// out before it runs the wrong step.
     /// `None` means the step has not finished yet and must be executed.
-    pub fn lookup_step(
+    pub fn lookup_step<'a>(
         &self,
         workflow_id: &WorkflowId,
         step: impl Into<StepPos>,
-        name: &str,
+        call: impl Into<StepCall<'a>>,
     ) -> EngineResult<Option<Outcome>> {
-        let pos = step.into();
-        type StepRow = (String, String, Option<Vec<u8>>, Option<String>);
-        let row: Option<StepRow> = self.store.read(|c| {
+        let found = self.find_step(workflow_id, step, call)?;
+        Ok(found.map(|s| s.outcome))
+    }
+
+    /// Like [`Engine::lookup_step`], with everything that is recorded about
+    /// the step.
+    pub fn find_step<'a>(
+        &self,
+        workflow_id: &WorkflowId,
+        step: impl Into<StepPos>,
+        call: impl Into<StepCall<'a>>,
+    ) -> EngineResult<Option<StepRecord>> {
+        let (pos, call) = (step.into(), call.into());
+        let row = self.store.read(|c| {
             let row = c
+                .prepare_cached(&format!("{STEP_SELECT} AND branch = ?2 AND idx = ?3"))?
                 .query_row(
-                    "SELECT name, outcome, payload, encoding FROM steps
-                     WHERE workflow_id = ?1 AND branch = ?2 AND idx = ?3",
                     params![workflow_id.as_str(), pos.branch(), pos.index()],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    step_from_row,
                 )
                 .optional()?;
             Ok(match row {
                 Some(_) => Ok(row),
-                None => pending_failures(c, workflow_id, &pos, name).map(|_| None),
+                // Arguments are not compared here: nothing is recorded that
+                // could be returned for the wrong ones, and passing the right
+                // ones is how a failing step gets repaired.
+                None => pending_failures(c, workflow_id, &pos, call.name).map(|_| None),
             })
         })??;
-        let Some((recorded, outcome, payload, encoding)) = row else {
+        let Some(row) = row else {
             return Ok(None);
         };
-        if recorded != name {
+        if row.name != call.name {
             return Err(EngineError::Divergence {
                 workflow_id: workflow_id.clone(),
-                step: pos.clone(),
-                recorded,
-                called: name.to_owned(),
+                step: pos,
+                recorded: row.name,
+                called: call.name.to_owned(),
             });
         }
-        let payload = payload_from(payload, encoding)?
-            .ok_or_else(|| EngineError::Corrupt("step checkpoint without payload".into()))?;
-        match outcome.as_str() {
-            "ok" => Ok(Some(Outcome::Ok(payload))),
-            "err" => Ok(Some(Outcome::Err(payload))),
-            other => Err(EngineError::Corrupt(format!(
-                "unknown step outcome {other:?}"
-            ))),
+        if let (Some(recorded), Some(called)) = (&row.fingerprint, call.fingerprint)
+            && recorded != called
+        {
+            return Err(EngineError::ArgumentsChanged {
+                workflow_id: workflow_id.clone(),
+                step: pos,
+                name: row.name,
+            });
         }
+        row.into_record().map(Some)
     }
 
     /// The first recorded step of `branch` at or after `index`, if any.
@@ -634,26 +690,26 @@ impl Engine {
     /// Save the checkpoint for `step` (G3). Only the current lease
     /// holder can do this (G6). Once it returns, every later lookup returns
     /// this outcome.
-    pub fn record_step(
+    pub fn record_step<'a>(
         &self,
         lease: &Lease,
         step: impl Into<StepPos>,
-        name: &str,
+        call: impl Into<StepCall<'a>>,
         outcome: Outcome,
     ) -> EngineResult<()> {
-        validate_name(name)?;
+        let call = OwnedCall::new(call.into())?;
         self.check_size(outcome.parts().1)?;
         let pos = step.into();
-        let (lease, name, clock) = (lease.clone(), name.to_owned(), Arc::clone(&self.clock));
+        let (lease, clock) = (lease.clone(), Arc::clone(&self.clock));
         self.store.write_with(move |c| {
             let now = to_i64(clock.now_unix_ms());
             check_lease(c, &lease, now)?;
-            let failures = ensure_slot_free(c, &lease.workflow_id, &pos, &name)?;
+            let failures = ensure_slot_free(c, &lease.workflow_id, &pos, &call.name)?;
             insert_checkpoint(
                 c,
                 &lease.workflow_id,
                 &pos,
-                &name,
+                &call,
                 &outcome,
                 failures.saturating_add(1),
                 now,
@@ -676,13 +732,13 @@ impl Engine {
         name: &str,
         duration: Duration,
     ) -> EngineResult<SleepOutcome> {
-        validate_name(name)?;
+        let call = OwnedCall::new(name.into())?;
         let pos = step.into();
-        let (lease, name, clock) = (lease.clone(), name.to_owned(), Arc::clone(&self.clock));
+        let (lease, clock) = (lease.clone(), Arc::clone(&self.clock));
         self.store.write_with(move |c| {
             let now = to_i64(clock.now_unix_ms());
             check_lease(c, &lease, now)?;
-            match ensure_slot_free(c, &lease.workflow_id, &pos, &name) {
+            match ensure_slot_free(c, &lease.workflow_id, &pos, &call.name) {
                 Ok(_) => {}
                 // Replay after waking: the sleep is already in the history.
                 Err(EngineError::StepAlreadyRecorded { .. }) => return Ok(SleepOutcome::Elapsed),
@@ -697,7 +753,7 @@ impl Engine {
                 c,
                 &lease.workflow_id,
                 &pos,
-                &name,
+                &call,
                 &Outcome::Ok(marker),
                 1,
                 now,
@@ -720,21 +776,20 @@ impl Engine {
     /// on whichever worker claims the run. Once `policy.max_attempts`
     /// executions have failed, the error becomes the step's recorded outcome
     /// ([`Outcome::Err`]) and the workflow continues with it.
-    pub fn fail_step(
+    pub fn fail_step<'a>(
         &self,
         lease: &Lease,
         step: impl Into<StepPos>,
-        name: &str,
+        call: impl Into<StepCall<'a>>,
         error: Payload,
         policy: &RetryPolicy,
     ) -> EngineResult<FailOutcome> {
-        validate_name(name)?;
+        let call = OwnedCall::new(call.into())?;
         policy.validate()?;
         self.check_size(&error)?;
         let pos = step.into();
-        let (lease, name, clock, rng, policy) = (
+        let (lease, clock, rng, policy) = (
             lease.clone(),
-            name.to_owned(),
             Arc::clone(&self.clock),
             Arc::clone(&self.rng),
             policy.clone(),
@@ -742,13 +797,14 @@ impl Engine {
         self.store.write_with(move |c| {
             let now = to_i64(clock.now_unix_ms());
             check_lease(c, &lease, now)?;
-            let failures = ensure_slot_free(c, &lease.workflow_id, &pos, &name)?.saturating_add(1);
+            let failures =
+                ensure_slot_free(c, &lease.workflow_id, &pos, &call.name)?.saturating_add(1);
             if failures >= policy.max_attempts {
                 insert_checkpoint(
                     c,
                     &lease.workflow_id,
                     &pos,
-                    &name,
+                    &call,
                     &Outcome::Err(error),
                     failures,
                     now,
@@ -768,7 +824,7 @@ impl Engine {
                     lease.workflow_id.as_str(),
                     pos.branch(),
                     pos.index(),
-                    name,
+                    call.name,
                     failures,
                     error.bytes,
                     error.encoding,
@@ -1092,49 +1148,56 @@ struct StoredStep {
     encoding: Option<String>,
     attempts: i64,
     finished_at: i64,
+    fingerprint: Option<Vec<u8>>,
+}
+
+const STEP_SELECT: &str = "SELECT branch, idx, name, outcome, payload, encoding, attempts,
+        finished_at_ms, fingerprint FROM steps WHERE workflow_id = ?1";
+
+fn step_from_row(r: &belaydb_storage::rusqlite::Row<'_>) -> SqlResult<StoredStep> {
+    Ok(StoredStep {
+        branch: r.get(0)?,
+        idx: r.get(1)?,
+        name: r.get(2)?,
+        kind: r.get(3)?,
+        payload: r.get(4)?,
+        encoding: r.get(5)?,
+        attempts: r.get(6)?,
+        finished_at: r.get(7)?,
+        fingerprint: r.get(8)?,
+    })
 }
 
 fn select_steps(c: &Connection, id: &WorkflowId) -> SqlResult<Vec<StoredStep>> {
-    let mut st = c.prepare(
-        "SELECT branch, idx, name, outcome, payload, encoding, attempts, finished_at_ms
-         FROM steps WHERE workflow_id = ?1",
-    )?;
-    st.query_map(params![id.as_str()], |r| {
-        Ok(StoredStep {
-            branch: r.get(0)?,
-            idx: r.get(1)?,
-            name: r.get(2)?,
-            kind: r.get(3)?,
-            payload: r.get(4)?,
-            encoding: r.get(5)?,
-            attempts: r.get(6)?,
-            finished_at: r.get(7)?,
+    let mut st = c.prepare(STEP_SELECT)?;
+    st.query_map(params![id.as_str()], step_from_row)?.collect()
+}
+
+impl StoredStep {
+    fn into_record(self) -> EngineResult<StepRecord> {
+        let payload = payload_from(self.payload, self.encoding)?
+            .ok_or_else(|| EngineError::Corrupt("step without payload".into()))?;
+        let outcome = match self.kind.as_str() {
+            "ok" => Outcome::Ok(payload),
+            "err" => Outcome::Err(payload),
+            other => {
+                return Err(EngineError::Corrupt(format!("unknown outcome {other:?}")));
+            }
+        };
+        Ok(StepRecord {
+            pos: stored_pos(&self.branch, self.idx)?,
+            name: self.name,
+            outcome,
+            attempts: to_u32(self.attempts, "attempts")?,
+            finished_at_ms: to_u64(self.finished_at),
         })
-    })?
-    .collect()
+    }
 }
 
 fn steps_from_rows(rows: Vec<StoredStep>) -> EngineResult<Vec<StepRecord>> {
     let mut steps = rows
         .into_iter()
-        .map(|row| {
-            let payload = payload_from(row.payload, row.encoding)?
-                .ok_or_else(|| EngineError::Corrupt("step without payload".into()))?;
-            let outcome = match row.kind.as_str() {
-                "ok" => Outcome::Ok(payload),
-                "err" => Outcome::Err(payload),
-                other => {
-                    return Err(EngineError::Corrupt(format!("unknown outcome {other:?}")));
-                }
-            };
-            Ok(StepRecord {
-                pos: stored_pos(&row.branch, row.idx)?,
-                name: row.name,
-                outcome,
-                attempts: to_u32(row.attempts, "attempts")?,
-                finished_at_ms: to_u64(row.finished_at),
-            })
-        })
+        .map(StoredStep::into_record)
         .collect::<EngineResult<Vec<_>>>()?;
     // Sorted here, not in SQL: branch "10" comes after "2".
     steps.sort_by(|a, b| a.pos.cmp(&b.pos));

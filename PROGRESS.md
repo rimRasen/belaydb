@@ -3,17 +3,15 @@
 What to do next. Finished work moves to `progress/` (M0 to M5 and the 2026-12-21 review: [`progress/done-M0-M5.md`](progress/done-M0-M5.md); M6 onward: [`progress/done-M6.md`](progress/done-M6.md)). Decisions: index in [`DECISIONS.md`](DECISIONS.md). Milestones: PLAN §10.
 
 ## State
-- M0 to M6 are done: storage, engine, simulator, power-loss tests, timers and retries, Python SDK, operator command line and structured logs. All findings of the 2026-12-21 review are fixed. Nothing is published to PyPI or crates.io.
-- Workspace: 89 Rust tests (plus 2 power-loss tests that run in CI) and 193 Python tests (the fork test runs on Linux and macOS only); a nightly workflow runs the randomized tests with many more cases; fmt and clippy `-D warnings` clean.
+- M0 to M6 are done, and M7 (v0.1 release) is prepared: everything except the publishing itself. Nothing is on PyPI or crates.io yet.
+- Workspace: 90 Rust tests (plus 2 power-loss tests that run in CI) and 209 Python tests (the fork test runs on Linux and macOS only); a nightly workflow runs the randomized tests with many more cases; fmt and clippy `-D warnings` clean.
 
 ## Next (in order)
-1. **M7 v0.1 release**: README quickstart, comparison page review, correctness report pass, publish to crates.io and PyPI (needs owner decisions: accounts, final version number).
-2. **Small engine follow-ups from M5 (D99):** attempt count in `lookup_step`/`history` (`Engine::inspect` has it), `Engine.close()`, name filter on `claim`. Until then the SDK stores the retry limit as `attempts` in every step error, so `belaydb show --payloads` shows a misleading `"attempts"` for a step that is still being retried; the TRIES column is right.
-3. **A run that the engine gives up on (D106) fails without a log record**, because `claim` doesn't report it. `belaydb list --state failed` shows it.
-4. **M3 follow-ups:** torn-write faults; power cut during open; fsync the parent directory on file creation.
-5. **Fingerprint of step arguments** (D102), to catch same-named steps that swap places. Decide before v0.1, since it changes the database format.
-6. **Python crash test coverage:** only ~1.5 kills per run because the workflow finishes fast; lengthen the workflow so each run sees more kills.
-7. **`belaydb doctor`** (assumption A1, D120): hints about disks that lie about fsync. Decide first what it can honestly claim.
+1. **Publish v0.1.0** with the owner, following `RELEASING.md`: date in `CHANGELOG.md`, dry run, crates by hand, tag. Afterwards change "Prepared, not published yet" in `docs/src/introduction.md` and `docs/src/roadmap.md`.
+2. **M8** (messages, queues, child workflows; PLAN §10) and G5, transactional steps (D127).
+3. **M3 follow-ups:** torn-write faults; power cut during open.
+4. **`belaydb doctor`** (assumption A1, D120): hints about disks that lie about fsync. Decide first what it can honestly claim.
+5. **Small engine follow-ups (D124):** `Engine.close()`, name filter on `claim`.
 
 ## To investigate
 - Crash-loop throughput falls as restarts accumulate; check `Store::open` time and WAL size across restarts (ties to WAL checkpointing, PLAN §5.7).
@@ -21,7 +19,6 @@ What to do next. Finished work moves to `progress/` (M0 to M5 and the 2026-12-21
 - FULL commit cost on this machine varies 0.6-2 ms between runs (D63).
 
 ## Needs the owner
-- Nothing pending.
-
-## Open questions
-- G5 (exactly-once transactional steps) in v0.1 or v0.2.
+- The one-time setup in `RELEASING.md`: two GitHub environments, a PyPI account with a pending publisher, a crates.io login; optionally GitHub Pages.
+- The go-ahead for the release, and for the version number 0.1.0.
+- A formal trademark search for the name, if wanted. Only registries and the web were searched.

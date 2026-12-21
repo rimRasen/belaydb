@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use belaydb_core::{
     Engine, EngineConfig, EngineError, Lease, ManualClock, Outcome, Payload,
-    RECOVERY_LIMIT_ENCODING, RetryPolicy, StepPos, WorkerId, WorkflowId, WorkflowStatus,
+    RECOVERY_LIMIT_ENCODING, RetryPolicy, StepCall, StepPos, WorkerId, WorkflowId, WorkflowStatus,
 };
 use belaydb_storage::{Store, StoreConfig};
 
@@ -65,11 +65,78 @@ fn a_run_that_keeps_killing_its_worker_is_given_up() {
     f.engine
         .start_workflow(&wid("poison"), "flow", None)
         .unwrap();
-    let claims = (0..200).take_while(|_| claim_and_crash(&f)).count();
-    assert!(claims < 200, "still being claimed after {claims} crashes");
+    let mut claims = 0;
+    let given_up = loop {
+        let worker = WorkerId::new("w").unwrap();
+        let claimed = f.engine.claim_reporting(&worker, 1).unwrap();
+        if claimed.leases.is_empty() {
+            break claimed.given_up;
+        }
+        assert_eq!(claimed.given_up, []);
+        claims += 1;
+        assert!(claims < 200, "still being claimed after {claims} crashes");
+        f.clock.advance(LEASE);
+    };
+    // Reported once, by the claim that did it.
+    assert_eq!(given_up, [(wid("poison"), "flow".to_owned())]);
     let info = f.engine.get(&wid("poison")).unwrap().unwrap();
     assert_eq!(info.status, WorkflowStatus::Failed);
     assert!(matches!(info.outcome, Some(Outcome::Err(_))));
+}
+
+/// G10: the same step with other arguments must not get the recorded outcome.
+/// Without a fingerprint on either side there is nothing to compare.
+#[test]
+fn g10_outcome_is_not_returned_for_other_arguments() {
+    let f = fixture();
+    let id = wid("wf");
+    f.engine.start_workflow(&id, "flow", None).unwrap();
+    let lease = claim(&f).unwrap();
+    let call = |print: &'static [u8]| StepCall::new("s", Some(print));
+    let ok = Outcome::Ok(json("1"));
+    f.engine
+        .record_step(&lease, 0, call(b"a"), ok.clone())
+        .unwrap();
+    f.engine.record_step(&lease, 1, "s", ok.clone()).unwrap();
+    let find = |step: u32, call: StepCall<'static>| f.engine.lookup_step(&id, step, call);
+    assert_eq!(find(0, call(b"a")).unwrap(), Some(ok.clone()));
+    assert!(matches!(
+        find(0, call(b"b")),
+        Err(EngineError::ArgumentsChanged { .. })
+    ));
+    assert_eq!(find(0, "s".into()).unwrap(), Some(ok.clone()));
+    assert_eq!(find(1, call(b"b")).unwrap(), Some(ok));
+    // Another name is reported as that, whatever the arguments.
+    assert!(matches!(
+        find(0, StepCall::new("t", Some(b"a"))),
+        Err(EngineError::Divergence { .. })
+    ));
+
+    // A failure is an outcome too, once it is final. Before that, corrected
+    // arguments are welcome.
+    let policy = RetryPolicy {
+        max_attempts: 2,
+        initial_backoff: Duration::ZERO,
+        max_backoff: Duration::ZERO,
+    };
+    f.engine
+        .fail_step(&lease, 2, call(b"a"), json("1"), &policy)
+        .unwrap();
+    assert_eq!(find(2, call(b"b")).unwrap(), None);
+    let lease = claim(&f).unwrap();
+    f.engine
+        .fail_step(&lease, 2, call(b"b"), json("2"), &policy)
+        .unwrap();
+    assert!(find(2, call(b"b")).unwrap().is_some());
+    assert!(find(2, call(b"a")).is_err());
+
+    for bad in [&[][..], &[0; 65]] {
+        let step = StepCall::new("s", Some(bad));
+        let got = f
+            .engine
+            .record_step(&lease, 3, step, Outcome::Ok(json("1")));
+        assert!(matches!(got, Err(EngineError::InvalidArgument(_))));
+    }
 }
 
 /// G10: a step waiting for its retry already has a name in the history. The

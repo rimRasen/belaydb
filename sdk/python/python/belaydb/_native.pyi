@@ -101,11 +101,24 @@ class Engine:
         """(started, name, status, same_input); started=False when the id already existed."""
         ...
     def claim(self, worker_id: str, limit: int) -> list[Lease]: ...
+    def claim_reporting(
+        self, worker_id: str, limit: int
+    ) -> tuple[list[Lease], list[tuple[str, str]]]:
+        """(leases, [(workflow_id, name)] of the runs this call gave up on)."""
+        ...
     def renew(self, lease: Lease) -> Lease: ...
     def release(self, lease: Lease) -> None: ...
     def lookup_step(
-        self, workflow_id: str, index: int, name: str, branch: str = ""
-    ) -> OutcomeTuple | None: ...
+        self,
+        workflow_id: str,
+        index: int,
+        name: str,
+        branch: str = "",
+        fingerprint: bytes | None = None,
+    ) -> tuple[Literal["ok", "err"], bytes, str, int] | None:
+        """(kind, data, encoding, attempts). Other name or fingerprint than
+        recorded: DivergenceError."""
+        ...
     def record_step(
         self,
         lease: Lease,
@@ -115,6 +128,7 @@ class Engine:
         data: bytes,
         encoding: str,
         branch: str = "",
+        fingerprint: bytes | None = None,
     ) -> None: ...
     def sleep(
         self, lease: Lease, index: int, name: str, duration_ms: int, branch: str = ""
@@ -132,6 +146,7 @@ class Engine:
         initial_backoff_ms: int,
         max_backoff_ms: int,
         branch: str = "",
+        fingerprint: bytes | None = None,
     ) -> tuple[Literal["retry", "gave_up"], int, int | None]:
         """('retry', failures, wake_at_ms) or ('gave_up', attempts, None)."""
         ...

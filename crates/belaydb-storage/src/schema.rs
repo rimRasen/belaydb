@@ -170,6 +170,12 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX workflows_leased ON workflows (lease_expires_at_ms)
         WHERE status = 'pending' AND lease_owner IS NOT NULL;
     "#,
+    // v5: a fingerprint of the arguments a step was called with, so that its
+    // outcome is never returned for other ones (DECISIONS D121). NULL when
+    // the SDK gives none, and for steps recorded before v5: not checked.
+    r#"
+    ALTER TABLE steps ADD COLUMN fingerprint BLOB;
+    "#,
 ];
 
 /// Check ownership and bring the schema up to [`SCHEMA_VERSION`].
@@ -328,6 +334,11 @@ mod tests {
                         hex(last_error), last_error_encoding, updated_at_ms) FROM step_failures"
             ),
             "w||2|c|3|33|json|9"
+        );
+        // v5: steps from before have no fingerprint, so they are not checked.
+        assert_eq!(
+            row("SELECT CAST(count(*) AS TEXT) FROM steps WHERE fingerprint IS NULL"),
+            "2"
         );
         assert_eq!(tables(&conn), ["step_failures", "steps", "workflows"]);
         conn.execute("DELETE FROM workflows", [])

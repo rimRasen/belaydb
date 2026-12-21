@@ -1,13 +1,19 @@
 # Python quickstart
 
-> **Status: pre-alpha.** The SDK works and is tested, but there is no release
-> on PyPI yet and the API may still change. The contract this page describes
-> is `sdk/python/API.md` (v0.1); where they disagree, that file wins.
+> **Status: alpha.** The API may change before 1.0. The contract this page
+> describes is `sdk/python/API.md`; where they disagree, that file wins.
 
-## Install (from source)
+## Install
 
-You need Rust (see the root `Cargo.toml` for the minimum version) and Python
-3.11 or newer.
+```sh
+pip install belaydb
+```
+
+It needs Python 3.11 or newer. There are ready-made packages for Linux, macOS
+(both arm64 and x86-64) and Windows (x86-64). On other platforms pip builds it
+from source, which needs Rust.
+
+### From a checkout
 
 Linux / macOS:
 
@@ -45,8 +51,8 @@ def charge(order_id: str, cents: int) -> dict:
     return payments.charge(order_id, cents, idempotency_key=key)
 
 @app.step()
-def send_receipt(order_id: str, charge: dict) -> None:
-    email.send(order_id, charge["id"])
+def send_receipt(order_id: str, charge_id: str) -> None:
+    email.send(order_id, charge_id)
 
 @app.workflow()
 def process_order(order_id: str, cents: int) -> str:
@@ -60,7 +66,8 @@ app.run_worker()                          # runs forever; see "Workers" below
 ```
 
 `payments` and `email` stand for your own code. Runnable versions are in
-`sdk/python/examples/`: `order_flow.py` (steps, retry, sleep) and
+`sdk/python/examples/`: `quickstart.py` (kill it and start it again),
+`order_flow.py` (steps, retry, sleep) and
 `async_agent.py` (an async workflow with a timed-out tool call).
 
 ## The ideas in plain language
@@ -93,6 +100,12 @@ the wrong result. The same happens if the workflow returns without calling
 steps that its history has. Renaming or removing a step therefore breaks runs
 that already recorded it; put the old code back and call `handle.retry()` to
 continue them.
+
+The arguments must match too. The engine keeps a fingerprint (hash) of them, so
+that a result never goes to another call of the same step. Plain data counts by
+value, other objects only by their class. So don't pass values that differ on
+every replay, such as `time.time()`: read them in a step, or declare the step
+with `@app.step(check_args=False)`.
 
 **Suspension.** `belaydb.sleep(seconds)` saves a deadline and *suspends* the
 run: the worker stops executing it and moves on to other work. Nothing waits
@@ -211,8 +224,9 @@ results back, whichever finished first. Two rules:
 
 - Don't let *which branch finishes first* decide what runs next
   (`asyncio.as_completed`, `asyncio.wait(..., FIRST_COMPLETED)`, queues
-  between branches). That order can change on a replay, and the engine cannot
-  always detect it.
+  between branches). That order can change on a replay. The engine then fails
+  the run if a step's name or arguments don't match the history, but it can't
+  notice every such change.
 - If one branch sleeps or waits for a retry, the whole run is suspended. Steps
   still executing in the other branches run again on resume, so give them
   idempotency keys.
@@ -295,5 +309,4 @@ Every public error derives from `belaydb.BelayError`: `StorageError`,
 - Timeouts only on `async def` steps.
 - Exactly-once effects in external systems are not something any engine can
   promise; use `belaydb.idempotency_key()`.
-- Pre-alpha: nothing is published to PyPI yet, and the API may change before
-  v0.1.
+- The API may change before 1.0.

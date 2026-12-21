@@ -1,11 +1,15 @@
 [package]
 name = "belaydb-core"
-description = "Engine state machine: workflows, steps, leases, recovery. I/O only via belaydb-storage and the Clock/RandomSource traits."
+description = "Embedded durable execution engine on a single SQLite file: workflows, steps, leases, recovery."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+publish = true
 
 [dependencies]
 belaydb-storage.workspace = true

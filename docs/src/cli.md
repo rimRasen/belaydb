@@ -2,7 +2,7 @@
 
 The `belaydb` command shows what the runs in a database are doing, cancels
 them, and retries failed ones. It comes with the Python package (also as
-`python -m belaydb`) and as the Rust crate `belaydb-cli`. You can use it while
+`python -m belaydb`) and as the Rust crate `belaydb`. You can use it while
 workers are running on the same file.
 
 ```console

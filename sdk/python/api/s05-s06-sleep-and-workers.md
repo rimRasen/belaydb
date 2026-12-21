@@ -84,6 +84,7 @@ app.run_worker(
 | `run_failed` | WARNING | `error_type` |
 | `run_diverged` (followed by `run_failed`) | WARNING | `error` |
 | `run_interrupted` | WARNING | `error_type` |
+| `run_given_up` (recovery limit reached) | ERROR | `workflow_id`, `workflow` |
 | `step_retry` | INFO | `step`, `step_name`, `error_type`, `failures`, `wake_at_ms` |
 | `step_failed` (no retries left) | INFO | `step`, `step_name`, `error_type`, `failures` |
 | `lease_lost` | INFO | |

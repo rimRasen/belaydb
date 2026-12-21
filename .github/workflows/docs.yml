@@ -1,9 +1,12 @@
+# Builds the book (docs/) on every push and pull request, and publishes it to
+# GitHub Pages from main once the owner has turned Pages on (RELEASING.md).
 name: Docs
 
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,11 +15,67 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-      # Build only; publishing to GitHub Pages waits for the public repository.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Install mdbook
         run: cargo install mdbook --locked
       - name: Build book
         run: mdbook build docs
+      - name: Keep the built book for the deploy job
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: docs/book
+
+  # Asks GitHub whether Pages is on. The event has a field for this
+  # (github.event.repository.has_pages), but it is a snapshot from the time of
+  # the push, so re-running a job after turning Pages on would still see
+  # "off"; and it doesn't say whether Pages takes the site from a workflow.
+  pages-enabled:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: read
+    outputs:
+      enabled: ${{ steps.ask.outputs.enabled }}
+    steps:
+      - name: Ask GitHub
+        id: ask
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          enabled=false
+          if type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2> error.txt); then
+            if [ "$type" = workflow ]; then
+              enabled=true
+            else
+              echo "::warning::Pages is on, but its source is not 'GitHub Actions', so the book is not published. See RELEASING.md."
+            fi
+          elif grep -q "HTTP 404" error.txt; then
+            echo "::notice::GitHub Pages is not enabled; the book was built but not published."
+          else
+            cat error.txt
+            exit 1
+          fi
+          echo "enabled=$enabled" | tee -a "$GITHUB_OUTPUT"
+
+  deploy:
+    needs: [build, pages-enabled]
+    if: needs.pages-enabled.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    # One deployment at a time; a running one is allowed to finish.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

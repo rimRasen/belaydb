@@ -1,49 +1,50 @@
 # CLAUDE.md
 
-Rigor-first durable execution engine on SQLite: Rust core, Python then TypeScript bindings.
-Current state and next task: `PROGRESS.md`. Promises we make: `spec/guarantees.md`.
+belaydb: durable execution on a single SQLite file. Rust core, Python SDK, later TypeScript.
+The product is the set of promises in `spec/guarantees.md` and the evidence for them. When speed, features or convenience conflict with a promise, the promise wins.
 
-## Finding documents (read only what you need)
-These root files are short indexes; the text is in the folder next to them, split by topic, with number ranges in the file names.
-- `DECISIONS.md` → `decisions/D<first>-D<last>-<topic>.md`. For one entry: `grep -n "D36\." decisions/*.md`.
-- `PLAN.md` → `plan/s<first>-s<last>-<topic>.md` ("PLAN §5.7" is in `plan/s05-…`).
-- `sdk/python/API.md` → `sdk/python/api/s<first>-s<last>-<topic>.md` ("API.md section 6" is in `s05-s06-…`).
-- `PROGRESS.md` holds only the state and what is next; finished work is in `progress/`.
+## How to work here
+- Start with `PROGRESS.md`: current state, what is next, open questions. Keep it current; finished work moves to `progress/`.
+- Decide and carry on. Design and process choices are yours: record each in the newest `decisions/D…` file (what, why, what was rejected; rules in `DECISIONS.md`) instead of asking. The owner is needed for accounts, credentials, money, and releases.
+- Pushing a `v*` tag publishes to PyPI and crates.io, and a published version can never be replaced. Do it only when the owner asks for that release.
+- Finish what was asked, across as many steps as it takes. Commit to `main` when the checks below pass, push, and confirm that CI is green.
+- Parallel agents: give each its own files and its own `CARGO_TARGET_DIR`. Check their results yourself.
 
-Keep it that way: when a document passes about 12 KB, split it by topic, keep its numbering, and leave an index at the old path. Put new text in the topic file, never in the index.
+## Finding things
+Root files are short indexes. The text is next to them, split by topic, with number ranges in the file names. Read only what you need.
+- `DECISIONS.md` → `decisions/`. One entry: `grep -n "D36\." decisions/*.md`.
+- `PLAN.md` → `plan/` ("PLAN §5.7" is in `plan/s05-…`).
+- `sdk/python/API.md` → `sdk/python/api/`. This is the contract: if code and contract disagree, one of them is a bug.
 
-## Start of every session
-1. Read `PROGRESS.md` and pick the next task listed there. One task per session.
-2. Leave the repo green: `cargo fmt --all`, `cargo clippy --workspace --all-targets`, `cargo test --workspace` all pass.
-3. Update `PROGRESS.md` (state, next, open questions) before stopping; move finished items to `progress/`.
+New text goes in the topic file, not the index. Split a document at about 12 KB, and keep its numbering.
 
-## Commands
-- Build: `cargo build --workspace`
-- Test: `cargo test --workspace`
-- Lint: `cargo clippy --workspace --all-targets` (CI runs it with `-D warnings`)
-- Format: `cargo fmt --all`
-- Licences/advisories: `cargo deny check` (needs `cargo install cargo-deny`)
+## Checks
+All of these pass before a commit:
 
-## Windows development notes
-- Run cargo from PowerShell, not Git Bash (Git Bash's `link` shadows the MSVC linker).
-- This machine sets `CC=gcc` globally; unset it for the shell first: `Remove-Item Env:CC -ErrorAction SilentlyContinue`. Otherwise the bundled SQLite is compiled with gcc and fails to link (`___chkstk_ms`, `__isnan`).
-- If the checkout path is long, set a short `CARGO_TARGET_DIR` (Windows 260-char path limit breaks build-script linking with `LNK1104`). Use a different one per parallel agent/worktree.
-- A global Stop hook in the owner's `~/.claude/settings.json` (D71, D72) deletes every cargo `target` folder after each Claude Code turn, so each turn's first build is a full rebuild. Don't rely on build artifacts surviving between turns.
-- Record every design or process decision in the newest `decisions/D…` file (rules in `DECISIONS.md`).
+```
+cargo fmt --all --check
+cargo clippy --workspace --all-targets    # with RUSTFLAGS="-D warnings", like CI
+cargo test --workspace
+```
 
-## Architecture rules (do not break)
-- `belaydb-core` does I/O only through `belaydb-storage` (DECISIONS D33). Time only via `belaydb_core::Clock`, randomness only via `belaydb_core::RandomSource`. `clippy.toml` bans `SystemTime::now`, `Instant::now` and `thread::sleep` elsewhere. The only exemptions are the sanctioned implementations, marked with `#[allow(clippy::disallowed_methods)]` and a comment.
-- The Rust core never calls user code. SDKs run user functions and report results to the core (PLAN.md §5.2).
-- Payloads are opaque bytes plus an encoding tag; the core never interprets them.
-- No `unsafe` (workspace lint `unsafe_code = "forbid"`). Revisit only for the fault-injecting VFS, with a written justification.
-- No telemetry, no network calls, no logging of payloads.
+Python, in `sdk/python`, in a virtual environment with `maturin` and `pytest`: `maturin develop`, then `pytest`. Run `maturin develop` again after every change to Rust code, or the tests use the old engine.
 
-## Testing rules
-- Every guarantee in `spec/guarantees.md` must end up with at least one test that checks it; reference the guarantee ID (G1..G11) in the test name or doc comment.
-- Write the test first when fixing a bug. Every simulator-found bug gets its seed checked in as a regression test.
-- Any randomized test must print its seed on failure.
+CI also runs `cargo deny`, the power-loss test (Linux only), and nightly runs with many more random cases.
 
-## Style
-- Explain *why* in comments where the reason is not obvious from the code (durability and ordering decisions especially).
-- Prefer returning errors over panicking; `unwrap` is linted.
-- The project is named belaydb (DECISIONS D64): crates `belaydb-*`, Python package `belaydb`.
+## Rules that protect the guarantees
+- `belaydb-core` does I/O only through `belaydb-storage`, reads time only through `Clock`, and gets randomness only through `RandomSource`. Otherwise the simulator can't reproduce a run. `clippy.toml` enforces the time part.
+- The core never calls user code and never interprets payloads: they are bytes plus an encoding tag. SDKs run the functions and report the results.
+- No `unsafe`, no telemetry, no network calls. Payloads never go into logs or, unless asked for, into command output.
+- A migration that is on `main` is never edited. Add a new one, with a test that upgrades a database from the version before.
+- Every guarantee has a test that names it (`g3_…`, or G3 in the doc comment). Fix a bug by first writing the test that fails.
+- Randomized tests print their seed on failure. A seed that found a bug becomes a regression test.
+- A test that can't fail proves nothing: for a new checker, plant a bug and see it caught.
+- Docs claim only what a test or a measurement shows, and say what is not covered.
+- Comments say why, above all for durability and ordering.
+
+## This Windows machine
+- Run cargo from PowerShell: in Git Bash, `link` is the wrong program.
+- `CC=gcc` is set globally and breaks the SQLite build. First: `Remove-Item Env:CC -ErrorAction SilentlyContinue`.
+- Set a short `CARGO_TARGET_DIR`, or long paths fail with `LNK1104`.
+- After every Claude Code turn a global hook deletes cargo's build folders (D71, D72), so the first build of a turn is a full one.
+- The fork and power-loss tests can't run here; CI runs them.

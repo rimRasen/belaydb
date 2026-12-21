@@ -102,7 +102,8 @@ def test_g3_g4_crash_recovery_real_processes(tmp_path):
                 proc.kill()
                 proc.wait(timeout=10)
 
-        print(f"kills: {kills}")
+        repeated = sum(n - 1 for n in log_counts(log).values())
+        print(f"kills: {kills}, steps run again: {repeated}")
         assert status(observer) == "completed", f"run did not complete {ctx}"
         assert observer.handle("crash-run").result(timeout=5) == EXPECTED, ctx
 

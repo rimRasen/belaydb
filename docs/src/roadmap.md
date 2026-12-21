@@ -15,7 +15,7 @@ plan uses exit criteria, not dates. Current state is tracked in
 | M4 | Timers + retries | Durable sleep, backoff with jitter, timeouts; covered by the simulator | Done |
 | M5 | Python SDK | Decorator API, asyncio support, wheels for 3 OSes, examples, docs | Done |
 | M6 | Operator tooling | CLI inspect/cancel/retry, structured logs | Done |
-| M7 | **v0.1 release** | Docs site, quickstart under 30 seconds, comparison page, correctness report draft, crates.io + PyPI | Next |
+| M7 | **v0.1 release** | Docs site, quickstart under 30 seconds, comparison page, correctness report draft, crates.io + PyPI | Prepared, not published yet |
 | M8 | Messaging, queues, child workflows | G9 tested; queue limits | Planned |
 | M9 | TypeScript SDK | napi-rs prebuilt binaries, npm | Planned |
 | M10 | Observability + GC | OpenTelemetry, retention | Planned |
@@ -37,6 +37,8 @@ plan uses exit criteria, not dates. Current state is tracked in
 
 **v0.2**
 
+- Transactional steps: your own database writes and the checkpoint in one
+  transaction (G5).
 - Messages and signals (send/receive), events.
 - Queues with concurrency and rate limits.
 - Child workflows.
@@ -69,4 +71,3 @@ Multi-machine clusters, a Postgres backend, a hosted service, a web dashboard
 
 - Whether to write a small TLA+ model of the lease and recovery protocol
   (recommended).
-- Whether G5 lands in v0.1 or v0.2.

@@ -1,68 +1,87 @@
-# Python SDK
+# belaydb
 
-Durable workflows for Python, stored in one SQLite file. Pre-alpha: it works
-and is tested, but nothing is on PyPI yet.
+Durable execution that runs inside your app, on a single SQLite file.
 
-- Guide: [`docs/src/python.md`](../../docs/src/python.md)
-- API contract: [`API.md`](API.md)
-- Runnable examples: [`examples/`](examples/)
+Write a workflow as an ordinary Python function made of steps. The result of every finished step is saved. If the process crashes, the machine restarts or the power fails, the workflow continues where it stopped. There is no server to run.
 
-## Layout
-
-```
-sdk/python/
-  Cargo.toml          Rust crate `belaydb-py` (cdylib, PyO3, stable ABI abi3-py311)
-  src/lib.rs          native module `belaydb._native`
-  pyproject.toml      maturin build config (mixed Rust/Python layout)
-  python/belaydb/     pure-Python package: __init__.py, _native.pyi stubs, py.typed
-  tests/              pytest suite, run against the built package
-```
-
-The crate is a member of the root Cargo workspace, so `cargo clippy --workspace`
-checks it. It has no Rust tests (`test = false`): it is tested from Python.
-
-One wheel per OS/architecture works on every CPython from 3.11 up (stable ABI).
-
-## Build and test (development)
-
-Needs Rust (MSRV in the root `Cargo.toml`) and Python 3.11 or newer.
-
-Linux / macOS:
+## Try it: kill it and start it again
 
 ```sh
-cd sdk/python
-python3 -m venv .venv
-. .venv/bin/activate
-pip install maturin pytest
-maturin develop          # builds the extension and installs `belaydb` into .venv
-pytest
+pip install belaydb
 ```
 
-Windows (PowerShell):
+Save this as `quickstart.py`:
 
-```powershell
-cd sdk\python
-py -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install maturin pytest
-maturin develop
-pytest
+```python
+import threading
+import time
+
+import belaydb
+
+# lease_seconds: how long a run stays reserved for a worker that has vanished.
+app = belaydb.App("quickstart.db", lease_seconds=2)
+
+
+@app.step()
+def slow_square(n: int) -> int:
+    print(f"computing {n} * {n} ...", flush=True)
+    time.sleep(1)
+    return n * n
+
+
+@app.workflow()
+def sum_of_squares() -> int:
+    total = 0
+    for n in range(1, 9):
+        total += slow_square(n)
+    return total
+
+
+# The same workflow_id again means the same run, not a second one.
+run = app.start(sum_of_squares, workflow_id="squares-1")
+threading.Thread(target=app.run_worker, daemon=True).start()
+print("result:", run.result())
 ```
 
-On Windows, if a global `CC` environment variable points at gcc, remove it for
-the session (`Remove-Item Env:CC`): it breaks the bundled SQLite build.
+Run it with `python quickstart.py`, and kill it after a few lines: `kill -9`, the task manager, or just Ctrl+C. Then run it again:
 
-Re-run `maturin develop` after changing Rust code. Python-only changes under
-`python/belaydb/` are picked up immediately (editable install).
-
-## Build distributable artifacts
-
-```sh
-maturin build --release --out dist   # wheel for this OS/arch
-maturin sdist --out dist             # source distribution (includes crates/ path deps)
+```text
+$ python quickstart.py
+computing 1 * 1 ...
+computing 2 * 2 ...
+computing 3 * 3 ...
+computing 4 * 4 ...
+Killed
+$ python quickstart.py
+computing 4 * 4 ...
+computing 5 * 5 ...
+computing 6 * 6 ...
+computing 7 * 7 ...
+computing 8 * 8 ...
+result: 204
 ```
 
-CI (`.github/workflows/python.yml`) builds the wheel on Linux (manylinux),
-macOS and Windows, installs each wheel into a clean Python, and runs pytest
-against it (latest CPython on all three, plus CPython 3.11 on Linux). Nothing is
-published to PyPI yet; that happens at the v0.1 release (M7).
+Steps 1 to 3 had finished, so their results came from `quickstart.db`. Step 4 was interrupted, so it ran again. That is the rule everywhere: a **finished** step does not run again, an **interrupted** one may. For steps that act on the outside world, such as charging a card, `belaydb.idempotency_key()` gives a key that stays the same across those repeats, so that the other side can ignore duplicates.
+
+## What is in it
+
+- Retries with backoff, durable sleeps that survive restarts, cancellation, `async` workflows with parallel branches, several worker processes on one file.
+- A `belaydb` command to list, inspect, cancel and retry runs.
+- Written [guarantees](https://github.com/rimRasen/belaydb/blob/main/spec/guarantees.md), and a [correctness report](https://github.com/rimRasen/belaydb/blob/main/docs/src/correctness.md) that shows how each one is tested, including simulated power cuts, and what is **not** covered.
+
+## When not to use it
+
+- **More than one machine.** One SQLite file means one machine, and never a network drive.
+- **You need messages between workflows, child workflows, queues or cron.** Not built yet.
+- **You want something proven in production.** This is a first release: well tested, but young. The API may still change before 1.0.
+
+The [comparison](https://github.com/rimRasen/belaydb/blob/main/docs/src/comparison.md) says when another engine fits better.
+
+## Documentation
+
+- [Python guide](https://github.com/rimRasen/belaydb/blob/main/docs/src/python.md) and the full [API contract](https://github.com/rimRasen/belaydb/blob/main/sdk/python/API.md)
+- [Command line](https://github.com/rimRasen/belaydb/blob/main/docs/src/cli.md)
+- [Examples](https://github.com/rimRasen/belaydb/tree/main/sdk/python/examples)
+- [Changes](https://github.com/rimRasen/belaydb/blob/main/CHANGELOG.md)
+
+Needs Python 3.11 or newer. Licensed under MIT or Apache-2.0, at your option.

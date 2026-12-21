@@ -1,7 +1,7 @@
 # Contributing
 
-Thanks for your interest. The project is **pre-alpha**: APIs and the on-disk
-format change without notice. Bug reports, questions and design feedback are
+Thanks for your interest. The project is in **alpha**: APIs may change before
+1.0. Database files are upgraded in place. Bug reports, questions and design feedback are
 welcome now; larger code contributions are easiest after you open an issue to
 discuss them.
 
@@ -26,6 +26,9 @@ cargo clippy --workspace --all-targets   # CI runs this with -D warnings
 cargo fmt --all
 cargo deny check                         # licences and advisories; cargo install cargo-deny
 ```
+
+The Python SDK: see [`sdk/python/DEVELOPING.md`](sdk/python/DEVELOPING.md).
+Releases: see [`RELEASING.md`](RELEASING.md).
 
 Documentation:
 
@@ -64,7 +67,7 @@ as a regression test.
 **Architecture rules** (details in `CLAUDE.md` and the Architecture page of
 the book):
 
-- `belaydb-core` does no I/O. Time only through the `Clock` trait, randomness
+- `belaydb-core` does I/O only through `belaydb-storage`. Time only through the `Clock` trait, randomness
   only through `RandomSource`. Clippy bans `SystemTime::now`, `Instant::now`
   and `thread::sleep` elsewhere.
 - The Rust core never calls user code; SDKs run user functions and report

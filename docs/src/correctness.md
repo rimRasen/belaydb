@@ -43,10 +43,11 @@ never called the engine. That version had 93,169 acknowledged writes survive
 - **Disks that lie about fsync** (assumption A1). LazyFS models an honest
   disk. A drive or VM that acknowledges fsync early can lose acknowledged
   writes, and no test here can detect that.
-- **Directory entries.** LazyFS does not document whether it models losing a
-  newly created file's directory entry (which needs an fsync of the
-  directory). So durability of a brand-new database *file* on its very first
-  write is not shown by this test.
+- **Directory entries.** A new file is lost if the *folder* is not fsynced as
+  well. SQLite does that when it first syncs a new journal or `-wal` file, and
+  the database file is in the same folder. That is from reading its source
+  (3.55.0, `unixSync`); LazyFS does not document whether it models this, so no
+  test shows it for a brand-new database.
 - **Torn and reordered writes.** `clear-cache` drops unsynced data cleanly.
   LazyFS can also tear individual writes (`torn-op`, `torn-seq`); those
   faults are not injected yet.
@@ -122,7 +123,9 @@ bugs planted in the *engine* one at a time (limit off by one, progress not
 resetting the count in two places, a retry that keeps the failed step, a lookup
 that ignores a step waiting for its retry) were each caught. At first three of
 them were not: random single operations almost never produce several crashes in
-a row, so the generator now also emits such sequences. The simulator, run on
+a row, so the generator now also emits such sequences. The same happened with
+schema v5: a planted bug that ignored the arguments' fingerprint went unnoticed
+until the generator also looked steps up again with other arguments. The simulator, run on
 1,200 new seeds after the change, found no violation in 559,000 engine calls.
 
 **Damaged database files.** A seeded test (`corruption.rs`) damages a valid
@@ -159,7 +162,9 @@ returning. The test kills the process at seeded random moments
 (`Popen.kill()`) and restarts it until the run completes, then checks the
 result, the recorded history, and that no step whose result was recorded ever
 ran again (G3), with re-runs of unrecorded steps bounded by the number of
-kills (G4). 20 seeds, 31 kills: all passed.
+kills (G4). 20 seeds with 108 kills, after which 27 interrupted steps ran again:
+all passed. (Until 2026-12-21 the workflow was so short that 20 seeds saw only 31
+kills.) The README's quickstart is killed and restarted in the same way.
 
 **Bugs these tests missed.** A code review on 2026-12-21 found two serious
 bugs in the SDK that all 162 tests passed over. Both are fixed, each with a
@@ -184,8 +189,12 @@ its divergence was reported, dropped steps not detected, a worker that stopped
 on one failed read, and polling that scanned every pending run. Each has a test
 that failed before the fix; the reasons are in decisions D104 to D112.
 
-**Not covered yet:** the crash test averages only ~1.5 kills per run because
-the workflow finishes quickly; power loss through the Python layer (the
+**Known limit, now smaller.** Until 2026-12-21, two calls of the *same* step that
+swapped places on replay got each other's results unnoticed. The engine now
+compares a fingerprint of the arguments (D121). It still can't tell calls apart
+whose arguments look alike: objects count only by their class.
+
+**Not covered yet:** power loss through the Python layer (the
 power-loss test drives the Rust engine); lease loss to another
 live worker mid-step is tested with a manual clock, not with two real
 processes.

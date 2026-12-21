@@ -187,9 +187,12 @@ class App:
         name: str | None = None,
         retry: Retry | None = None,
         timeout: float | None = None,
+        check_args: bool = True,
     ) -> Callable[[F], F]:
         if callable(name):
             raise TypeError("use @app.step() with parentheses")
+        if not isinstance(check_args, bool):
+            raise TypeError("check_args must be True or False")
         if retry is not None and not isinstance(retry, Retry):
             raise TypeError("retry must be a belaydb.Retry")
         if timeout is not None:
@@ -205,12 +208,18 @@ class App:
                     "timeout= is only supported on async def steps: a thread cannot be "
                     "interrupted, and letting it run on would hide side effects"
                 )
+            try:
+                signature = inspect.signature(fn)
+            except (TypeError, ValueError):  # some functions written in C
+                signature = None
             definition = StepDef(
                 fn=fn,
                 name=step_name,
                 retry=retry if retry is not None else NO_RETRY,
                 timeout=timeout,
                 is_async=is_async,
+                check_args=check_args,
+                signature=signature,
             )
             if is_async:
 
@@ -336,7 +345,7 @@ class WorkflowHandle:
                     value = decode_payload(bytes(data), encoding)
                 except (BelayError, ValueError):
                     value = {"type": "Error", "message": ""}
-                etype, message, _ = split_failure(value)
+                etype, message = split_failure(value)
                 raise WorkflowFailedError(etype, message, self.workflow_id)
             if status == "cancelled":
                 raise WorkflowCancelledError(self.workflow_id)
@@ -366,7 +375,7 @@ class WorkflowHandle:
             value = decode_payload(bytes(data), encoding)
             ok = kind == "ok"
             if not ok:
-                etype, message, _ = split_failure(value)
+                etype, message = split_failure(value)
                 value = {"type": etype, "message": message}
             records.append(StepRecord(index, name, ok, value, branch))
         return records

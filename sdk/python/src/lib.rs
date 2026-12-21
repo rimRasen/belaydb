@@ -16,8 +16,8 @@ use std::time::Duration;
 use belaydb_core::{
     Clock, Engine as CoreEngine, EngineConfig, EngineError, FailOutcome, Lease as CoreLease,
     ManualClock as CoreManualClock, Outcome, Payload, RetryPolicy, SleepOutcome, SplitMix64,
-    StartOutcome, StepPos, SystemClock, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus,
-    step_idempotency_key,
+    StartOutcome, StepCall, StepPos, SystemClock, WorkerId, WorkflowId, WorkflowInfo,
+    WorkflowStatus, step_idempotency_key,
 };
 use belaydb_storage::{Store, StoreConfig, StoreError, Synchronous};
 use pyo3::exceptions::{PyException, PyValueError};
@@ -93,7 +93,9 @@ fn engine_err(py: Python<'_>, e: EngineError) -> PyErr {
     match e {
         EngineError::Store(s) => store_err(py, s),
         EngineError::LeaseLost { .. } => LeaseLostError::new_err(msg),
-        EngineError::Divergence { .. } => DivergenceError::new_err(msg),
+        EngineError::Divergence { .. } | EngineError::ArgumentsChanged { .. } => {
+            DivergenceError::new_err(msg)
+        }
         EngineError::StepAlreadyRecorded { .. } => StepAlreadyRecordedError::new_err(msg),
         EngineError::NotFound(_) => NotFoundError::new_err(msg),
         EngineError::AlreadyFinished { .. } => AlreadyFinishedError::new_err(msg),
@@ -386,8 +388,30 @@ impl Engine {
             .map_err(|e| engine_err(py, e))
     }
 
-    /// None, or (kind, bytes, encoding) with kind 'ok' | 'err'.
-    #[pyo3(signature = (workflow_id, index, name, branch = ""))]
+    /// (leases, given_up): like `claim`, plus [(workflow_id, name)] of the runs
+    /// this call failed because they kept losing their worker.
+    #[allow(clippy::type_complexity)] // the Python return type
+    fn claim_reporting(
+        &self,
+        py: Python<'_>,
+        worker_id: &str,
+        limit: usize,
+    ) -> PyResult<(Vec<Lease>, Vec<(String, String)>)> {
+        let worker = WorkerId::new(worker_id).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let claimed = py
+            .detach(|| self.engine.claim_reporting(&worker, limit))
+            .map_err(|e| engine_err(py, e))?;
+        let leases = claimed.leases.into_iter();
+        let given_up = claimed.given_up.into_iter();
+        Ok((
+            leases.map(|inner| Lease { inner }).collect(),
+            given_up.map(|(id, name)| (id.to_string(), name)).collect(),
+        ))
+    }
+
+    /// None, or (kind, bytes, encoding, attempts) with kind 'ok' | 'err'.
+    #[allow(clippy::type_complexity)] // the Python return type
+    #[pyo3(signature = (workflow_id, index, name, branch = "", fingerprint = None))]
     fn lookup_step(
         &self,
         py: Python<'_>,
@@ -395,17 +419,25 @@ impl Engine {
         index: u32,
         name: &str,
         branch: &str,
-    ) -> PyResult<Option<(String, Py<PyBytes>, String)>> {
+        fingerprint: Option<&[u8]>,
+    ) -> PyResult<Option<(String, Py<PyBytes>, String, u32)>> {
         let id = wid(workflow_id)?;
         let at = pos(branch, index)?;
         let found = py
-            .detach(|| self.engine.lookup_step(&id, at, name))
+            .detach(|| {
+                let call = StepCall::new(name, fingerprint);
+                self.engine.find_step(&id, at, call)
+            })
             .map_err(|e| engine_err(py, e))?;
-        Ok(found.map(|o| outcome_tuple(py, o)))
+        Ok(found.map(|step| {
+            let (kind, bytes, encoding) = outcome_tuple(py, step.outcome);
+            (kind, bytes, encoding, step.attempts)
+        }))
     }
 
     #[allow(clippy::too_many_arguments)] // mirrors the Python call signature
-    #[pyo3(signature = (lease, index, name, kind, data, encoding, branch = ""))]
+    #[pyo3(signature = (lease, index, name, kind, data, encoding, branch = "",
+                        fingerprint = None))]
     fn record_step(
         &self,
         py: Python<'_>,
@@ -416,10 +448,12 @@ impl Engine {
         data: &[u8],
         encoding: &str,
         branch: &str,
+        fingerprint: Option<&[u8]>,
     ) -> PyResult<()> {
         let o = outcome(kind, data, encoding)?;
         let at = pos(branch, index)?;
-        py.detach(|| self.engine.record_step(&lease.inner, at, name, o))
+        let call = StepCall::new(name, fingerprint);
+        py.detach(|| self.engine.record_step(&lease.inner, at, call, o))
             .map_err(|e| engine_err(py, e))
     }
 
@@ -449,7 +483,7 @@ impl Engine {
     /// ('gave_up', attempts, None) — the error is now the step's outcome.
     #[allow(clippy::too_many_arguments)] // mirrors the Python call signature
     #[pyo3(signature = (lease, index, name, error, encoding, max_attempts,
-                        initial_backoff_ms, max_backoff_ms, branch = ""))]
+                        initial_backoff_ms, max_backoff_ms, branch = "", fingerprint = None))]
     fn fail_step(
         &self,
         py: Python<'_>,
@@ -462,6 +496,7 @@ impl Engine {
         initial_backoff_ms: u64,
         max_backoff_ms: u64,
         branch: &str,
+        fingerprint: Option<&[u8]>,
     ) -> PyResult<(String, u32, Option<u64>)> {
         let at = pos(branch, index)?;
         let err = payload(error, encoding)?;
@@ -471,7 +506,10 @@ impl Engine {
             max_backoff: ms(max_backoff_ms),
         };
         let out = py
-            .detach(|| self.engine.fail_step(&lease.inner, at, name, err, &policy))
+            .detach(|| {
+                let call = StepCall::new(name, fingerprint);
+                self.engine.fail_step(&lease.inner, at, call, err, &policy)
+            })
             .map_err(|e| engine_err(py, e))?;
         Ok(match out {
             FailOutcome::RetryScheduled {

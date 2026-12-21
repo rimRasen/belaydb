@@ -28,7 +28,7 @@ def test_claim_record_lookup_complete(env):
     assert lease.input == b'{"args":[1]}' and lease.input_encoding == "json"
     assert engine.lookup_step("wf", 0, "s") is None
     engine.record_step(lease, 0, "s", "ok", b"42", "json")
-    assert engine.lookup_step("wf", 0, "s") == ("ok", b"42", "json")
+    assert engine.lookup_step("wf", 0, "s") == ("ok", b"42", "json", 1)
     with pytest.raises(n.StepAlreadyRecordedError):
         engine.record_step(lease, 0, "s", "ok", b"43", "json")
     with pytest.raises(n.DivergenceError):
@@ -80,7 +80,7 @@ def test_sleep_and_retry(env):
         2,
         None,
     )
-    assert engine.lookup_step("wf", 1, "flaky") == ("err", b'"boom"', "json")
+    assert engine.lookup_step("wf", 1, "flaky") == ("err", b'"boom"', "json", 2)
     with pytest.raises(ValueError):
         engine.fail_step(lease, 2, "x", b"1", "json", 0, 0, 0)
 

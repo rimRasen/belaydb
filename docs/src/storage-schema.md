@@ -65,6 +65,7 @@ step without a row has not finished.
 | `payload`, `encoding` | Opaque result or error, and its encoding tag |
 | `attempts` | At least 1 |
 | `finished_at_ms` | Wall-clock milliseconds |
+| `fingerprint` | Hash of the arguments, made by the SDK, compared on lookup (G10); empty if the SDK gave none (schema v5) |
 
 `step_failures` (schema v2): failure counts of steps waiting to be retried.
 
@@ -82,4 +83,5 @@ A row exists only between a step's first failure and its final outcome (success 
 
 **History of versions.** v2 added `step_failures`; v3 added `branch`; v4 moved
 deadlines from a separate `timers` table to `workflows.wake_at_ms`, added
-`recoveries`, and replaced one general index by the three above.
+`recoveries`, and replaced one general index by the three above; v5 added
+`steps.fingerprint`.

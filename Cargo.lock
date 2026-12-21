@@ -74,17 +74,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
-name = "belaydb-bench"
-version = "0.0.0"
-dependencies = [
- "belaydb-storage",
- "criterion",
- "tempfile",
-]
-
-[[package]]
-name = "belaydb-cli"
-version = "0.0.0"
+name = "belaydb"
+version = "0.1.0"
 dependencies = [
  "belaydb-core",
  "belaydb-storage",
@@ -94,8 +85,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "belaydb-bench"
+version = "0.1.0"
+dependencies = [
+ "belaydb-storage",
+ "criterion",
+ "tempfile",
+]
+
+[[package]]
 name = "belaydb-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "belaydb-storage",
  "proptest",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "belaydb-crashtest"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "belaydb-core",
  "belaydb-storage",
@@ -114,9 +114,9 @@ dependencies = [
 
 [[package]]
 name = "belaydb-py"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
- "belaydb-cli",
+ "belaydb",
  "belaydb-core",
  "belaydb-storage",
  "pyo3",
@@ -124,7 +124,7 @@ dependencies = [
 
 [[package]]
 name = "belaydb-sim"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "belaydb-core",
  "belaydb-storage",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "belaydb-storage"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "nix",
  "proptest",

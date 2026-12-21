@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use belaydb_core::{
     Engine, EngineConfig, EngineError, FailOutcome, Lease, ManualClock, Outcome, Payload,
-    RetryPolicy, SleepOutcome, SplitMix64, StartOutcome, StepPos, WorkerId, WorkflowId,
+    RetryPolicy, SleepOutcome, SplitMix64, StartOutcome, StepCall, StepPos, WorkerId, WorkflowId,
     WorkflowStatus,
 };
 use belaydb_storage::rusqlite::params;
@@ -739,6 +739,8 @@ mod model {
     const IDS: [&str; 3] = ["w0", "w1", "w2"];
     const WORKERS: [&str; 2] = ["alice", "bob"];
     const STEP_NAMES: [&str; 2] = ["fetch", "send"];
+    /// Fingerprints of a step's arguments; the first means that there is none.
+    const PRINTS: [Option<&[u8]>; 3] = [None, Some(b"a"), Some(b"b")];
 
     /// Retry policies the `Fail` op picks from. Backoffs are small enough
     /// that one or two `Advance` ops (up to 40 s each) cross them, so runs
@@ -781,10 +783,11 @@ mod model {
         Advance(u64),
         /// Wall clock jumps back by this many ms (NTP correction).
         WallBack(u64),
-        Record(usize, usize, u32, usize),
+        /// Worker, run, position, name, and the index of a fingerprint.
+        Record(usize, usize, u32, usize, usize),
         Sleep(usize, usize, u32, usize, u64),
-        Fail(usize, usize, u32, usize, usize),
-        Lookup(usize, u32, usize),
+        Fail(usize, usize, u32, usize, usize, usize),
+        Lookup(usize, u32, usize, usize),
         NextWake,
         Complete(usize, usize, bool),
         Cancel(usize),
@@ -798,19 +801,20 @@ mod model {
         let w = 0..WORKERS.len();
         let s = 0..3u32;
         let n = 0..STEP_NAMES.len();
+        let a = 0..PRINTS.len();
         prop_oneof![
             3 => id.clone().prop_map(Op::Start),
             3 => (w.clone(), 1..3usize).prop_map(|(w, n)| Op::Claim(w, n)),
             2 => (0..40_000u64).prop_map(Op::Advance),
             1 => (0..60_000u64).prop_map(Op::WallBack),
-            5 => (w.clone(), id.clone(), s.clone(), n.clone())
-                .prop_map(|(w, i, s, n)| Op::Record(w, i, s, n)),
+            5 => (w.clone(), id.clone(), s.clone(), n.clone(), a.clone())
+                .prop_map(|(w, i, s, n, a)| Op::Record(w, i, s, n, a)),
             3 => (w.clone(), id.clone(), s.clone(), n.clone(),
                   prop_oneof![1 => Just(0u64), 3 => 1..30_000u64])
                 .prop_map(|(w, i, s, n, d)| Op::Sleep(w, i, s, n, d)),
-            4 => (w.clone(), id.clone(), s.clone(), n.clone(), 0..POLICIES)
-                .prop_map(|(w, i, s, n, p)| Op::Fail(w, i, s, n, p)),
-            2 => (id.clone(), s, n).prop_map(|(i, s, n)| Op::Lookup(i, s, n)),
+            4 => (w.clone(), id.clone(), s.clone(), n.clone(), 0..POLICIES, a.clone())
+                .prop_map(|(w, i, s, n, p, a)| Op::Fail(w, i, s, n, p, a)),
+            2 => (id.clone(), s, n, a).prop_map(|(i, s, n, a)| Op::Lookup(i, s, n, a)),
             1 => Just(Op::NextWake),
             2 => (w.clone(), id.clone(), any::<bool>()).prop_map(|(w, i, ok)| Op::Complete(w, i, ok)),
             1 => id.clone().prop_map(Op::Cancel),
@@ -821,9 +825,9 @@ mod model {
     }
 
     /// Mostly single random operations, plus short sequences for states that
-    /// independent random picks almost never reach: many crashes in a row, and
-    /// a failed run that is retried. Planted bugs in both went unnoticed
-    /// without them.
+    /// independent random picks almost never reach: many crashes in a row, a
+    /// failed run that is retried, and a recorded step called with other
+    /// arguments. Planted bugs in all three went unnoticed without them.
     fn ops() -> impl Strategy<Value = Vec<Op>> {
         let lease_ms = u64::try_from(LEASE.as_millis()).unwrap();
         let (id, w) = (0..IDS.len(), 0..WORKERS.len());
@@ -838,13 +842,25 @@ mod model {
             vec![
                 Op::Start(i),
                 Op::Claim(w, IDS.len()),
-                Op::Fail(w, i, s, n, 0),
+                Op::Fail(w, i, s, n, 0, 0),
                 Op::Complete(w, i, false),
                 Op::RetryFailed(i),
             ]
         });
+        let (id, w, a) = (0..IDS.len(), 0..WORKERS.len(), 0..PRINTS.len());
+        let look_up_again = (id, w, 0..3u32, 0..STEP_NAMES.len(), a.clone(), a).prop_map(
+            |(i, w, s, n, recorded, called)| {
+                vec![
+                    Op::Start(i),
+                    Op::Claim(w, IDS.len()),
+                    Op::Record(w, i, s, n, recorded),
+                    Op::Lookup(i, s, n, called),
+                ]
+            },
+        );
         let group = prop_oneof![
             20 => op().prop_map(|o| vec![o]),
+            1 => look_up_again,
             1 => crash_loop,
             1 => fail_and_retry,
         ];
@@ -858,6 +874,10 @@ mod model {
         Err,
         /// A durable sleep, with its recorded deadline.
         Sleep(u64),
+    }
+
+    fn call(name: usize, print: usize) -> StepCall<'static> {
+        StepCall::new(STEP_NAMES[name], PRINTS[print])
     }
 
     fn kind_of(o: &Outcome) -> Kind {
@@ -883,6 +903,7 @@ mod model {
         NextWake(Option<u64>),
         LeaseLost,
         Divergence,
+        ArgumentsChanged,
         AlreadyRecorded,
         NotFound,
         AlreadyFinished,
@@ -895,6 +916,7 @@ mod model {
             Ok(_) => Res::Ok,
             Err(EngineError::LeaseLost { .. }) => Res::LeaseLost,
             Err(EngineError::Divergence { .. }) => Res::Divergence,
+            Err(EngineError::ArgumentsChanged { .. }) => Res::ArgumentsChanged,
             Err(EngineError::StepAlreadyRecorded { .. }) => Res::AlreadyRecorded,
             Err(EngineError::NotFound(_)) => Res::NotFound,
             Err(EngineError::AlreadyFinished { .. }) => Res::AlreadyFinished,
@@ -907,6 +929,8 @@ mod model {
     #[derive(Debug, Clone)]
     struct Step {
         name: usize,
+        /// Index into `PRINTS`.
+        print: usize,
         kind: Kind,
         attempts: u32,
     }
@@ -976,11 +1000,12 @@ mod model {
             }
         }
 
-        fn checkpoint(run: &mut Run, s: u32, n: usize, kind: Kind, attempts: u32) {
+        fn checkpoint(run: &mut Run, s: u32, n: usize, a: usize, kind: Kind, attempts: u32) {
             run.steps.insert(
                 s,
                 Step {
                     name: n,
+                    print: a,
                     kind,
                     attempts,
                 },
@@ -1037,7 +1062,7 @@ mod model {
                 Err(e) => e,
                 Ok(_) => {
                     let wake = now + d;
-                    Self::checkpoint(run, s, n, Kind::Sleep(wake), 1);
+                    Self::checkpoint(run, s, n, 0, Kind::Sleep(wake), 1);
                     if d == 0 {
                         Res::Elapsed
                     } else {
@@ -1049,6 +1074,7 @@ mod model {
             }
         }
 
+        #[allow(clippy::too_many_arguments)] // mirrors fail_step
         fn fail(
             &mut self,
             i: usize,
@@ -1056,6 +1082,7 @@ mod model {
             attempt: u32,
             s: u32,
             n: usize,
+            a: usize,
             p: &RetryPolicy,
         ) -> FailWant {
             // The policy is validated before anything else, lease included.
@@ -1072,7 +1099,7 @@ mod model {
             };
             if failures >= p.max_attempts {
                 // Budget spent: the error is the step's outcome, lease kept.
-                Self::checkpoint(run, s, n, Kind::Err, failures);
+                Self::checkpoint(run, s, n, a, Kind::Err, failures);
                 return FailWant::Res(Res::GaveUp(failures));
             }
             run.failures.insert(s, (n, failures));
@@ -1231,9 +1258,9 @@ mod model {
                         f.clock.set_wall_ms(m.now);
                         (Res::Ok, Res::Ok)
                     }
-                    Op::Record(w, i, s, n) => {
+                    Op::Record(w, i, s, n, a) => {
                         let Some(lease) = held.get(&(w, i)) else { continue };
-                        let got = classify(e.record_step(lease, pos(s), STEP_NAMES[n], Outcome::Ok(json("1"))));
+                        let got = classify(e.record_step(lease, pos(s), call(n, a), Outcome::Ok(json("1"))));
                         let want = match m.lease_ok(i, w, lease.attempt) {
                             Err(e) => e,
                             Ok(()) => {
@@ -1242,7 +1269,7 @@ mod model {
                                     Err(e) => e,
                                     Ok(prev) => {
                                         // Executions it took: earlier failures + this one.
-                                        Model::checkpoint(run, s, n, Kind::Ok, prev + 1);
+                                        Model::checkpoint(run, s, n, a, Kind::Ok, prev + 1);
                                         Res::Ok
                                     }
                                 }
@@ -1259,17 +1286,17 @@ mod model {
                         };
                         (got, m.sleep(i, w, lease.attempt, s, n, d))
                     }
-                    Op::Fail(w, i, s, n, p) => {
+                    Op::Fail(w, i, s, n, p, a) => {
                         let Some(lease) = held.get(&(w, i)) else { continue };
                         let policy = policy(p);
-                        let got = match e.fail_step(lease, pos(s), STEP_NAMES[n], json("\"boom\""), &policy) {
+                        let got = match e.fail_step(lease, pos(s), call(n, a), json("\"boom\""), &policy) {
                             Ok(FailOutcome::RetryScheduled { failures, wake_at_ms }) => {
                                 Res::RetryScheduled(failures, wake_at_ms)
                             }
                             Ok(FailOutcome::GaveUp { attempts }) => Res::GaveUp(attempts),
                             Err(err) => classify::<()>(Err(err)),
                         };
-                        let want = match m.fail(i, w, lease.attempt, s, n, &policy) {
+                        let want = match m.fail(i, w, lease.attempt, s, n, a, &policy) {
                             FailWant::Res(r) => r,
                             FailWant::Retry { failures, lo, hi } => {
                                 let (lo, hi) = (m.now + lo, m.now + hi);
@@ -1293,8 +1320,8 @@ mod model {
                         };
                         (got, want)
                     }
-                    Op::Lookup(i, s, n) => {
-                        let got = match e.lookup_step(&wid(IDS[i]), pos(s), STEP_NAMES[n]) {
+                    Op::Lookup(i, s, n, a) => {
+                        let got = match e.lookup_step(&wid(IDS[i]), pos(s), call(n, a)) {
                             Ok(found) => Res::Found(found.map(|o| (STEP_NAMES[n].to_string(), kind_of(&o)))),
                             Err(err) => classify::<()>(Err(err)),
                         };
@@ -1305,6 +1332,9 @@ mod model {
                         let want = match run.and_then(|r| r.steps.get(&s)) {
                             None if failed.is_some_and(|(name, _)| *name != n) => Res::Divergence,
                             None => Res::Found(None),
+                            Some(rec) if rec.name == n && a != 0 && rec.print != 0 && rec.print != a => {
+                                Res::ArgumentsChanged
+                            }
                             Some(rec) if rec.name == n => Res::Found(Some((STEP_NAMES[n].to_string(), rec.kind))),
                             Some(_) => Res::Divergence,
                         };

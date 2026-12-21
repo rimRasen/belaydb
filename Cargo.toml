@@ -11,16 +11,23 @@ members = [
 ]
 
 [workspace.package]
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/rimRasen/belaydb"
+keywords = ["workflow", "durable-execution", "sqlite", "retry"]
+categories = ["database-implementations", "asynchronous"]
+# Only storage, core and cli say otherwise.
 publish = false
 
 [workspace.dependencies]
-belaydb-core = { path = "crates/belaydb-core" }
-belaydb-storage = { path = "crates/belaydb-storage" }
-belaydb-cli = { path = "crates/belaydb-cli" }
+# Exact versions: the three are released together, and storage's API is not
+# stable. They must equal `version` above.
+belaydb-core = { path = "crates/belaydb-core", version = "=0.1.0" }
+belaydb-storage = { path = "crates/belaydb-storage", version = "=0.1.0" }
+# Published as `belaydb`, so that `cargo install belaydb` gives the command.
+belaydb-cli = { path = "crates/belaydb-cli", package = "belaydb", version = "=0.1.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

@@ -2,15 +2,15 @@
 
 ## Supported versions
 
-The project is pre-alpha and has no releases. Fixes go to `main` only.
+Only the newest release gets fixes. Before 1.0 there are no separate branches
+for older versions.
 
 ## Reporting a vulnerability
 
 **Please do not open a public issue for security problems.**
 
 Report privately through GitHub's security advisories: on the repository
-page, open the **Security** tab and choose **Report a vulnerability**. (The
-repository is not public yet; this applies once it is.)
+page, open the **Security** tab and choose **Report a vulnerability**.
 
 Please include what you found, how to reproduce it, and what an attacker
 could do with it. We will acknowledge the report, keep you informed, and

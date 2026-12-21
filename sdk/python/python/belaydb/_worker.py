@@ -245,7 +245,9 @@ class Worker:
                 try:
                     # Ask for extra leases to cover runs this worker skips
                     # (oldest-first claiming would otherwise starve ours).
-                    leases = self.engine.claim(self.worker_id, free + len(self._skip_ids))
+                    leases, given_up = self.engine.claim_reporting(
+                        self.worker_id, free + len(self._skip_ids)
+                    )
                 except StorageError as e:
                     self._emit(
                         logging.WARNING,
@@ -256,6 +258,16 @@ class Worker:
                     )
                     self._wait(self.poll_interval)
                     continue
+                for workflow_id, workflow in given_up:
+                    self._emit(
+                        logging.ERROR,
+                        "run_given_up",
+                        "run %s failed: its worker died or stalled too many times in a row "
+                        "without finishing a step",
+                        workflow_id,
+                        workflow_id=workflow_id,
+                        workflow=workflow,
+                    )
                 for lease in leases:
                     if claimed < free and lease.workflow_id not in self._skip_ids:
                         if self._dispatch(lease):

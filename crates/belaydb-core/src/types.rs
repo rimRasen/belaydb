@@ -240,6 +240,55 @@ pub struct Lease {
     pub expires_at_ms: u64,
 }
 
+/// What [`crate::Engine::claim_reporting`] did.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Claimed {
+    /// The runs the worker may execute now.
+    pub leases: Vec<Lease>,
+    /// ID and name of the runs that this call failed because they kept losing
+    /// their worker (see [`crate::EngineConfig::max_recoveries`]).
+    pub given_up: Vec<(WorkflowId, String)>,
+}
+
+/// Longest fingerprint in a [`StepCall`], in bytes: enough for any common hash.
+pub const MAX_FINGERPRINT_LEN: usize = 64;
+
+/// A step as the workflow code calls it: its name and, optionally, a
+/// fingerprint of its arguments.
+///
+/// The engine stores the fingerprint with the step's outcome and refuses to
+/// return that outcome for another one. This finds two calls of the *same*
+/// step that swapped places, which the name can't show (G10). The engine
+/// compares bytes and never interprets them: how to hash arguments is up to
+/// the SDK. Without a fingerprint on either side, only names are compared.
+///
+/// A plain `&str` converts to a call without a fingerprint.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StepCall<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) fingerprint: Option<&'a [u8]>,
+}
+
+impl<'a> StepCall<'a> {
+    /// A call of the step `name` with this fingerprint, if any: 1 to
+    /// [`MAX_FINGERPRINT_LEN`] bytes.
+    pub fn new(name: &'a str, fingerprint: Option<&'a [u8]>) -> Self {
+        Self { name, fingerprint }
+    }
+}
+
+impl<'a> From<&'a str> for StepCall<'a> {
+    fn from(name: &'a str) -> Self {
+        Self::new(name, None)
+    }
+}
+
+impl<'a> From<&'a String> for StepCall<'a> {
+    fn from(name: &'a String) -> Self {
+        Self::new(name, None)
+    }
+}
+
 /// What `start_workflow` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartOutcome {

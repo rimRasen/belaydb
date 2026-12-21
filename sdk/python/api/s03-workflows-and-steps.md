@@ -6,7 +6,8 @@ Part of the contract in [`API.md`](../API.md); section numbers are global.
 
 ```python
 @app.workflow(name: str | None = None)
-@app.step(name: str | None = None, retry: Retry | None = None, timeout: float | None = None)
+@app.step(name: str | None = None, retry: Retry | None = None, timeout: float | None = None,
+          check_args: bool = True)
 ```
 
 Both are called with parentheses (`@app.workflow()`), always.
@@ -30,7 +31,8 @@ Both are called with parentheses (`@app.workflow()`), always.
   1. if the step's result is recorded: returns it (or raises its recorded
      `StepError`) without running the function. If a *different* step is
      recorded there, or failed there and is waiting for its retry, the run
-     fails with a `DivergenceError`, also without running the function;
+     fails with a `DivergenceError`, also without running the function. The
+     same happens if the recorded call had other arguments (see below);
   2. otherwise runs the function; on return, records the JSON-encoded result
      and returns it **as decoded from JSON** (so the first run and a replay
      see the same value, e.g. tuples become lists);
@@ -54,6 +56,21 @@ Both are called with parentheses (`@app.workflow()`), always.
   type `TimeoutError`. On a plain `def` step it raises `TypeError` at
   decoration: Python threads cannot be interrupted, and a timeout that lets
   the function keep running in the background would hide side effects.
+- **Argument check.** With a step's result, a fingerprint (hash) of the
+  arguments is recorded, taken before the function runs. On replay it must
+  match, or the run fails with a `DivergenceError`: the result belongs to
+  another call, for example because two calls of the same step swapped places.
+  - `None`, booleans, numbers, strings, bytes, lists, tuples and dicts count by
+    value; a tuple equals a list, the order of dict keys doesn't matter. Any
+    other object counts only by its class name, so a client or a connection can
+    be passed. `f(1, b=2)` equals `f(1, 2)`. Defaults that the call leaves out
+    are not part of it.
+  - Data that can't be read this way, such as a list containing itself, is not
+    checked.
+  - A step that failed and waits for its retry may get other arguments.
+  - `check_args=False` turns it off for a step whose arguments may differ
+    between replays, such as a timestamp read in the workflow. Anything but a
+    `bool` raises `TypeError` at decoration.
 - **Arguments and results** must be JSON-serializable (`json.dumps` with
   default settings). Workflow input is stored as
   `{"args": [...], "kwargs": {...}}`. A non-serializable value raises

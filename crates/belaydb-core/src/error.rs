@@ -41,6 +41,21 @@ pub enum EngineError {
         called: String,
     },
 
+    /// Workflow code called the step recorded at this position, but with other
+    /// arguments, so its outcome belongs to another call (G10). The arguments
+    /// themselves are not known to the engine.
+    #[error(
+        "workflow {workflow_id} diverged at step {step}: {name:?} was recorded with other arguments than the code passes now"
+    )]
+    ArgumentsChanged {
+        /// The run.
+        workflow_id: WorkflowId,
+        /// Step position.
+        step: StepPos,
+        /// The step's name.
+        name: String,
+    },
+
     /// This step position already has a checkpoint (G3).
     #[error("step {step} of workflow {workflow_id} is already recorded")]
     StepAlreadyRecorded {

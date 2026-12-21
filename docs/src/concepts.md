@@ -117,8 +117,8 @@ collection, or deploying changed workflow code while runs are in flight.
 When a resumed run calls a different step than the one recorded at that
 index, the run has **diverged** from its history. Silently returning the old
 step's result to the new step would corrupt data. This engine records each
-step's name next to its index and raises a divergence error on a mismatch
-(guarantee G10).
+step's name and a fingerprint (hash) of its arguments next to its index, and
+raises a divergence error on a mismatch (guarantee G10).
 
 ## WAL (write-ahead log)
 

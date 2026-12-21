@@ -14,11 +14,15 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 import belaydb
 
 DB_PATH, LOG_PATH = sys.argv[1], sys.argv[2]
-SLEEP_SECONDS = 0.2
+SLEEP_SECONDS = 0.3
+# Time between a step's effect and its return: a kill in here is the case G4 is
+# about. It also makes the run long enough to be killed several times.
+STEP_SECONDS = 0.15
 WORKFLOW_ID = "crash-run"
 
 # A short lease so a killed worker's run is reclaimed quickly by the next one.
@@ -30,6 +34,7 @@ def effect(step: str) -> None:
         f.write(f"{step} {os.getpid()}\n")
         f.flush()
         os.fsync(f.fileno())
+    time.sleep(STEP_SECONDS)
 
 
 @app.step(name="s0")
@@ -67,9 +72,11 @@ def crash_flow(order: str) -> list:
     r0 = s0(order)
     belaydb.sleep(SLEEP_SECONDS)
     r1 = s1(r0)
+    belaydb.sleep(SLEEP_SECONDS)
     r2 = s2(r1)
     belaydb.sleep(SLEEP_SECONDS)
     r3 = s3(r2)
+    belaydb.sleep(SLEEP_SECONDS)
     r4 = s4(r3)
     return [r0, r1, r2, r3, r4]
 

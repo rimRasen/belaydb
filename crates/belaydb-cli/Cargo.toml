@@ -1,11 +1,19 @@
 [package]
-name = "belaydb-cli"
-description = "Operator CLI: list, inspect, cancel and retry workflows."
+name = "belaydb"
+description = "Command line for belaydb, durable execution on SQLite: list, inspect, cancel and retry workflows."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-publish.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories.workspace = true
+readme = "README.md"
+publish = true
+
+# Not `belaydb`: that name is kept for a future Rust SDK.
+[lib]
+name = "belaydb_cli"
 
 [[bin]]
 name = "belaydb"

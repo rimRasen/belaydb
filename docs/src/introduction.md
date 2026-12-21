@@ -1,7 +1,8 @@
 # Introduction
 
-> **Status: pre-alpha. Nothing here is usable yet.** There is no release, no
-> Python or TypeScript package, and no stable API. Do not build on it.
+> **Status: alpha.** The Rust engine and the Python SDK work and are heavily
+> tested, but the project is young and unproven in production, and the API may
+> change before 1.0. There is no TypeScript package yet.
 
 The project is called **belaydb**: a belay is the rope system that catches a climber who falls.
 
@@ -21,8 +22,8 @@ It is built as:
 
 The point of the project is rigour. Its promises are written down first, in
 the [guarantees](guarantees.md), and each one is meant to be checked by tests
-that inject real faults: crashes, simulated power loss, clock jumps. The plan
-is to publish the testing method and results as a correctness report.
+that inject real faults: crashes, simulated power loss, clock jumps. The
+method, the results and the gaps are in the [correctness report](correctness.md).
 
 If the vocabulary above is new to you, read [Concepts](concepts.md) first.
 
@@ -37,13 +38,13 @@ If the vocabulary above is new to you, read [Concepts](concepts.md) first.
 | M4 Durable sleep and retries | Done |
 | M5 Python SDK | Done |
 | M6 Operator command line, structured logs | Done |
-| M7 v0.1 release | Next |
+| M7 v0.1 release | Prepared, not published yet |
 
 See the [Roadmap](roadmap.md) for what comes next.
 
 ## When NOT to use it
 
-Even once it is released, this engine is the wrong choice if:
+This engine is the wrong choice if:
 
 - **You need more than one machine.** Multi-machine clusters, consensus and
   writers on several hosts are explicit non-goals until v1.0. Look at
@@ -59,5 +60,7 @@ Even once it is released, this engine is the wrong choice if:
   gives you a stable idempotency key per step; the receiving system must use
   it to ignore duplicates.
 - **You want a hosted service or a web dashboard.** Neither is planned before
-  v1.0; a command-line inspector is planned instead.
-- **You need it today.** It is pre-alpha.
+  v1.0. There is a [command line](cli.md) instead.
+- **You need messages between workflows, child workflows, queues or cron.** Not
+  built yet; see the [roadmap](roadmap.md).
+- **You need something proven in production.** This is a first release.

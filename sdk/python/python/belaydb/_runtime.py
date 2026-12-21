@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import inspect
 import json
 import logging
 import math
@@ -36,6 +37,7 @@ from belaydb._errors import (
     StepError,
     StorageError,
 )
+from belaydb._fingerprint import fingerprint
 from belaydb._log import emit, run_fields
 
 
@@ -99,28 +101,20 @@ def decode_payload(data: bytes, encoding: str) -> Any:
     raise BelayError(f"cannot decode a payload with encoding {encoding!r}")
 
 
-def failure_payload(exc: BaseException, attempts: int | None = None) -> dict[str, Any]:
+def failure_payload(exc: BaseException) -> dict[str, Any]:
     message = str(exc)
     if len(message) > MAX_MESSAGE_CHARS:
         # Some exceptions quote a whole document. Over the payload limit the
         # failure could not be recorded at all.
         message = message[:MAX_MESSAGE_CHARS] + "... [cut]"
-    payload: dict[str, Any] = {"type": type(exc).__name__, "message": message}
-    if attempts is not None:
-        payload["attempts"] = attempts
-    return payload
+    return {"type": type(exc).__name__, "message": message}
 
 
-def split_failure(value: Any) -> tuple[str, str, int | None]:
-    """(type, message, attempts) of a recorded failure payload, tolerantly."""
+def split_failure(value: Any) -> tuple[str, str]:
+    """(type, message) of a recorded failure payload, tolerantly."""
     if isinstance(value, dict):
-        attempts = value.get("attempts")
-        return (
-            str(value.get("type", "Error")),
-            str(value.get("message", "")),
-            attempts if isinstance(attempts, int) else None,
-        )
-    return ("Error", str(value), None)
+        return (str(value.get("type", "Error")), str(value.get("message", "")))
+    return ("Error", str(value))
 
 
 def validate_name(kind: str, name: str) -> str:
@@ -179,6 +173,11 @@ class StepDef:
     retry: Retry
     timeout: float | None
     is_async: bool
+    check_args: bool
+    signature: inspect.Signature | None
+
+    def fingerprint(self, args: tuple, kwargs: dict) -> bytes | None:
+        return fingerprint(self.signature, args, kwargs) if self.check_args else None
 
 
 # --------------------------------------------------------------------------
@@ -193,6 +192,14 @@ class StepPos(NamedTuple):
 
     def __str__(self) -> str:
         return f"{self.branch}/{self.index}" if self.branch else str(self.index)
+
+
+class Recorded(NamedTuple):
+    """The outcome of a finished step."""
+
+    ok: bool
+    value: Any
+    attempts: int
 
 
 class Branch:
@@ -358,16 +365,16 @@ class RunContext:
 
     # --- step protocol (sync; async code runs these via asyncio.to_thread)
 
-    def lookup(self, pos: StepPos, name: str) -> tuple[bool, Any] | None:
-        found = self.call("lookup_step", self.workflow_id, pos.index, name, pos.branch)
+    def lookup(self, pos: StepPos, name: str, args: bytes | None) -> Recorded | None:
+        found = self.call("lookup_step", self.workflow_id, pos.index, name, pos.branch, args)
         if found is None:
             return None
-        kind, data, encoding = found
+        kind, data, encoding, attempts = found
         if encoding == SLEEP_ENCODING and name != SLEEP_STEP_NAME:
             raise self.stop_with(
                 _Diverged(f"step {pos} of run {self.workflow_id!r} is a sleep, not {name!r}")
             )
-        return (kind == "ok", decode_payload(bytes(data), encoding))
+        return Recorded(kind == "ok", decode_payload(bytes(data), encoding), attempts)
 
     def check_nothing_dropped(self) -> None:
         """The workflow returned: did it call every step of its history?
@@ -387,16 +394,15 @@ class RunContext:
                 )
             )
 
-    def record_ok(self, pos: StepPos, name: str, data: bytes) -> None:
-        self.call("record_step", self.lease, pos.index, name, "ok", data, JSON, pos.branch)
+    def record_ok(self, pos: StepPos, name: str, data: bytes, args: bytes | None) -> None:
+        self.call("record_step", self.lease, pos.index, name, "ok", data, JSON, pos.branch, args)
 
-    def report_failure(self, pos: StepPos, step: StepDef, exc: BaseException) -> StepError:
+    def report_failure(
+        self, pos: StepPos, step: StepDef, exc: BaseException, args: bytes | None
+    ) -> StepError:
         """Report a failed execution. Suspends (raises) or returns the StepError."""
         policy = step.retry
-        # The engine does not return a step's attempt count on lookup, so the
-        # recorded failure carries it: on give-up the count is max_attempts
-        # (the engine gives up exactly when failures reach max_attempts).
-        payload = failure_payload(exc, attempts=policy.max_attempts)
+        payload = failure_payload(exc)
         kind, count, wake = self.call(
             "fail_step",
             self.lease,
@@ -408,6 +414,7 @@ class RunContext:
             seconds_to_ms(policy.initial_backoff),
             seconds_to_ms(policy.max_backoff),
             pos.branch,
+            args,
         )
         retry = kind == "retry"
         emit(
@@ -452,11 +459,11 @@ def current_branch() -> Branch | None:
     return _branch_var.get()
 
 
-def recorded_value(ok: bool, value: Any, step_name: str) -> Any:
-    if ok:
-        return value
-    etype, message, attempts = split_failure(value)
-    raise StepError(step_name, etype, message, attempts)
+def recorded_value(found: Recorded, step_name: str) -> Any:
+    if found.ok:
+        return found.value
+    etype, message = split_failure(found.value)
+    raise StepError(step_name, etype, message, found.attempts)
 
 
 # --------------------------------------------------------------------------
@@ -470,9 +477,11 @@ def call_sync_step(step: StepDef, args: tuple, kwargs: dict) -> Any:
         return step.fn(*args, **kwargs)
     ctx = branch.run
     pos = branch.next_pos()
-    found = ctx.lookup(pos, step.name)
+    # Taken before the step runs, because it may change its arguments.
+    args_print = step.fingerprint(args, kwargs)
+    found = ctx.lookup(pos, step.name, args_print)
     if found is not None:
-        return recorded_value(found[0], found[1], step.name)
+        return recorded_value(found, step.name)
     if ctx.should_stop():
         ctx.abandon_for_stop()
     token = _step_var.set((ctx.workflow_id, pos))
@@ -485,21 +494,26 @@ def call_sync_step(step: StepDef, args: tuple, kwargs: dict) -> Any:
     finally:
         _step_var.reset(token)
     if failure is not None:
-        err = ctx.report_failure(pos, step, failure)
+        err = ctx.report_failure(pos, step, failure, args_print)
         raise err from failure
     # A non-serializable result raises TypeError into the workflow, and
     # nothing is recorded (API.md section 3).
     data = encode_json(result)
-    ctx.record_ok(pos, step.name, data)
+    ctx.record_ok(pos, step.name, data, args_print)
     return json.loads(data)
 
 
 async def _run_async_step(
-    ctx: RunContext, pos: StepPos, step: StepDef, args: tuple, kwargs: dict
+    ctx: RunContext,
+    pos: StepPos,
+    step: StepDef,
+    args: tuple,
+    kwargs: dict,
+    args_print: bytes | None,
 ) -> Any:
-    found = await asyncio.to_thread(ctx.lookup, pos, step.name)
+    found = await asyncio.to_thread(ctx.lookup, pos, step.name, args_print)
     if found is not None:
-        return recorded_value(found[0], found[1], step.name)
+        return recorded_value(found, step.name)
     if ctx.should_stop():
         ctx.abandon_for_stop()
     token = _step_var.set((ctx.workflow_id, pos))
@@ -522,10 +536,10 @@ async def _run_async_step(
     finally:
         _step_var.reset(token)
     if failure is not None:
-        err = await asyncio.to_thread(ctx.report_failure, pos, step, failure)
+        err = await asyncio.to_thread(ctx.report_failure, pos, step, failure, args_print)
         raise err from failure
     data = encode_json(result)
-    await asyncio.to_thread(ctx.record_ok, pos, step.name, data)
+    await asyncio.to_thread(ctx.record_ok, pos, step.name, data, args_print)
     return json.loads(data)
 
 
@@ -540,9 +554,10 @@ def call_async_step(step: StepDef, args: tuple, kwargs: dict) -> Any:
             "make the workflow `async def` or the step a plain `def`"
         )
     # The position is taken at call time, so `gather(a(), b())` numbers the two
-    # steps in call order, in the caller's branch.
+    # steps in call order, in the caller's branch. So is the fingerprint: the
+    # caller may change the arguments before the coroutine starts.
     pos = branch.next_pos()
-    return _run_async_step(ctx, pos, step, args, kwargs)
+    return _run_async_step(ctx, pos, step, args, kwargs, step.fingerprint(args, kwargs))
 
 
 # --------------------------------------------------------------------------
