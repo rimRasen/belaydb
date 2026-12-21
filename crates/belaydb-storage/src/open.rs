@@ -46,14 +46,22 @@ pub(crate) fn prepare_file(config: &StoreConfig) -> StoreResult<PathBuf> {
     // first byte: checkpoints may hold secrets (PLAN.md §5.7). SQLite gives
     // the -wal and -shm files the same permissions as the main file.
     let mut opts = std::fs::OpenOptions::new();
-    opts.read(true).write(true).create(true).truncate(false);
+    opts.read(true)
+        .write(true)
+        .create(!config.must_exist)
+        .truncate(false);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    opts.open(&path).map_err(io_err)?;
-    Ok(path)
+    match opts.open(&path) {
+        Ok(_) => Ok(path),
+        Err(e) if config.must_exist && e.kind() == std::io::ErrorKind::NotFound => {
+            Err(StoreError::NoDatabase { path })
+        }
+        Err(e) => Err(io_err(e)),
+    }
 }
 
 /// Open the writer connection: refuses files that are not ours, then enables
@@ -74,7 +82,22 @@ pub(crate) fn open_writer(path: &Path, config: &StoreConfig) -> StoreResult<Conn
     let no_checkpoint = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
     conn.set_db_config(no_checkpoint, true)
         .map_err(StoreError::from_sqlite)?;
-    schema::check_ownership(&conn, path)?;
+    let (app_id, version) = schema::check_ownership(&conn, path)?;
+    if config.must_exist {
+        if app_id == 0 {
+            // An empty file: fine to create a database in, but not one yet.
+            return Err(StoreError::ForeignDatabase {
+                path: path.to_owned(),
+                found: app_id,
+            });
+        }
+        if version < schema::SCHEMA_VERSION {
+            return Err(StoreError::SchemaTooOld {
+                found: version,
+                needed: schema::SCHEMA_VERSION,
+            });
+        }
+    }
     conn.set_db_config(no_checkpoint, false)
         .map_err(StoreError::from_sqlite)?;
 

@@ -1,9 +1,8 @@
-//! Operator CLI for the engine. Commands arrive in milestone M6.
+//! The `belaydb` command. All of it is in the library, so that the Python
+//! package can offer the same command.
 
-fn main() {
-    println!(
-        "{} {} (pre-release; commands arrive in milestone M6)",
-        env!("CARGO_PKG_NAME"),
-        env!("CARGO_PKG_VERSION")
-    );
+use std::process::ExitCode;
+
+fn main() -> ExitCode {
+    ExitCode::from(belaydb_cli::main(std::env::args_os()))
 }

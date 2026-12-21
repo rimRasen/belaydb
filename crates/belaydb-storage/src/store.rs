@@ -50,7 +50,9 @@ impl Store {
     pub fn open(config: StoreConfig) -> StoreResult<Self> {
         let path = open::prepare_file(&config)?;
         let conn = open::open_writer(&path, &config)?;
-        schema::migrate(&conn, &path)?;
+        if !config.must_exist {
+            schema::migrate(&conn, &path)?;
+        }
 
         let stats = Arc::new(AtomicStats::default());
         let (sender, receiver) = sync_channel::<Box<dyn Job>>(WRITE_QUEUE_DEPTH);

@@ -20,7 +20,7 @@ publish = false
 [workspace.dependencies]
 belaydb-core = { path = "crates/belaydb-core" }
 belaydb-storage = { path = "crates/belaydb-storage" }
-belaydb-sim = { path = "crates/belaydb-sim" }
+belaydb-cli = { path = "crates/belaydb-cli" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

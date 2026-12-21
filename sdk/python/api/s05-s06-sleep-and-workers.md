@@ -71,3 +71,30 @@ app.run_worker(
 - Logging uses the `logging` module, logger `"belaydb"`. Payloads (inputs,
   results, and the message text of errors raised by user code) are never
   logged; exception class names and workflow ids may be.
+- **Every record is structured.** `record.belaydb` is a dict with `event` and
+  the facts as fields. Events about one execution of a run have `workflow_id`,
+  `workflow` (name), `attempt` and `worker_id`; the others have `worker_id`.
+  `JsonLogFormatter` (section 10) writes them as JSON.
+
+| `event` | Level | More fields |
+|---|---|---|
+| `worker_started`, `worker_stopped` | INFO | |
+| `run_started`, `run_suspended` | DEBUG | |
+| `run_completed` | INFO | |
+| `run_failed` | WARNING | `error_type` |
+| `run_diverged` (followed by `run_failed`) | WARNING | `error` |
+| `run_interrupted` | WARNING | `error_type` |
+| `step_retry` | INFO | `step`, `step_name`, `error_type`, `failures`, `wake_at_ms` |
+| `step_failed` (no retries left) | INFO | `step`, `step_name`, `error_type`, `failures` |
+| `lease_lost` | INFO | |
+| `workflow_unknown` (once per name) | WARNING | `workflow` |
+| `claim_failed` | WARNING | `error` |
+| `storage_error` | WARNING | `error` |
+| `release_failed` | WARNING | `error_type` |
+| `engine_error` | ERROR | `error` |
+| `internal_error` (with traceback) | ERROR | |
+| `shutdown_error` (with traceback) | DEBUG | |
+
+`run_completed` and `run_failed` are logged after the result is committed. A
+crash in between loses the record, never the result. `error` is always text of
+the engine, never of user code.

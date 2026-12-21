@@ -243,6 +243,31 @@ def test_order(tmp_path):
 `clock.set(ms)` jumps to an absolute time (also backwards) and
 `clock.now_ms()` reads it. A `ManualClock` belongs to one `App`.
 
+## Watching it in production
+
+The package installs a [`belaydb` command](cli.md) that lists runs, shows
+their steps, cancels them and retries failed ones, also while workers run.
+
+Workers log to the standard `logging` logger `"belaydb"`. Each record also
+carries its facts as data. For logs that a machine reads, use the formatter
+that comes with the package:
+
+```python
+import logging
+
+handler = logging.StreamHandler()
+handler.setFormatter(belaydb.JsonLogFormatter())
+logging.basicConfig(level=logging.INFO, handlers=[handler])
+```
+
+```json
+{"time": "2026-12-21T21:19:05.547Z", "level": "WARNING", "logger": "belaydb", "message": "run broken-1 failed (RuntimeError)", "event": "run_failed", "workflow_id": "broken-1", "workflow": "broken", "attempt": 1, "worker_id": "f03b9596a9f95cc4636e0ba8c521d203", "error_type": "RuntimeError"}
+```
+
+Inputs, results and error messages are never logged, only the class names of
+errors. `belaydb show --payloads` shows the message. The events are listed in
+section 6 of `sdk/python/API.md`.
+
 ## Durability settings
 
 `App(path, synchronous="full")` is the default and the setting the

@@ -463,3 +463,44 @@ fn wal_file_is_cut_back_after_a_slow_reader() {
     assert!(store.wal_bytes() < 2 * LIMIT, "{}", store.wal_bytes());
     assert_eq!(workflow_ids(&store).len(), 200);
 }
+
+/// A tool that looks at someone's database must not create one for a mistyped
+/// path, nor upgrade one that an older version may still be working on.
+#[test]
+fn must_exist_never_creates_or_upgrades() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = |name: &str| {
+        let mut config = StoreConfig::new(dir.path().join(name));
+        config.must_exist = true;
+        Store::open(config)
+    };
+    assert!(matches!(
+        open("typo.db"),
+        Err(StoreError::NoDatabase { .. })
+    ));
+    assert!(!dir.path().join("typo.db").exists());
+
+    std::fs::write(dir.path().join("empty.db"), b"").unwrap();
+    assert!(matches!(
+        open("empty.db"),
+        Err(StoreError::ForeignDatabase { .. })
+    ));
+    assert_eq!(std::fs::read(dir.path().join("empty.db")).unwrap(), b"");
+
+    let path = dir.path().join("real.db");
+    drop(Store::open(StoreConfig::new(&path)).unwrap());
+    assert!(open("real.db").is_ok());
+
+    let set_version = |v: i64| {
+        let c = Connection::open(&path).unwrap();
+        c.execute_batch(&format!("PRAGMA user_version = {v}"))
+            .unwrap();
+    };
+    set_version(3);
+    let before = std::fs::read(&path).unwrap();
+    assert!(matches!(
+        open("real.db"),
+        Err(StoreError::SchemaTooOld { found: 3, .. })
+    ));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}

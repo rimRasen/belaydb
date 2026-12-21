@@ -24,6 +24,7 @@ app.run_worker()
 ```
 
 - Python guide: [`docs/src/python.md`](docs/src/python.md); full API contract: [`sdk/python/API.md`](sdk/python/API.md)
+- Command line to inspect, cancel and retry runs: [`docs/src/cli.md`](docs/src/cli.md)
 - What is tested and what isn't: [`docs/src/correctness.md`](docs/src/correctness.md)
 
 - What it will promise: [`spec/guarantees.md`](spec/guarantees.md)

@@ -190,9 +190,17 @@ def test_renewal_keeps_lease_then_detects_loss(tmp_path, clock):
     assert started.wait(5)
     # Engine time moves 1 s in total, well past the 0.3 s lease, but in small
     # increments: renewals keep the lease alive.
+    # Wait for each renewal instead of sleeping for "long enough": a busy
+    # machine can take longer than that, and then the lease really is lost.
+    def renewed():
+        run = app._engine.get(h.workflow_id)
+        return run["lease_expires_at_ms"] == clock.now_ms() + 300
+
     for _ in range(5):
-        time.sleep(0.15)
         clock.advance(0.2)
+        deadline = time.monotonic() + 10
+        while not renewed() and time.monotonic() < deadline:
+            time.sleep(0.01)
         assert app._engine.get(h.workflow_id)["lease_expires_at_ms"] > clock.now_ms()
     # Stop claiming (so the worker cannot re-claim the run), then let the
     # lease expire: the renewal thread finds it lost and the run is abandoned.

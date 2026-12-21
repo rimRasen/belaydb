@@ -48,6 +48,12 @@ moves it. Real-time behaviour (lease renewal thread, `poll_interval`,
 - `belaydb.idempotency_key() -> str`: inside a step, the stable key for this
   step of this run (engine's `step_idempotency_key`). Same on every retry and
   replay, different for every other step.
+- `belaydb.JsonLogFormatter`: a `logging.Formatter` that writes each record as
+  one line of JSON: `time` (UTC), `level`, `logger`, `message`, the fields of
+  the event (section 6), and `exception` with the traceback if there is one.
+  Works for records of other loggers too.
+- The command `belaydb`, also `python -m belaydb`: list, show, cancel and
+  retry runs. Described in `docs/src/cli.md`.
 - `belaydb.version()`, `belaydb.sqlite_version()`: as today.
 
 ## 11. Not in v0.1

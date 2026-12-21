@@ -23,6 +23,7 @@ from belaydb._errors import (
     WorkflowConflictError,
     WorkflowFailedError,
 )
+from belaydb._log import JsonLogFormatter
 from belaydb._native import ManualClock, sqlite_version, version
 from belaydb._runtime import Retry, idempotency_key, sleep, sleep_async
 
@@ -33,6 +34,7 @@ __all__ = [
     "DivergenceError",
     "DurabilityWarning",
     "InputMismatchWarning",
+    "JsonLogFormatter",
     "LeaseLostError",
     "ManualClock",
     "NotFailedError",

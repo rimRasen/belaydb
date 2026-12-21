@@ -35,6 +35,11 @@ def sqlite_version() -> str:
     """Version of the SQLite library bundled into the engine."""
     ...
 
+def cli_main(args: list[str]) -> int:
+    """Run the operator command line; ``args[0]`` is the program name.
+    Returns the exit code."""
+    ...
+
 def random_worker_id() -> str:
     """A random worker id (128 bits, hex)."""
     ...

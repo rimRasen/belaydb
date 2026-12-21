@@ -36,8 +36,8 @@ from belaydb._errors import (
     StepError,
     StorageError,
 )
+from belaydb._log import emit, run_fields
 
-log = logging.getLogger("belaydb")
 
 JSON = "json"
 SLEEP_ENCODING: str = _native.SLEEP_ENCODING
@@ -299,21 +299,39 @@ class RunContext:
             return getattr(self.engine, method)(*args)
         except LeaseLostError:
             self.abandoned.set()
-            log.info("lease lost; abandoning run %s", self.workflow_id)
+            emit(
+                logging.INFO,
+                "lease_lost",
+                "lease lost; abandoning run %s",
+                self.workflow_id,
+                **run_fields(self.lease),
+            )
             raise self.stop_with(_Abandoned("lease lost")) from None
         except PayloadTooLargeError:
             raise  # the workflow's own error, like a value that is not JSON
         except DivergenceError as e:
             raise self.stop_with(_Diverged(str(e))) from None
         except StorageError as e:
-            log.warning(
+            emit(
+                logging.WARNING,
+                "storage_error",
                 "storage error in run %s (%s); abandoning it until its lease expires",
                 self.workflow_id,
                 e,
+                **run_fields(self.lease),
+                error=str(e),
             )
             raise self.stop_with(_Abandoned("storage error")) from None
         except (NotFoundError, BelayError) as e:
-            log.error("engine error in run %s (%s); abandoning it", self.workflow_id, e)
+            emit(
+                logging.ERROR,
+                "engine_error",
+                "engine error in run %s (%s); abandoning it",
+                self.workflow_id,
+                e,
+                **run_fields(self.lease),
+                error=str(e),
+            )
             raise self.stop_with(_Abandoned("engine error")) from None
 
     def stop_with(self, interrupt: _RunInterrupt) -> _RunInterrupt:
@@ -379,7 +397,7 @@ class RunContext:
         # recorded failure carries it: on give-up the count is max_attempts
         # (the engine gives up exactly when failures reach max_attempts).
         payload = failure_payload(exc, attempts=policy.max_attempts)
-        kind, count, _wake = self.call(
+        kind, count, wake = self.call(
             "fail_step",
             self.lease,
             pos.index,
@@ -391,8 +409,24 @@ class RunContext:
             seconds_to_ms(policy.max_backoff),
             pos.branch,
         )
-        if kind == "retry":
-            log.debug("step %s of run %s failed; retry scheduled", pos, self.workflow_id)
+        retry = kind == "retry"
+        emit(
+            logging.INFO,
+            "step_retry" if retry else "step_failed",
+            "step %s (%s) of run %s failed (%s), %s",
+            pos,
+            step.name,
+            self.workflow_id,
+            type(exc).__name__,
+            f"failure {count}; it will be retried" if retry else f"giving up after {count} tries",
+            **run_fields(self.lease),
+            step=str(pos),
+            step_name=step.name,
+            error_type=type(exc).__name__,
+            failures=count,
+            **({"wake_at_ms": wake} if retry else {}),
+        )
+        if retry:
             self.suspend()
         return StepError(step.name, payload["type"], payload["message"], count)
 

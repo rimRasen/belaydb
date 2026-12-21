@@ -14,8 +14,8 @@ plan uses exit criteria, not dates. Current state is tracked in
 | M3 | Simulator + fault VFS | Seeded simulation with crash injection; power-loss VFS; history checker; seeds run in CI | Done, with LazyFS instead of a VFS |
 | M4 | Timers + retries | Durable sleep, backoff with jitter, timeouts; covered by the simulator | Done |
 | M5 | Python SDK | Decorator API, asyncio support, wheels for 3 OSes, examples, docs | Done |
-| M6 | Operator tooling | CLI inspect/cancel/retry, structured logs | Next |
-| M7 | **v0.1 release** | Docs site, quickstart under 30 seconds, comparison page, correctness report draft, crates.io + PyPI | Planned |
+| M6 | Operator tooling | CLI inspect/cancel/retry, structured logs | Done |
+| M7 | **v0.1 release** | Docs site, quickstart under 30 seconds, comparison page, correctness report draft, crates.io + PyPI | Next |
 | M8 | Messaging, queues, child workflows | G9 tested; queue limits | Planned |
 | M9 | TypeScript SDK | napi-rs prebuilt binaries, npm | Planned |
 | M10 | Observability + GC | OpenTelemetry, retention | Planned |

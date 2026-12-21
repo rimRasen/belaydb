@@ -7,7 +7,21 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[[bin]]
+name = "belaydb"
+path = "src/main.rs"
+doc = false
+
 [dependencies]
+belaydb-core.workspace = true
+belaydb-storage.workspace = true
+clap = { version = "4.6.10", features = ["derive"] }
+# arbitrary_precision and preserve_order: payloads are shown as they were
+# stored. Without them, large integers turn into floats and keys get sorted.
+serde_json = { version = "1.0.157", features = ["arbitrary_precision", "preserve_order"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
 
 [lints]
 workspace = true

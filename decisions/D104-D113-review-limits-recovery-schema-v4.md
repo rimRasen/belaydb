@@ -1,4 +1,4 @@
-# Decisions: Limits, recovery and schema v4 (from D104)
+# Decisions: Limits, recovery and schema v4 (D104 to D113)
 
 Index and rules: [`DECISIONS.md`](../DECISIONS.md). These fix the remaining findings of the 2026-12-21 review.
 

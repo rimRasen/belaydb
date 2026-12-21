@@ -15,7 +15,8 @@ The entries are in `decisions/`. File names start with the range of D-numbers th
 | [`D079-D087-timers-and-retries.md`](decisions/D079-D087-timers-and-retries.md) | Suspension, durable sleep, retry budgets, backoff, step timeouts, schema v2 |
 | [`D088-D099-python-sdk.md`](decisions/D088-D099-python-sdk.md) | API contract, native layer, suspension by exception, divergence, defaults |
 | [`D100-D103-review-parallel-branches-docs-split.md`](decisions/D100-D103-review-parallel-branches-docs-split.md) | Fixes for the review's two serious bugs, parallel branches, schema v3, document split |
-| [`D104-review-limits-recovery-schema-v4.md`](decisions/D104-review-limits-recovery-schema-v4.md) | D104 onward: the review's other findings. Recovery limit, retry of failed runs, payload limit, claim indexes, schema v4, fork, WAL size, nightly tests |
+| [`D104-D113-review-limits-recovery-schema-v4.md`](decisions/D104-D113-review-limits-recovery-schema-v4.md) | The review's other findings. Recovery limit, retry of failed runs, payload limit, claim indexes, schema v4, fork, WAL size, nightly tests |
+| [`D114-operator-cli-and-logs.md`](decisions/D114-operator-cli-and-logs.md) | D114 onward: the `belaydb` command, hidden payloads, run states, structured logs |
 
 Full logs of the parallel agents, with their own numbering:
 
@@ -30,4 +31,4 @@ Full logs of the parallel agents, with their own numbering:
 | [`agent-S-simulator-m4.md`](decisions/agent-S-simulator-m4.md) | S | Simulator for sleeps and retries |
 | [`agent-ST-python-spec-tests-m5.md`](decisions/agent-ST-python-spec-tests-m5.md) | ST | Acceptance tests from the spec |
 
-**Adding a decision:** append it to the newest `D…` file. When a milestone ends, or the file passes about 10 KB, put the last number in its name and start a new one (`D110-<topic>.md`). Add new files to the table above; never put entries in this index.
+**Adding a decision:** append it to the newest `D…` file. When a milestone ends, or the file passes about 10 KB, put the last number in its name and start a new one (`D130-<topic>.md`). Add new files to the table above; never put entries in this index.

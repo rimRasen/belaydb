@@ -36,7 +36,8 @@ If the vocabulary above is new to you, read [Concepts](concepts.md) first.
 | M3 Simulator and power-loss tests | Done |
 | M4 Durable sleep and retries | Done |
 | M5 Python SDK | Done |
-| M6 Operator CLI, M7 v0.1 release | Next |
+| M6 Operator command line, structured logs | Done |
+| M7 v0.1 release | Next |
 
 See the [Roadmap](roadmap.md) for what comes next.
 

@@ -157,7 +157,7 @@ Crates are named `belaydb-*`.
 | `crates/belaydb-core` | `Engine` state machine, `Clock`, `RandomSource` | Done (M2) |
 | `crates/belaydb-storage` | SQLite schema, migrations, writer thread, readers | Done (M1) |
 | `crates/belaydb-sim` | Deterministic simulator | Done (M3, M4); a fault-injecting VFS is planned |
-| `crates/belaydb-cli` | Operator CLI (list, inspect, cancel, retry) | Placeholder; M6 |
+| `crates/belaydb-cli` | Operator command line, also built into the Python wheel | Done (M6) |
 | `crates/belaydb-crashtest` | Real-process kill loop and power-loss test: acknowledged calls survive | Done |
 | `sdk/python` | PyO3 bindings and Pythonic API | Done (M5) |
 | `sdk/typescript` | napi-rs bindings and TypeScript API | Placeholder; M9 |

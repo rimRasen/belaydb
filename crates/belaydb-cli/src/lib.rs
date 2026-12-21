@@ -1,0 +1,502 @@
+//! Operator command line: look at the runs in a database, cancel them, and
+//! retry failed ones. Works while workers are using the file.
+//!
+//! Rules (DECISIONS D115, D116):
+//! - It never creates or upgrades a database. A mistyped path is an error.
+//! - Inputs, results and error messages may hold secrets, and terminal output
+//!   gets pasted into tickets. They are shown only with `--payloads`.
+//! - Stored text can hold terminal escape sequences, so control characters
+//!   are always printed escaped.
+
+mod text;
+
+use std::ffi::OsString;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use belaydb_core::{
+    Clock, Engine, EngineConfig, EngineError, EngineResult, Outcome, Payload,
+    RECOVERY_LIMIT_ENCODING, RunDetails, RunFilter, RunState, SLEEP_ENCODING, SystemClock,
+    WorkflowId, WorkflowInfo,
+};
+use belaydb_storage::{Store, StoreConfig};
+use clap::builder::{PossibleValuesParser, TypedValueParser};
+use clap::{Parser, Subcommand};
+use serde_json::{Value, json};
+
+use crate::text::{printable, table, utc};
+
+/// The command did what was asked.
+pub const EXIT_OK: u8 = 0;
+/// It could not: no such run, wrong state, unreadable database.
+pub const EXIT_FAILED: u8 = 1;
+/// The command line itself was wrong.
+pub const EXIT_USAGE: u8 = 2;
+
+/// Inspect and operate the workflow runs in a belaydb database.
+#[derive(Debug, Parser)]
+#[command(name = "belaydb", version)]
+struct Cli {
+    /// Print JSON instead of text
+    #[arg(long, global = true)]
+    json: bool,
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// List runs, newest first
+    List {
+        /// Database file
+        db: PathBuf,
+        /// Only runs in this state
+        #[arg(long, value_parser = state_parser())]
+        state: Option<RunState>,
+        /// Only runs of this workflow
+        #[arg(long)]
+        name: Option<String>,
+        /// At most this many
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Show one run and the history of its steps
+    Show {
+        /// Database file
+        db: PathBuf,
+        /// Run ID
+        id: String,
+        /// Also show inputs, results and errors. They may hold secrets
+        #[arg(long)]
+        payloads: bool,
+    },
+    /// Count runs by workflow and state
+    Stats {
+        /// Database file
+        db: PathBuf,
+    },
+    /// Cancel runs that have not finished
+    Cancel {
+        /// Database file
+        db: PathBuf,
+        /// Run IDs
+        #[arg(required = true)]
+        ids: Vec<String>,
+    },
+    /// Put failed runs back in the queue. Finished steps are not repeated
+    Retry {
+        /// Database file
+        db: PathBuf,
+        /// Run IDs
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        ids: Vec<String>,
+        /// Every run that is failed now
+        #[arg(long)]
+        all: bool,
+        /// With --all: only runs of this workflow
+        #[arg(long, requires = "all", conflicts_with = "ids")]
+        name: Option<String>,
+    },
+}
+
+fn state_parser() -> impl TypedValueParser<Value = RunState> {
+    PossibleValuesParser::new(RunState::ALL.map(RunState::as_str)).try_map(|s| {
+        RunState::ALL
+            .into_iter()
+            .find(|state| state.as_str() == s)
+            .ok_or("unknown state")
+    })
+}
+
+enum Failure {
+    Engine(EngineError),
+    Output(io::Error),
+}
+
+impl From<EngineError> for Failure {
+    fn from(e: EngineError) -> Self {
+        Failure::Engine(e)
+    }
+}
+
+impl From<io::Error> for Failure {
+    fn from(e: io::Error) -> Self {
+        Failure::Output(e)
+    }
+}
+
+/// Run the command on the process's own output, with the system clock.
+/// `args` starts with the program name. Returns the exit code.
+pub fn main(args: impl IntoIterator<Item = OsString>) -> u8 {
+    let clock = Arc::new(SystemClock::new());
+    run(args, clock, &mut io::stdout().lock(), &mut io::stderr())
+}
+
+/// Run one command line. `args` starts with the program name. Returns the
+/// exit code: [`EXIT_OK`], [`EXIT_FAILED`] or [`EXIT_USAGE`].
+pub fn run(
+    args: impl IntoIterator<Item = OsString>,
+    clock: Arc<dyn Clock>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> u8 {
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(e) => {
+            // `--help` and `--version` arrive here too. If even this message
+            // can't be written, the exit code still tells.
+            if e.use_stderr() {
+                let _ = write!(err, "{e}");
+                return EXIT_USAGE;
+            }
+            let _ = write!(out, "{e}");
+            return EXIT_OK;
+        }
+    };
+    let result = execute(&cli, clock, out, err).and_then(|code| {
+        out.flush()?;
+        Ok(code)
+    });
+    match result {
+        Ok(code) => code,
+        // The reader has seen enough, as in `belaydb list app.db | head`.
+        Err(Failure::Output(e)) if e.kind() == io::ErrorKind::BrokenPipe => EXIT_OK,
+        Err(Failure::Output(e)) => {
+            let _ = writeln!(err, "error: cannot write the output: {e}");
+            EXIT_FAILED
+        }
+        Err(Failure::Engine(e)) => {
+            let _ = writeln!(err, "error: {}", printable(&e.to_string()));
+            EXIT_FAILED
+        }
+    }
+}
+
+fn open(db: &Path, clock: Arc<dyn Clock>) -> EngineResult<Engine> {
+    let mut config = StoreConfig::new(db);
+    config.must_exist = true;
+    let store = Arc::new(Store::open(config)?);
+    Ok(Engine::new(store, clock, EngineConfig::default()))
+}
+
+fn execute(
+    cli: &Cli,
+    clock: Arc<dyn Clock>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<u8, Failure> {
+    match &cli.command {
+        Command::List {
+            db,
+            state,
+            name,
+            limit,
+        } => {
+            // One more than asked for, to know whether there are more.
+            let mut runs = open(db, clock)?.list_runs(&RunFilter {
+                state: *state,
+                name: name.clone(),
+                limit: limit.saturating_add(1),
+            })?;
+            let more = runs.len() > *limit;
+            runs.truncate(*limit);
+            if cli.json {
+                write_json(out, &runs.iter().map(run_json).collect())?;
+            } else {
+                write_list(out, &runs)?;
+            }
+            if more {
+                writeln!(err, "only the newest {limit} are shown; see --limit")?;
+            }
+        }
+        Command::Show { db, id, payloads } => {
+            let id = WorkflowId::new(id.as_str())?;
+            let run = open(db, clock)?
+                .inspect(&id)?
+                .ok_or(EngineError::NotFound(id))?;
+            if cli.json {
+                write_json(out, &details_json(&run, *payloads))?;
+            } else {
+                write_details(out, &run, *payloads)?;
+                if !payloads {
+                    writeln!(err, "contents are hidden; --payloads shows them")?;
+                }
+            }
+        }
+        Command::Stats { db } => {
+            let counts = open(db, clock)?.count_runs()?;
+            if cli.json {
+                let rows = counts
+                    .iter()
+                    .map(|(name, state, n)| json!({"name": name, "state": state.as_str(), "runs": n}))
+                    .collect();
+                write_json(out, &rows)?;
+            } else {
+                let rows = counts
+                    .iter()
+                    .map(|(name, state, n)| vec![name.clone(), state.to_string(), n.to_string()]);
+                table(out, &["WORKFLOW", "STATE", "RUNS"], rows.collect())?;
+            }
+        }
+        Command::Cancel { db, ids } => {
+            let engine = open(db, clock)?;
+            let results = each(ids, |id| engine.cancel(id));
+            return report(cli.json, "cancelled", results, out, err);
+        }
+        Command::Retry { db, ids, all, name } => {
+            let engine = open(db, clock)?;
+            let results = if *all {
+                let failed = engine.run_ids(&RunFilter {
+                    state: Some(RunState::Failed),
+                    name: name.clone(),
+                    limit: usize::MAX,
+                })?;
+                failed
+                    .into_iter()
+                    .map(|id| (id.to_string(), engine.retry_failed(&id)))
+                    // Somebody else retried it in the meantime.
+                    .filter(|(_, r)| !matches!(r, Err(EngineError::NotFailed { .. })))
+                    .collect()
+            } else {
+                each(ids, |id| engine.retry_failed(id))
+            };
+            return report(cli.json, "queued again:", results, out, err);
+        }
+    }
+    Ok(EXIT_OK)
+}
+
+type Results = Vec<(String, EngineResult<()>)>;
+
+/// Do something to each run. One that fails doesn't stop the others.
+fn each(ids: &[String], act: impl Fn(&WorkflowId) -> EngineResult<()>) -> Results {
+    ids.iter()
+        .map(|id| {
+            (
+                id.clone(),
+                WorkflowId::new(id.as_str()).and_then(|w| act(&w)),
+            )
+        })
+        .collect()
+}
+
+fn report(
+    as_json: bool,
+    done: &str,
+    results: Results,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> Result<u8, Failure> {
+    let failed = results.iter().any(|(_, r)| r.is_err());
+    if as_json {
+        let rows = results
+            .iter()
+            .map(|(id, r)| match r {
+                Ok(()) => json!({"id": id, "ok": true}),
+                Err(e) => json!({"id": id, "ok": false, "error": e.to_string()}),
+            })
+            .collect();
+        write_json(out, &rows)?;
+    } else {
+        for (id, r) in &results {
+            match r {
+                Ok(()) => writeln!(out, "{done} {}", printable(id))?,
+                Err(e) => writeln!(err, "error: {}", printable(&e.to_string()))?,
+            }
+        }
+        if results.is_empty() {
+            writeln!(err, "no failed runs")?;
+        }
+    }
+    Ok(if failed { EXIT_FAILED } else { EXIT_OK })
+}
+
+// ------------------------------------------------------------------- text
+
+fn write_list(out: &mut dyn Write, runs: &[WorkflowInfo]) -> io::Result<()> {
+    let rows = runs.iter().map(|run| {
+        vec![
+            run.id.to_string(),
+            run.name.clone(),
+            run.state.to_string(),
+            utc(run.created_at_ms),
+            situation(run),
+        ]
+    });
+    let header = ["RUN", "WORKFLOW", "STATE", "CREATED", ""];
+    table(out, &header, rows.collect())
+}
+
+/// What a run is waiting for or held by, if anything.
+fn situation(run: &WorkflowInfo) -> String {
+    match (run.state, run.wake_at_ms, &run.lease_owner) {
+        (RunState::Sleeping, Some(at), _) => format!("until {}", utc(at)),
+        (RunState::Running, _, Some(owner)) => format!("on {owner}"),
+        (RunState::Ready, ..) if run.recoveries > 0 => {
+            format!("lost its worker {} times in a row", run.recoveries)
+        }
+        _ => String::new(),
+    }
+}
+
+fn write_details(out: &mut dyn Write, run: &RunDetails, payloads: bool) -> io::Result<()> {
+    let info = &run.info;
+    let state = format!("{} {}", info.state, situation(info));
+    let mut fields = vec![
+        ("run", info.id.to_string()),
+        ("workflow", info.name.clone()),
+        ("state", state.trim_end().to_owned()),
+        ("created", utc(info.created_at_ms)),
+        ("updated", utc(info.updated_at_ms)),
+        ("claims", info.attempt.to_string()),
+    ];
+    if let Some(input) = &run.input {
+        fields.push(("input", payload_text(input, payloads)));
+    }
+    match &info.outcome {
+        Some(Outcome::Ok(p)) => fields.push(("result", payload_text(p, payloads))),
+        Some(Outcome::Err(p)) => fields.push(("error", payload_text(p, payloads))),
+        None => {}
+    }
+    for (label, value) in fields {
+        writeln!(out, "{label:<9} {}", printable(&value))?;
+    }
+
+    let done = run.steps.iter().map(|s| {
+        let (state, payload) = match &s.outcome {
+            Outcome::Ok(p) => ("ok", p),
+            Outcome::Err(p) => ("failed", p),
+        };
+        vec![
+            s.pos.to_string(),
+            s.name.clone(),
+            state.to_owned(),
+            s.attempts.to_string(),
+            utc(s.finished_at_ms),
+            payload_text(payload, payloads),
+        ]
+    });
+    let retrying = run.retrying.iter().map(|s| {
+        vec![
+            s.pos.to_string(),
+            s.name.clone(),
+            "retrying".to_owned(),
+            s.failures.to_string(),
+            utc(s.failed_at_ms),
+            payload_text(&s.last_error, payloads),
+        ]
+    });
+    let rows: Vec<_> = done.chain(retrying).collect();
+    if rows.is_empty() {
+        return writeln!(out, "\nno steps recorded");
+    }
+    writeln!(out)?;
+    let header = ["STEP", "NAME", "RESULT", "TRIES", "AT", "CONTENT"];
+    table(out, &header, rows)
+}
+
+/// Payloads that the engine wrote itself hold no user data and are always
+/// explained. Of the others, only size and encoding unless `show`.
+fn payload_text(p: &Payload, show: bool) -> String {
+    let text = std::str::from_utf8(&p.bytes);
+    match (p.encoding.as_str(), text) {
+        (SLEEP_ENCODING, Ok(t)) if t.parse::<u64>().is_ok() => {
+            format!("slept until {}", utc(t.parse().unwrap_or(0)))
+        }
+        (RECOVERY_LIMIT_ENCODING, Ok(n)) if n.parse::<u64>().is_ok() => {
+            format!("given up: it lost its worker {n} times in a row")
+        }
+        (_, Ok(t)) if show => t.to_owned(),
+        (encoding, Err(_)) if show => format!("{encoding}, hex {}", text::hex(&p.bytes)),
+        (encoding, _) => format!("{} bytes, {encoding}", p.bytes.len()),
+    }
+}
+
+// ------------------------------------------------------------------- JSON
+
+fn write_json(out: &mut dyn Write, value: &Value) -> io::Result<()> {
+    writeln!(out, "{}", text::json_printable(&format!("{value:#}")))
+}
+
+fn run_json(run: &WorkflowInfo) -> Value {
+    json!({
+        "id": run.id.as_str(),
+        "name": run.name,
+        "state": run.state.as_str(),
+        "attempt": run.attempt,
+        "recoveries": run.recoveries,
+        "created_at_ms": run.created_at_ms,
+        "updated_at_ms": run.updated_at_ms,
+        "wake_at_ms": run.wake_at_ms,
+        "lease_owner": run.lease_owner,
+        "lease_expires_at_ms": run.lease_expires_at_ms,
+    })
+}
+
+fn details_json(run: &RunDetails, payloads: bool) -> Value {
+    let payload = |p: &Payload| payload_json(p, payloads);
+    let mut value = run_json(&run.info);
+    value["input"] = run.input.as_ref().map(payload).into();
+    value["outcome"] = run
+        .info
+        .outcome
+        .as_ref()
+        .map(|o| outcome_json(o, payloads))
+        .into();
+    value["steps"] = run
+        .steps
+        .iter()
+        .map(|s| {
+            json!({
+                "branch": s.pos.branch(),
+                "index": s.pos.index(),
+                "name": s.name,
+                "attempts": s.attempts,
+                "finished_at_ms": s.finished_at_ms,
+                "outcome": outcome_json(&s.outcome, payloads),
+            })
+        })
+        .collect();
+    value["retrying"] = run
+        .retrying
+        .iter()
+        .map(|s| {
+            json!({
+                "branch": s.pos.branch(),
+                "index": s.pos.index(),
+                "name": s.name,
+                "failures": s.failures,
+                "failed_at_ms": s.failed_at_ms,
+                "last_error": payload(&s.last_error),
+            })
+        })
+        .collect();
+    value
+}
+
+fn outcome_json(outcome: &Outcome, payloads: bool) -> Value {
+    let (ok, p) = match outcome {
+        Outcome::Ok(p) => (true, p),
+        Outcome::Err(p) => (false, p),
+    };
+    json!({"ok": ok, "payload": payload_json(p, payloads)})
+}
+
+/// Exactly one of `json`, `text` and `hex` is present when contents are shown.
+fn payload_json(p: &Payload, show: bool) -> Value {
+    let mut value = json!({"encoding": p.encoding, "bytes": p.bytes.len()});
+    let engine_made = [SLEEP_ENCODING, RECOVERY_LIMIT_ENCODING].contains(&p.encoding.as_str());
+    if show || engine_made {
+        if p.encoding == "json"
+            && let Ok(parsed) = serde_json::from_slice::<Value>(&p.bytes)
+        {
+            value["json"] = parsed;
+        } else if let Ok(t) = std::str::from_utf8(&p.bytes) {
+            value["text"] = t.into();
+        } else {
+            value["hex"] = text::hex(&p.bytes).into();
+        }
+    }
+    value
+}

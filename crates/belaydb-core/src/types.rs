@@ -149,6 +149,58 @@ impl WorkflowStatus {
     }
 }
 
+/// What a run is doing at a given moment, for people looking at it.
+///
+/// Derived from the stored status, lease and deadline together with the
+/// current time. It is never stored, so it can't contradict them (DECISIONS
+/// D29).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum RunState {
+    /// Waiting for a worker: new, woken up, given back, or left behind by a
+    /// worker whose lease expired.
+    Ready,
+    /// A worker holds a valid lease on it.
+    Running,
+    /// Suspended until a deadline: a durable sleep or a retry delay.
+    Sleeping,
+    /// Finished with an output.
+    Completed,
+    /// Finished with an error.
+    Failed,
+    /// Cancelled before finishing.
+    Cancelled,
+}
+
+impl RunState {
+    /// Every state, in the order of a run's life.
+    pub const ALL: [RunState; 6] = [
+        RunState::Ready,
+        RunState::Running,
+        RunState::Sleeping,
+        RunState::Completed,
+        RunState::Failed,
+        RunState::Cancelled,
+    ];
+
+    /// Lower-case name, such as `"ready"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RunState::Ready => "ready",
+            RunState::Running => "running",
+            RunState::Sleeping => "sleeping",
+            RunState::Completed => "completed",
+            RunState::Failed => "failed",
+            RunState::Cancelled => "cancelled",
+        }
+    }
+}
+
+impl std::fmt::Display for RunState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.pad(self.as_str())
+    }
+}
+
 /// How a step or workflow ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -213,6 +265,8 @@ pub struct WorkflowInfo {
     pub name: String,
     /// Current status.
     pub status: WorkflowStatus,
+    /// What it was doing when it was read.
+    pub state: RunState,
     /// Final outcome, once completed or failed.
     pub outcome: Option<Outcome>,
     /// Times claimed so far.
@@ -221,10 +275,69 @@ pub struct WorkflowInfo {
     pub lease_owner: Option<String>,
     /// Lease expiry, if leased.
     pub lease_expires_at_ms: Option<u64>,
+    /// Deadline of a suspended run (may have passed).
+    pub wake_at_ms: Option<u64>,
+    /// Times in a row it was taken over from a worker that vanished, without
+    /// progress in between.
+    pub recoveries: u32,
     /// Creation time, ms since epoch.
     pub created_at_ms: u64,
     /// Last change, ms since epoch.
     pub updated_at_ms: u64,
+}
+
+/// Which runs [`crate::Engine::list_runs`] returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunFilter {
+    /// Only runs in this state.
+    pub state: Option<RunState>,
+    /// Only runs of the workflow with this registered name.
+    pub name: Option<String>,
+    /// At most this many.
+    pub limit: usize,
+}
+
+/// One finished step of a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StepRecord {
+    /// Where in the run it was called.
+    pub pos: StepPos,
+    /// Step name.
+    pub name: String,
+    /// Recorded outcome.
+    pub outcome: Outcome,
+    /// Executions that reported a result, including failed ones.
+    pub attempts: u32,
+    /// When it was recorded, ms since epoch.
+    pub finished_at_ms: u64,
+}
+
+/// A step that failed and has retries left.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetryingStep {
+    /// Where in the run it was called.
+    pub pos: StepPos,
+    /// Step name.
+    pub name: String,
+    /// Failures so far.
+    pub failures: u32,
+    /// The most recent error.
+    pub last_error: Payload,
+    /// When it last failed, ms since epoch.
+    pub failed_at_ms: u64,
+}
+
+/// Everything stored about one run, read in one snapshot.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunDetails {
+    /// The run itself.
+    pub info: WorkflowInfo,
+    /// Its input.
+    pub input: Option<Payload>,
+    /// Finished steps, ordered by position.
+    pub steps: Vec<StepRecord>,
+    /// Steps waiting for a retry, ordered by position.
+    pub retrying: Vec<RetryingStep>,
 }
 
 /// How a failing step is retried (M4). Delays grow exponentially:

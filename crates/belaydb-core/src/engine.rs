@@ -26,8 +26,9 @@ use crate::clock::Clock;
 use crate::error::{EngineError, EngineResult};
 use crate::rng::{RandomSource, SplitMix64};
 use crate::types::{
-    FailOutcome, Lease, MAX_ID_LEN, Outcome, Payload, RetryPolicy, SleepOutcome, StartOutcome,
-    StepPos, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus,
+    FailOutcome, Lease, MAX_ID_LEN, Outcome, Payload, RetryPolicy, RetryingStep, RunDetails,
+    RunFilter, RunState, SleepOutcome, StartOutcome, StepPos, StepRecord, WorkerId, WorkflowId,
+    WorkflowInfo, WorkflowStatus,
 };
 
 /// Encoding tag of the checkpoint a durable sleep records. Its bytes are the
@@ -877,15 +878,9 @@ impl Engine {
 
     /// Current state of one run.
     pub fn get(&self, id: &WorkflowId) -> EngineResult<Option<WorkflowInfo>> {
+        let now = to_i64(self.clock.now_unix_ms());
         self.store
-            .read(|c| {
-                Ok(c.query_row(
-                    &format!("{INFO_SELECT} WHERE id = ?1"),
-                    params![id.as_str()],
-                    info_from_row,
-                )
-                .optional()?)
-            })?
+            .read(|c| Ok(select_info(c, id, now)?))?
             .transpose()
     }
 
@@ -895,33 +890,144 @@ impl Engine {
         status: Option<WorkflowStatus>,
         limit: usize,
     ) -> EngineResult<Vec<WorkflowInfo>> {
+        self.list_where(
+            "?1 IS NULL OR status = ?1",
+            status.map(WorkflowStatus::as_db),
+            None,
+            limit,
+        )
+    }
+
+    /// Runs, newest first, optionally filtered by state and name. For people
+    /// and tools, not for polling: it reads every run in the database.
+    pub fn list_runs(&self, filter: &RunFilter) -> EngineResult<Vec<WorkflowInfo>> {
+        self.list_where(
+            &format!("?1 IS NULL OR {STATE_AT} = ?1"),
+            filter.state.map(RunState::as_str),
+            filter.name.as_deref(),
+            filter.limit,
+        )
+    }
+
+    /// IDs of the runs that [`Engine::list_runs`] returns, without reading
+    /// their outputs: for acting on many runs at once.
+    pub fn run_ids(&self, filter: &RunFilter) -> EngineResult<Vec<WorkflowId>> {
+        let now = to_i64(self.clock.now_unix_ms());
+        let limit = i64::try_from(filter.limit).unwrap_or(i64::MAX);
+        let ids: Vec<String> = self.store.read(|c| {
+            let mut st = c.prepare(&format!(
+                "SELECT id FROM workflows
+                 WHERE (?1 IS NULL OR {STATE_AT} = ?1) AND (?2 IS NULL OR name = ?2)
+                 ORDER BY created_at_ms DESC, id DESC LIMIT ?3"
+            ))?;
+            let state = filter.state.map(RunState::as_str);
+            let ids = st
+                .query_map(params![state, filter.name, limit, now], |r| r.get(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(ids)
+        })?;
+        ids.into_iter().map(WorkflowId::new).collect()
+    }
+
+    /// `condition` may use `?1` (`value`) and `?4` (the current time).
+    fn list_where(
+        &self,
+        condition: &str,
+        value: Option<&str>,
+        name: Option<&str>,
+        limit: usize,
+    ) -> EngineResult<Vec<WorkflowInfo>> {
+        let now = to_i64(self.clock.now_unix_ms());
         let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let rows = self.store.read(|c| {
+            // The inner query picks the rows without touching their outputs.
+            // Sorting whole rows would read the output of every run there is.
             let mut st = c.prepare(&format!(
-                "{INFO_SELECT} WHERE (?1 IS NULL OR status = ?1)
-                 ORDER BY created_at_ms DESC, id DESC LIMIT ?2"
+                "{INFO_SELECT} WHERE rowid IN (
+                     SELECT rowid FROM workflows
+                     WHERE ({condition}) AND (?2 IS NULL OR name = ?2) AND ?4 IS NOT NULL
+                     ORDER BY created_at_ms DESC, id DESC LIMIT ?3)
+                 ORDER BY created_at_ms DESC, id DESC"
             ))?;
             let rows = st
-                .query_map(
-                    params![status.map(WorkflowStatus::as_db), limit],
-                    info_from_row,
-                )?
+                .query_map(params![value, name, limit, now], |r| info_from_row(r, now))?
                 .collect::<Result<Vec<_>, _>>()?;
             Ok(rows)
         })?;
         rows.into_iter().collect()
     }
 
+    /// How many runs there are of each workflow in each state, by name.
+    /// Reads every run, like [`Engine::list_runs`].
+    pub fn count_runs(&self) -> EngineResult<Vec<(String, RunState, u64)>> {
+        let now = to_i64(self.clock.now_unix_ms());
+        let rows: Vec<(String, String, i64)> = self.store.read(|c| {
+            let mut st = c.prepare(&format!(
+                "SELECT name, {STATE_AT} AS state, count(*) FROM workflows
+                 WHERE ?4 IS NOT NULL AND ?1 IS NULL AND ?2 IS NULL AND ?3 IS NULL
+                 GROUP BY name, state"
+            ))?;
+            let none: Option<&str> = None;
+            let rows = st
+                .query_map(params![none, none, none, now], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(rows)
+        })?;
+        let mut counts = rows
+            .into_iter()
+            .map(|(name, state, n)| {
+                let state = RunState::ALL
+                    .into_iter()
+                    .find(|s| s.as_str() == state)
+                    .ok_or_else(|| EngineError::Corrupt(format!("unknown state {state:?}")))?;
+                Ok((name, state, to_u64(n)))
+            })
+            .collect::<EngineResult<Vec<_>>>()?;
+        counts.sort();
+        Ok(counts)
+    }
+
     /// The recorded step history of a run, ordered by position: the main
     /// line first, then each parallel branch.
     pub fn history(&self, id: &WorkflowId) -> EngineResult<Vec<(StepPos, String, Outcome)>> {
-        type Row = (String, i64, String, String, Option<Vec<u8>>, Option<String>);
-        let rows: Vec<Row> = self.store.read(|c| {
-            let mut st = c.prepare(
-                "SELECT branch, idx, name, outcome, payload, encoding FROM steps
-                 WHERE workflow_id = ?1",
+        let steps = self.store.read(|c| Ok(select_steps(c, id)?))?;
+        Ok(steps_from_rows(steps)?
+            .into_iter()
+            .map(|s| (s.pos, s.name, s.outcome))
+            .collect())
+    }
+
+    /// Everything stored about one run, or `None` if it doesn't exist.
+    pub fn inspect(&self, id: &WorkflowId) -> EngineResult<Option<RunDetails>> {
+        type Input = (Option<Vec<u8>>, Option<String>);
+        type FailureRow = (
+            String,
+            i64,
+            String,
+            i64,
+            Option<Vec<u8>>,
+            Option<String>,
+            i64,
+        );
+        let now = to_i64(self.clock.now_unix_ms());
+        // One read, so that the parts belong together even while a worker is
+        // executing the run.
+        let found = self.store.read(|c| {
+            let Some(info) = select_info(c, id, now)? else {
+                return Ok(None);
+            };
+            let input: Input = c.query_row(
+                "SELECT input, input_encoding FROM workflows WHERE id = ?1",
+                params![id.as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )?;
-            let rows = st
+            let mut st = c.prepare(
+                "SELECT branch, idx, name, failures, last_error, last_error_encoding, updated_at_ms
+                 FROM step_failures WHERE workflow_id = ?1",
+            )?;
+            let failures = st
                 .query_map(params![id.as_str()], |r| {
                     Ok((
                         r.get(0)?,
@@ -930,42 +1036,149 @@ impl Engine {
                         r.get(3)?,
                         r.get(4)?,
                         r.get(5)?,
+                        r.get(6)?,
                     ))
                 })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(rows)
+                .collect::<Result<Vec<FailureRow>, _>>()?;
+            Ok(Some((info, input, select_steps(c, id)?, failures)))
         })?;
-        let mut steps = rows
+        let Some((info, (input, encoding), steps, failures)) = found else {
+            return Ok(None);
+        };
+        let mut retrying = failures
             .into_iter()
-            .map(|(branch, idx, name, kind, payload, encoding)| {
-                let payload = payload_from(payload, encoding)?
-                    .ok_or_else(|| EngineError::Corrupt("step without payload".into()))?;
-                let outcome = match kind.as_str() {
-                    "ok" => Outcome::Ok(payload),
-                    "err" => Outcome::Err(payload),
-                    other => {
-                        return Err(EngineError::Corrupt(format!("unknown outcome {other:?}")));
-                    }
-                };
-                let pos = StepPos::new(&branch, to_u32(idx, "step index")?)
-                    .map_err(|e| EngineError::Corrupt(e.to_string()))?;
-                Ok((pos, name, outcome))
+            .map(|(branch, idx, name, failures, bytes, encoding, at)| {
+                Ok(RetryingStep {
+                    pos: stored_pos(&branch, idx)?,
+                    name,
+                    failures: to_u32(failures, "failure count")?,
+                    last_error: payload_from(bytes, encoding)?
+                        .ok_or_else(|| EngineError::Corrupt("failure without error".into()))?,
+                    failed_at_ms: to_u64(at),
+                })
             })
             .collect::<EngineResult<Vec<_>>>()?;
-        // Sorted here, not in SQL: branch "10" comes after "2".
-        steps.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(steps)
+        retrying.sort_by(|a, b| a.pos.cmp(&b.pos));
+        Ok(Some(RunDetails {
+            info: info?,
+            input: payload_from(input, encoding)?,
+            steps: steps_from_rows(steps)?,
+            retrying,
+        }))
     }
 }
 
+type SqlResult<T> = belaydb_storage::rusqlite::Result<T>;
+
+fn select_info(
+    c: &Connection,
+    id: &WorkflowId,
+    now: i64,
+) -> SqlResult<Option<EngineResult<WorkflowInfo>>> {
+    c.query_row(
+        &format!("{INFO_SELECT} WHERE id = ?1"),
+        params![id.as_str()],
+        |r| info_from_row(r, now),
+    )
+    .optional()
+}
+
+struct StoredStep {
+    branch: String,
+    idx: i64,
+    name: String,
+    kind: String,
+    payload: Option<Vec<u8>>,
+    encoding: Option<String>,
+    attempts: i64,
+    finished_at: i64,
+}
+
+fn select_steps(c: &Connection, id: &WorkflowId) -> SqlResult<Vec<StoredStep>> {
+    let mut st = c.prepare(
+        "SELECT branch, idx, name, outcome, payload, encoding, attempts, finished_at_ms
+         FROM steps WHERE workflow_id = ?1",
+    )?;
+    st.query_map(params![id.as_str()], |r| {
+        Ok(StoredStep {
+            branch: r.get(0)?,
+            idx: r.get(1)?,
+            name: r.get(2)?,
+            kind: r.get(3)?,
+            payload: r.get(4)?,
+            encoding: r.get(5)?,
+            attempts: r.get(6)?,
+            finished_at: r.get(7)?,
+        })
+    })?
+    .collect()
+}
+
+fn steps_from_rows(rows: Vec<StoredStep>) -> EngineResult<Vec<StepRecord>> {
+    let mut steps = rows
+        .into_iter()
+        .map(|row| {
+            let payload = payload_from(row.payload, row.encoding)?
+                .ok_or_else(|| EngineError::Corrupt("step without payload".into()))?;
+            let outcome = match row.kind.as_str() {
+                "ok" => Outcome::Ok(payload),
+                "err" => Outcome::Err(payload),
+                other => {
+                    return Err(EngineError::Corrupt(format!("unknown outcome {other:?}")));
+                }
+            };
+            Ok(StepRecord {
+                pos: stored_pos(&row.branch, row.idx)?,
+                name: row.name,
+                outcome,
+                attempts: to_u32(row.attempts, "attempts")?,
+                finished_at_ms: to_u64(row.finished_at),
+            })
+        })
+        .collect::<EngineResult<Vec<_>>>()?;
+    // Sorted here, not in SQL: branch "10" comes after "2".
+    steps.sort_by(|a, b| a.pos.cmp(&b.pos));
+    Ok(steps)
+}
+
+fn stored_pos(branch: &str, idx: i64) -> EngineResult<StepPos> {
+    StepPos::new(branch, to_u32(idx, "step index")?)
+        .map_err(|e| EngineError::Corrupt(e.to_string()))
+}
+
 const INFO_SELECT: &str = "SELECT id, name, status, output, output_encoding, attempt, lease_owner,
-        lease_expires_at_ms, created_at_ms, updated_at_ms FROM workflows";
+        lease_expires_at_ms, created_at_ms, updated_at_ms, wake_at_ms, recoveries FROM workflows";
+
+/// [`RunState`] in SQL, with the current time as `?4`. Must agree with
+/// [`state_at`].
+const STATE_AT: &str = "CASE
+        WHEN status <> 'pending' THEN status
+        WHEN lease_expires_at_ms > ?4 THEN 'running'
+        WHEN wake_at_ms > ?4 THEN 'sleeping'
+        ELSE 'ready' END";
+
+fn state_at(
+    status: WorkflowStatus,
+    lease_expires_at: Option<i64>,
+    wake_at: Option<i64>,
+    now: i64,
+) -> RunState {
+    match status {
+        WorkflowStatus::Completed => RunState::Completed,
+        WorkflowStatus::Failed => RunState::Failed,
+        WorkflowStatus::Cancelled => RunState::Cancelled,
+        WorkflowStatus::Pending if lease_expires_at.is_some_and(|t| t > now) => RunState::Running,
+        WorkflowStatus::Pending if wake_at.is_some_and(|t| t > now) => RunState::Sleeping,
+        WorkflowStatus::Pending => RunState::Ready,
+    }
+}
 
 /// Row mapper that defers domain validation: SQLite errors surface through
 /// rusqlite, domain errors through the inner `EngineResult`.
 fn info_from_row(
     r: &belaydb_storage::rusqlite::Row<'_>,
-) -> belaydb_storage::rusqlite::Result<EngineResult<WorkflowInfo>> {
+    now: i64,
+) -> SqlResult<EngineResult<WorkflowInfo>> {
     let id: String = r.get(0)?;
     let name: String = r.get(1)?;
     let status: String = r.get(2)?;
@@ -976,6 +1189,8 @@ fn info_from_row(
     let lease_expires: Option<i64> = r.get(7)?;
     let created: i64 = r.get(8)?;
     let updated: i64 = r.get(9)?;
+    let wake_at: Option<i64> = r.get(10)?;
+    let recoveries: i64 = r.get(11)?;
     Ok((|| {
         let status = WorkflowStatus::from_db(&status)?;
         let payload = payload_from(output, output_encoding)?;
@@ -988,10 +1203,13 @@ fn info_from_row(
             id: WorkflowId::new(id)?,
             name,
             status,
+            state: state_at(status, lease_expires, wake_at, now),
             outcome,
             attempt: to_u32(attempt, "attempt")?,
             lease_owner,
             lease_expires_at_ms: lease_expires.map(to_u64),
+            wake_at_ms: wake_at.map(to_u64),
+            recoveries: to_u32(recoveries, "recoveries")?,
             created_at_ms: to_u64(created),
             updated_at_ms: to_u64(updated),
         })

@@ -595,6 +595,13 @@ fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")
 }
 
+/// Run the operator command line. `args` starts with the program name; returns
+/// the exit code. Writes to the process's stdout and stderr, not `sys.stdout`.
+#[pyfunction]
+fn cli_main(py: Python<'_>, args: Vec<std::ffi::OsString>) -> u8 {
+    py.detach(|| belaydb_cli::main(args))
+}
+
 /// Version of the SQLite library bundled into the engine.
 #[pyfunction]
 fn sqlite_version() -> &'static str {
@@ -624,6 +631,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(version, m)?)?;
     m.add_function(wrap_pyfunction!(sqlite_version, m)?)?;
     m.add_function(wrap_pyfunction!(random_worker_id, m)?)?;
+    m.add_function(wrap_pyfunction!(cli_main, m)?)?;
     m.add_function(wrap_pyfunction!(idempotency_key, m)?)?;
     m.add_class::<Engine>()?;
     m.add_class::<Lease>()?;

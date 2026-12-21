@@ -17,6 +17,7 @@ pub use engine::{Engine, EngineConfig, RECOVERY_LIMIT_ENCODING, SLEEP_ENCODING};
 pub use error::{EngineError, EngineResult};
 pub use rng::{RandomSource, SplitMix64};
 pub use types::{
-    FailOutcome, Lease, MAX_ID_LEN, Outcome, Payload, RetryPolicy, SleepOutcome, StartOutcome,
-    StepPos, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus, step_idempotency_key,
+    FailOutcome, Lease, MAX_ID_LEN, Outcome, Payload, RetryPolicy, RetryingStep, RunDetails,
+    RunFilter, RunState, SleepOutcome, StartOutcome, StepPos, StepRecord, WorkerId, WorkflowId,
+    WorkflowInfo, WorkflowStatus, step_idempotency_key,
 };

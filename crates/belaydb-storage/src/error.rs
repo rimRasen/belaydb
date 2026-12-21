@@ -59,6 +59,26 @@ pub enum StoreError {
         supported: i64,
     },
 
+    /// There is no file at the path, and [`crate::StoreConfig::must_exist`]
+    /// is set.
+    #[error("no database at {path}")]
+    NoDatabase {
+        /// The path that was tried.
+        path: PathBuf,
+    },
+
+    /// The database needs an upgrade, and
+    /// [`crate::StoreConfig::must_exist`] forbids it.
+    #[error(
+        "database schema version {found} is older than this build needs ({needed}); an application using a newer version upgrades it when it opens it"
+    )]
+    SchemaTooOld {
+        /// Version found in the file.
+        found: i64,
+        /// The version this build works with.
+        needed: i64,
+    },
+
     /// SQLite refused to switch to WAL mode.
     #[error("could not enable WAL journal mode (got {0:?})")]
     WalUnavailable(String),

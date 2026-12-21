@@ -40,6 +40,12 @@ pub struct StoreConfig {
     /// it back to zero. SQLite checkpoints on its own every 1000 pages but
     /// never shrinks the file, and can fall behind when readers overlap.
     pub max_wal_bytes: u64,
+    /// Open only a database that already exists at exactly this build's schema
+    /// version; never create or upgrade one. For tools that look at another
+    /// application's data: a mistyped path must not leave a new file behind,
+    /// and an upgrade would break the workers of an older version that may be
+    /// running on the file.
+    pub must_exist: bool,
 }
 
 impl StoreConfig {
@@ -53,6 +59,7 @@ impl StoreConfig {
             max_batch: 256,
             max_readers: 4,
             max_wal_bytes: 64 * 1024 * 1024,
+            must_exist: false,
         }
     }
 }

@@ -29,6 +29,7 @@ from belaydb._errors import (
     PayloadTooLargeError,
     StorageError,
 )
+from belaydb._log import emit, run_fields
 from belaydb._runtime import (
     JSON,
     RunContext,
@@ -45,8 +46,6 @@ from belaydb._runtime import (
 if TYPE_CHECKING:
     from belaydb._app import App, WorkflowDef
 
-log = logging.getLogger("belaydb")
-
 # Shortest idle wait, so a due-but-unclaimable run cannot make the loop spin.
 _MIN_WAIT = 0.005
 # Longest uninterrupted wait while a `stop` event is being watched.
@@ -56,16 +55,20 @@ _STOP_POLL = 0.05
 class _Outcome:
     """What to do with a run once its code has stopped executing."""
 
-    __slots__ = ("action", "data", "kind")
+    __slots__ = ("action", "data", "error_type", "kind")
 
-    def __init__(self, action: str, kind: str = "", data: bytes = b"") -> None:
+    def __init__(
+        self, action: str, kind: str = "", data: bytes = b"", error_type: str = ""
+    ) -> None:
         self.action = action  # "complete" | "suspended" | "abandon"
         self.kind = kind
         self.data = data
+        self.error_type = error_type
 
 
 def _failed(error_type: str, message: str) -> _Outcome:
-    return _Outcome("complete", "err", encode_json({"type": error_type, "message": message}))
+    payload = {"type": error_type, "message": message}
+    return _Outcome("complete", "err", encode_json(payload), error_type)
 
 
 def _interrupt_of(exc: BaseException) -> BaseException | None:
@@ -101,7 +104,15 @@ def _classify(ctx: RunContext, exc: BaseException | None, result: Any) -> _Outco
         return _Outcome("abandon")
     if isinstance(interrupt, _Diverged):
         # The run cannot make progress with this code (API.md section 6).
-        log.warning("run %s diverged from its history; failing it", ctx.workflow_id)
+        emit(
+            logging.WARNING,
+            "run_diverged",
+            "run %s diverged from its history: %s",
+            ctx.workflow_id,
+            interrupt.message,
+            **run_fields(ctx.lease),
+            error=interrupt.message,
+        )
         return _failed("DivergenceError", interrupt.message)
     if exc is None:
         try:
@@ -114,11 +125,17 @@ def _classify(ctx: RunContext, exc: BaseException | None, result: Any) -> _Outco
             return _failed(type(e).__name__, str(e))
     if isinstance(exc, Exception):
         payload = failure_payload(exc)
-        return _Outcome("complete", "err", encode_json(payload))
+        return _Outcome("complete", "err", encode_json(payload), type(exc).__name__)
     # KeyboardInterrupt, SystemExit, CancelledError...: not a workflow
     # failure. Give the run back so another worker can take it.
-    log.warning(
-        "run %s interrupted by %s; releasing it", ctx.workflow_id, type(exc).__name__
+    emit(
+        logging.WARNING,
+        "run_interrupted",
+        "run %s interrupted by %s; releasing it",
+        ctx.workflow_id,
+        type(exc).__name__,
+        **run_fields(ctx.lease),
+        error_type=type(exc).__name__,
     )
     ctx.release_on_exit = True
     return _Outcome("abandon")
@@ -199,7 +216,7 @@ class Worker:
     # ------------------------------------------------------------------ main
 
     def run(self) -> None:
-        log.debug("worker %s starting", self.worker_id)
+        self._emit(logging.INFO, "worker_started", "worker %s started", self.worker_id)
         self._renewer = threading.Thread(
             target=self._renew_loop, name=f"belaydb-renew-{self.worker_id[:8]}", daemon=True
         )
@@ -208,7 +225,10 @@ class Worker:
             self._main_loop()
         finally:
             self._finish_all()
-            log.debug("worker %s stopped", self.worker_id)
+            self._emit(logging.INFO, "worker_stopped", "worker %s stopped", self.worker_id)
+
+    def _emit(self, level: int, event: str, message: str, *args: Any, **fields: Any) -> None:
+        emit(level, event, message, *args, worker_id=self.worker_id, **fields)
 
     def _stopped(self) -> bool:
         return self.stop is not None and self.stop.is_set()
@@ -227,7 +247,13 @@ class Worker:
                     # (oldest-first claiming would otherwise starve ours).
                     leases = self.engine.claim(self.worker_id, free + len(self._skip_ids))
                 except StorageError as e:
-                    log.warning("claim failed (%s); retrying after poll_interval", e)
+                    self._emit(
+                        logging.WARNING,
+                        "claim_failed",
+                        "claim failed (%s); retrying after poll_interval",
+                        e,
+                        error=str(e),
+                    )
                     self._wait(self.poll_interval)
                     continue
                 for lease in leases:
@@ -253,7 +279,13 @@ class Worker:
             try:
                 wake = self.engine.next_wake_at()
             except StorageError as e:
-                log.warning("reading deadlines failed (%s); retrying after poll_interval", e)
+                self._emit(
+                    logging.WARNING,
+                    "claim_failed",
+                    "reading deadlines failed (%s); retrying after poll_interval",
+                    e,
+                    error=str(e),
+                )
                 self._wait(self.poll_interval)
                 continue
             if self.until_idle and executing == 0:
@@ -289,15 +321,26 @@ class Worker:
             # the run back at once and never execute it here.
             if lease.name not in self._skip_names:
                 self._skip_names.add(lease.name)
-                log.warning(
+                self._emit(
+                    logging.WARNING,
+                    "workflow_unknown",
                     "workflow %r is not defined in this App; leaving its runs to other workers",
                     lease.name,
+                    workflow=lease.name,
                 )
             self._skip_ids.add(lease.workflow_id)
             self._give_back(lease)
             return False
         ctx = RunContext(self.engine, lease, is_async=definition.is_async)
         ctx.stop_event = self.stop
+        emit(
+            logging.DEBUG,
+            "run_started",
+            "run %s started (attempt %d)",
+            lease.workflow_id,
+            lease.attempt,
+            **run_fields(lease),
+        )
         if definition.is_async:
             loop = self._ensure_loop()
             future = asyncio.run_coroutine_threadsafe(self._run_async(ctx, definition), loop)
@@ -313,7 +356,15 @@ class Worker:
         try:
             self.engine.release(lease)
         except BelayError as e:
-            log.warning("could not release run %s (%s)", lease.workflow_id, type(e).__name__)
+            emit(
+                logging.WARNING,
+                "release_failed",
+                "could not release run %s (%s)",
+                lease.workflow_id,
+                type(e).__name__,
+                **run_fields(lease),
+                error_type=type(e).__name__,
+            )
 
     def _done(self, ctx: RunContext) -> None:
         with self._lock:
@@ -358,7 +409,7 @@ class Worker:
         try:
             self._finish(ctx, exc, result)
         except BaseException:
-            log.exception("internal error finishing run %s", ctx.workflow_id)
+            self._internal_error(ctx)
 
     async def _run_async(self, ctx: RunContext, definition: WorkflowDef) -> None:
         _branch_var.set(ctx.main)
@@ -372,13 +423,27 @@ class Worker:
         try:
             await asyncio.to_thread(self._finish, ctx, exc, result)
         except BaseException:
-            log.exception("internal error finishing run %s", ctx.workflow_id)
+            self._internal_error(ctx)
+
+    def _internal_error(self, ctx: RunContext) -> None:
+        emit(
+            logging.ERROR,
+            "internal_error",
+            "internal error finishing run %s",
+            ctx.workflow_id,
+            exc_info=True,
+            **run_fields(ctx.lease),
+        )
 
     def _finish(self, ctx: RunContext, exc: BaseException | None, result: Any) -> None:
         # Calls the engine, so async runs do this in a thread.
         outcome = _classify(ctx, exc, result)
+        about = run_fields(ctx.lease)
+        run = ctx.workflow_id
         if outcome.action == "suspended":
-            return  # the engine already took the lease back
+            # The engine already took the lease back.
+            emit(logging.DEBUG, "run_suspended", "run %s suspended", run, **about)
+            return
         if outcome.action == "abandon" or ctx.abandoned.is_set():
             if ctx.release_on_exit and not ctx.abandoned.is_set():
                 try:
@@ -390,14 +455,25 @@ class Worker:
             try:
                 self.engine.complete(ctx.lease, outcome.kind, outcome.data, JSON)
             except PayloadTooLargeError as e:
-                failed = _failed(type(e).__name__, str(e))
-                self.engine.complete(ctx.lease, failed.kind, failed.data, JSON)
+                outcome = _failed(type(e).__name__, str(e))
+                self.engine.complete(ctx.lease, outcome.kind, outcome.data, JSON)
         except (LeaseLostError, NotFoundError):
-            log.info("lease lost before completing run %s; abandoned", ctx.workflow_id)
+            message = "lease lost before completing run %s; abandoned"
+            emit(logging.INFO, "lease_lost", message, run, **about)
         except StorageError as e:
-            log.warning("storage error completing run %s (%s); abandoned", ctx.workflow_id, e)
+            message = "storage error completing run %s (%s); abandoned"
+            emit(logging.WARNING, "storage_error", message, run, e, **about, error=str(e))
         except BelayError as e:
-            log.error("engine error completing run %s (%s); abandoned", ctx.workflow_id, e)
+            message = "engine error completing run %s (%s); abandoned"
+            emit(logging.ERROR, "engine_error", message, run, e, **about, error=str(e))
+        else:
+            # Only now: before the commit it would be a claim, not a fact.
+            if outcome.kind == "ok":
+                emit(logging.INFO, "run_completed", "run %s completed", run, **about)
+            else:
+                kind = outcome.error_type
+                message = "run %s failed (%s)"
+                emit(logging.WARNING, "run_failed", message, run, kind, **about, error_type=kind)
 
     # -------------------------------------------------------------- renewal
 
@@ -413,16 +489,30 @@ class Worker:
                     ctx.lease = self.engine.renew(ctx.lease)
                 except (LeaseLostError, NotFoundError):
                     if not ctx.dead:
-                        log.info("lease of run %s lost; abandoning it", ctx.workflow_id)
+                        emit(
+                            logging.INFO,
+                            "lease_lost",
+                            "lease of run %s lost; abandoning it",
+                            ctx.workflow_id,
+                            **run_fields(ctx.lease),
+                        )
                     ctx.abandoned.set()
                 except StorageError as e:
                     # Maybe transient (busy); the next renewal may succeed
                     # before the lease runs out.
-                    log.warning("lease renewal of run %s failed (%s)", ctx.workflow_id, e)
+                    self._renewal_failed(logging.WARNING, "storage_error", ctx, e)
                 except BelayError as e:
-                    log.error("lease renewal of run %s failed (%s)", ctx.workflow_id, e)
+                    self._renewal_failed(logging.ERROR, "engine_error", ctx, e)
+
+    def _renewal_failed(self, level: int, event: str, ctx: RunContext, e: BelayError) -> None:
+        message = "lease renewal of run %s failed (%s)"
+        about = run_fields(ctx.lease)
+        emit(level, event, message, ctx.workflow_id, e, **about, error=str(e))
 
     # ------------------------------------------------------------- shutdown
+
+    def _shutdown_error(self, message: str) -> None:
+        self._emit(logging.DEBUG, "shutdown_error", message, exc_info=True)
 
     def _finish_all(self) -> None:
         with self._lock:
@@ -440,13 +530,13 @@ class Worker:
             try:
                 asyncio.run_coroutine_threadsafe(_cancel_leftovers(), self._loop).result()
             except Exception:
-                log.debug("error cancelling leftover tasks", exc_info=True)
+                self._shutdown_error("error cancelling leftover tasks")
             try:
                 asyncio.run_coroutine_threadsafe(
                     self._loop.shutdown_default_executor(), self._loop
                 ).result()
             except Exception:
-                log.debug("error shutting down the async executor", exc_info=True)
+                self._shutdown_error("error shutting down the async executor")
             self._loop.call_soon_threadsafe(self._loop.stop)
             self._loop_thread.join()
             self._loop.close()
