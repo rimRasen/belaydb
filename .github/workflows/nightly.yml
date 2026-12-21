@@ -71,15 +71,17 @@ jobs:
         run: >
           cargo test --release -p belaydb-core --test engine -- --list
           | grep engine_matches_reference_model
-      # proptest picks new random cases every time, and prints the failing
-      # input and its seed ("cc ...").
+      # proptest prints the smallest failing input, but its own seed only for
+      # tests inside src/. So the seed is chosen here: the same
+      # PROPTEST_RNG_SEED and PROPTEST_CASES repeat the run.
       - name: Compare the engine with the reference model
         env:
           PROPTEST_CASES: ${{ inputs.model_cases || '25600' }}
           TMPDIR: /dev/shm
-        run: >
-          cargo test --release -p belaydb-core --test engine
-          engine_matches_reference_model -- --nocapture
+        run: |
+          export PROPTEST_RNG_SEED="$GITHUB_RUN_NUMBER"
+          echo "PROPTEST_RNG_SEED=$PROPTEST_RNG_SEED PROPTEST_CASES=$PROPTEST_CASES"
+          cargo test --release -p belaydb-core --test engine engine_matches_reference_model -- --nocapture
 
   corruption:
     name: damaged databases

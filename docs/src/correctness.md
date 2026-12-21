@@ -5,30 +5,38 @@ This page records what has been tested, how, what it found, and what it does
 test in the repository that anyone can rerun; numbers are from the CI run
 named next to them.
 
-## 1. Durability under process crash and power loss (storage layer)
+## 1. Durability under process crash and power loss
 
-**Claim tested:** guarantees G1 (durable start) and G3 (checkpoint
-durability) at the storage layer: once a write is acknowledged, it survives a
-crash.
+**Claim tested:** once `start_workflow`, `record_step` or `complete` has
+returned, its effect survives a crash: G1 (durable start), G3 (checkpoint
+durability), and that a completed run stays completed (G7).
 
-**Method.** A separate process (`crash-writer`) writes rows from four threads
-at once, so writes are grouped into shared transactions (group commit). It
-prints each row's id only after the engine acknowledged the write. The test
-kills it at a seeded random moment (SIGKILL / TerminateProcess), then checks
-that every printed id is in the database and that `PRAGMA integrity_check`
-passes.
+**Method.** A separate process (`crash-writer`) runs whole workflows through
+the engine from four threads at once, so writes are grouped into shared
+transactions (group commit). It prints one line per call, only after the call
+returned. The test kills it at a seeded random moment (SIGKILL /
+TerminateProcess), reopens the database, and checks that every printed start,
+step and completion is there with exactly the right bytes, and that
+`PRAGMA integrity_check` passes. The right bytes are computed by the test, not
+reported by the writer. The next process takes over the runs that the killed one
+left unfinished.
 
 | Fault | How it is simulated | Test | Result |
 |---|---|---|---|
-| Process crash | Kill the writer; the OS cache survives | `crash_loop.rs` (every CI run, Linux/macOS/Windows) | Every acknowledged write present; up to 200 kills and ~22,000 ids per run |
-| Power loss | Kill the writer, then [LazyFS](https://github.com/dsrhaslab/lazyfs) drops every write that was not fsynced (`lazyfs::clear-cache`) | `power_loss.rs` (`power-loss` workflow, Linux) | **93,169 acknowledged ids survived 100 simulated power cuts** with `synchronous=FULL` (CI run 50515570410, 2026-12-19) |
+| Process crash | Kill the writer; the OS cache survives | `crash_loop.rs` (every CI run, Linux/macOS/Windows) | 700 kills in three seeded runs on Windows: all 148,802 acknowledged calls intact |
+| Power loss | Kill the writer, then [LazyFS](https://github.com/dsrhaslab/lazyfs) drops every write that was not fsynced (`lazyfs::clear-cache`) | `power_loss.rs` (`power-loss` workflow, Linux) | **All 27,207 acknowledged calls** (6,339 starts, 14,872 steps, 5,996 completions) **intact after 100 simulated power cuts** with `synchronous=FULL` (CI run 50897994187, 2026-12-21) |
 
 **Negative control.** The same power-loss loop with `synchronous=NORMAL`,
-which does not fsync each commit, **must** lose writes; the workflow fails if
-it doesn't. In the run above it lost acknowledged writes in 29 of 30
-iterations (for example 178 of 1,393 in the first). This shows the harness
-can see lost writes, so the passing `FULL` result is evidence, not an
-artefact of a test that cannot fail.
+which does not fsync each commit, **must** lose calls; the workflow fails if
+it doesn't. In the run above it lost acknowledged calls in 30 of 30
+iterations. This shows the harness can see lost writes, so the passing `FULL`
+result is evidence, not an artefact of a test that cannot fail. Five bugs
+planted in the writer (acknowledging too early, or storing wrong bytes) were
+each caught as well.
+
+**Before 2026-12-21** these tests inserted rows through the storage layer and
+never called the engine. That version had 93,169 acknowledged writes survive
+100 power cuts (CI run 50515570410, 2026-12-19).
 
 **Not covered yet**, stated so nobody reads more into the result:
 
@@ -46,9 +54,9 @@ artefact of a test that cannot fail.
   first acknowledged write, so a power cut during open or the first migration
   was not exercised (the process-crash test does cover it).
 - **macOS and Windows** power loss. LazyFS is Linux only.
-- **The engine layer.** These tests write rows through the storage layer.
-  Engine-level faults (crashing workers, leases, clock jumps) are covered by
-  the deterministic simulator, which does not simulate power loss.
+- **Other engine calls.** Sleeps, retries, cancellation and parallel branches
+  are not part of the crash workload. They commit through the same writer, and
+  the simulator covers their logic, but it does not simulate power loss.
 
 **Rerun it.** Locally on Linux with LazyFS mounted (see the
 `power-loss` workflow for the exact setup):
@@ -117,6 +125,18 @@ them were not: random single operations almost never produce several crashes in
 a row, so the generator now also emits such sequences. The simulator, run on
 1,200 new seeds after the change, found no violation in 559,000 engine calls.
 
+**Damaged database files.** A seeded test (`corruption.rs`) damages a valid
+database (flipped bytes, overwritten ranges, truncation, lost or swapped pages)
+and then calls every engine operation. Each call must return a result or an
+error, never panic or hang. 30,000 damaged files on six seeds: 23,216 still
+opened, 92,650 calls returned an error, no panic, no hang. This does **not**
+show that damage is always noticed: SQLite has no page checksums, so a flipped
+byte inside a payload can be read back as a different value.
+
+**Nightly.** A scheduled workflow (`nightly.yml`) runs the simulator, the model
+test, the damaged-file test and the crash loop with many more cases, on seeds
+that change every night.
+
 **Not covered yet (sections 2 and 3):** power loss inside the simulator
 (planned: a fault-injecting SQLite file layer), messages (not built yet),
 wake-up latency after a deadline (depends on the SDK's polling, M5).
@@ -166,6 +186,6 @@ that failed before the fix; the reasons are in decisions D104 to D112.
 
 **Not covered yet:** the crash test averages only ~1.5 kills per run because
 the workflow finishes quickly; power loss through the Python layer (the
-power-loss test drives the storage layer directly); lease loss to another
+power-loss test drives the Rust engine); lease loss to another
 live worker mid-step is tested with a manual clock, not with two real
 processes.
