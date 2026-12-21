@@ -1,0 +1,52 @@
+# belaydb Python API: Errors, testing, helpers, out of scope
+
+Part of the contract in [`API.md`](../API.md); section numbers are global.
+
+## 8. Errors
+
+All public errors derive from `belaydb.BelayError(Exception)`.
+
+| Error | When |
+|---|---|
+| `StorageError` | Database failure; `.retryable: bool` (busy) |
+| `NotFoundError` | Unknown workflow id |
+| `AlreadyFinishedError` | Changing a run in a terminal state |
+| `WorkflowConflictError` | `start` with an existing id of another workflow |
+| `WorkflowFailedError` | `handle.result()` of a failed run; `.error_type`, `.message` |
+| `WorkflowCancelledError` | `handle.result()` of a cancelled run |
+| `StepError` | Inside a workflow: a step failed for good; `.step_name`, `.error_type`, `.message`, `.attempts` |
+| `DivergenceError` | Replay called a different step than the history has |
+| `NotInWorkflowError` | `sleep` outside a workflow |
+| `NotInStepError` | `idempotency_key()` outside a step |
+| `LeaseLostError` | Internal; only visible when using `_native` directly |
+
+`DurabilityWarning(UserWarning)` is the warning category of section 2.
+
+## 9. Testing support
+
+```python
+clock = belaydb.ManualClock(start_ms: int = 1_767_225_600_000)
+clock.advance(seconds: float) -> None
+clock.set(ms: int) -> None        # jump, e.g. backward
+clock.now_ms() -> int
+app = belaydb.App(path, clock=clock)
+```
+
+With a `ManualClock`, engine time (leases, deadlines) moves only when the test
+moves it. Real-time behaviour (lease renewal thread, `poll_interval`,
+`result(timeout=...)`) still uses real time. A `ManualClock` belongs to one
+`App`.
+
+## 10. Other helpers
+
+- `belaydb.idempotency_key() -> str`: inside a step, the stable key for this
+  step of this run (engine's `step_idempotency_key`). Same on every retry and
+  replay, different for every other step.
+- `belaydb.version()`, `belaydb.sqlite_version()`: as today.
+
+## 11. Not in v0.1
+
+Messages and signals, child workflows, queues, workflow versioning, cron,
+custom serializers. Calling a workflow function directly (not via
+`app.start`) inside another workflow is not supported in v0.1: it runs the
+function inline as plain code.

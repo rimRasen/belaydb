@@ -8,5 +8,6 @@
 - [Correctness report](correctness.md)
 - [Architecture](architecture.md)
 - [Storage design](storage.md)
+  - [Database schema](storage-schema.md)
 - [Comparison with other engines](comparison.md)
 - [Roadmap](roadmap.md)

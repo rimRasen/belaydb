@@ -207,7 +207,7 @@ def test_s7_sleep_in_async_workflow_raises_type_error(app):
 def test_s7_sleep_async_in_sync_workflow_raises_type_error(app):
     # A sync workflow cannot `await`. Whether the TypeError is raised by the
     # call itself or when the returned awaitable is driven is not specified,
-    # so accept either (see decisions/python-spec-tests-m5.md).
+    # so accept either (see decisions/agent-ST-python-spec-tests-m5.md).
     @app.workflow()
     def wf():
         try:

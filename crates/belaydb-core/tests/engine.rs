@@ -714,7 +714,7 @@ mod model {
     //!
     //! Covers G3, G6, G7, G10 (M2) and, since M4, G8: durable sleep, retries
     //! with backoff, timers, `next_wake_at` and wall-clock jumps in both
-    //! directions (decisions/model-m4.md).
+    //! directions (decisions/agent-MM-model-test-m4.md).
 
     use super::*;
     use belaydb_core::SLEEP_ENCODING;

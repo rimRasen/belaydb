@@ -11,7 +11,8 @@ Start with:
 - `spec/guarantees.md`: the promises the engine makes. Changes there are the
   most important changes in the project.
 - `PROGRESS.md`: what is done and what is next.
-- `DECISIONS.md`: past decisions, with reasons and rejected alternatives.
+- `DECISIONS.md`: index of past decisions (in `decisions/`), with reasons and
+  rejected alternatives.
 - `docs/`: the documentation book (`mdbook build docs` or `mdbook serve docs`).
 
 ## Building and testing
@@ -74,7 +75,8 @@ the book):
   reason is not obvious, especially for durability and ordering decisions.
 
 **Decisions.** If your change makes a design or process decision, add an
-entry to `DECISIONS.md`: what, why, and what was rejected.
+entry to the newest `decisions/D…` file (rules in `DECISIONS.md`): what, why,
+and what was rejected.
 
 ## Workflow
 
