@@ -20,6 +20,8 @@ A durable execution engine that runs *inside* your app on a single SQLite file, 
 
 **Our wedge:** the first SQLite engine that treats *single-machine production* as the target and publishes evidence: a written guarantees spec, a deterministic simulator, power-loss tests, and a Jepsen-style correctness report. One Rust core means every language gets the same tested behaviour.
 
+**Correction (2026-12-21, D133).** Closer research showed that part of this is wrong. We are not the first to aim SQLite at production on one machine: OpenWorkflow (TypeScript) says the same of itself. Some small engines do test crashes (duroxide restarts on a SQLite file and has TLA+ models; tool-journal kills processes), and so do Temporal, DBOS and Restate. What we found in none of the small SQLite engines is power-loss testing. The wedge is therefore the evidence, above all under power loss, and not the target. Facts with sources: `docs/src/comparison.md`.
+
 **Honest threat:** DBOS could declare SQLite production-ready. Our defence is the correctness evidence and a multi-language single core, both of which take them real work to match.
 
 ## 3. Goals and non-goals

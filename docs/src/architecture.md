@@ -32,9 +32,10 @@ the saved outcome instead of executing. Only steps without a checkpoint
 actually run.
 
 The alternative, event-sourced replay as in Temporal, records every event
-and rebuilds state by replaying it; it needs a determinism sandbox in every
-language. Memoization was chosen because it is simpler and works the same in
-every binding. Its cost is that workflow code must call steps in a
+and rebuilds state by replaying it. That puts stricter rules on workflow code,
+which each SDK has to teach or enforce (Temporal's Python SDK runs workflows in
+a sandbox for this). Memoization was chosen because it is simpler and works the
+same in every binding. Its cost is that workflow code must call steps in a
 deterministic order. Each checkpoint therefore stores the step's *name*, and
 a name mismatch on resume raises a divergence error (guarantee G10).
 
