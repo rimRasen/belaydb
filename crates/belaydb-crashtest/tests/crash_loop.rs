@@ -1,38 +1,59 @@
-//! Real-process crash loop for the storage layer.
+//! Real-process crash loop for the engine.
 //!
-//! Checks the durability half of G1 (durable start) and G3 (checkpoint
-//! durability) at the storage level: once `Store::write` has acknowledged a
-//! write, that write survives the writing process being killed at an
-//! arbitrary moment, including in the middle of a group commit, during open
-//! or during the first migration.
+//! Checks the durability half of G1 (durable start), G3 (checkpoint
+//! durability) and G7 (a completed run stays completed) at the level the
+//! guarantees are stated: `crash-writer` runs workflows through `Engine` and
+//! is killed at an arbitrary moment, including in the middle of a group
+//! commit, during open or during the first migration. After that, for every
+//! call that had returned:
 //!
-//! Scope: this covers **process crashes only** (SIGKILL on Unix,
-//! `TerminateProcess` on Windows). The OS page cache survives such a kill, so
-//! this does not show that data reaches the disk. Power loss and torn or
-//! reordered writes need a fault-injecting file system (LazyFS, PLAN.md §9)
-//! and are tested in `power_loss.rs`.
+//! - `start_workflow`: the run exists, with its name and input;
+//! - `record_step`: the history holds exactly the recorded bytes there;
+//! - `complete`: the run is completed with exactly that output;
+//!
+//! and `PRAGMA integrity_check` passes. Runs left behind by a killed process
+//! are taken over by a later one once their lease expires, so replay from
+//! recorded steps is exercised too, and no step or completion may ever be
+//! accepted twice.
+//!
+//! Not covered here:
+//! - **Power loss.** The OS page cache survives a killed process (SIGKILL on
+//!   Unix, `TerminateProcess` on Windows), so this does not show that data
+//!   reaches the disk. That needs a fault-injecting file system and is tested
+//!   in `power_loss.rs`.
+//! - `sleep`, `fail_step`, `cancel`, `retry_failed`, parallel branches and
+//!   several processes at once. The simulator covers sleeps, retries and
+//!   cancellation, but with simulated crashes (`belaydb-sim`).
 //!
 //! Environment:
-//! - `CRASHTEST_SEED`: seed to replay a run (printed on failure).
+//! - `CRASHTEST_SEED`: seed to replay a run (printed at the start and on
+//!   failure). It fixes how long each process runs, not the exact instruction
+//!   the kill lands on.
 //! - `CRASHTEST_ITERATIONS`: number of kill/restart cycles (default 15).
 
 #![allow(missing_docs)]
 
 mod common;
 
-use std::collections::BTreeSet;
-
 use belaydb_core::{RandomSource, SplitMix64};
-use common::{IDS_PER_RUN, Sync, env_u64, run_once, seed, verify};
+use belaydb_crashtest::Ack;
+use belaydb_storage::{Store, StoreConfig};
+use common::{
+    Acked, Counts, Sync, env_u64, first_run, is_resumed, run_once, seed, summarize, verify,
+};
 
 const DEFAULT_ITERATIONS: u64 = 15;
-const MIN_RUN_MS: u64 = 20;
+/// Short enough that some processes die while opening the database.
+const MIN_RUN_MS: u64 = 1;
 const MAX_RUN_MS: u64 = 300;
+/// Then start over with an empty database. This keeps a long run linear, and
+/// lets kills land in the creation of the database again and again.
+const KILLS_PER_DATABASE: u64 = 50;
 
-/// G1, G3: every write acknowledged before a process kill is present after
-/// reopening, and the database passes `PRAGMA integrity_check`.
+/// G1, G3, G7: every start, step and completion acknowledged before a process
+/// kill is intact after reopening.
 #[test]
-fn g1_g3_acknowledged_writes_survive_process_kill() {
+fn g1_g3_g7_acknowledged_calls_survive_process_kill() {
     let seed = seed("CRASHTEST_SEED");
     let iterations = env_u64("CRASHTEST_ITERATIONS").unwrap_or(DEFAULT_ITERATIONS);
     // Printed up front too, so a hang (e.g. a stuck child) can be replayed.
@@ -42,52 +63,124 @@ fn g1_g3_acknowledged_writes_survive_process_kill() {
     }
 }
 
+/// The checks themselves must notice a lost or altered call, or the test above
+/// proves nothing: a process kill alone never loses a commit, so nothing else
+/// would show that. (`power_loss.rs` has its own negative control.)
+#[test]
+fn checker_notices_lost_and_altered_calls() {
+    let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+    let db = dir.path().join("checker.db");
+    let mut acked = Acked::default();
+    // A few tries, so that a slow machine still gets past start-up.
+    for i in 0..20 {
+        let acks = run_once(&db, first_run(i), 300, Sync::Full).unwrap_or_else(|e| panic!("{e}"));
+        for ack in acks {
+            assert!(acked.insert(ack), "{ack} acknowledged twice");
+        }
+        if acked.newest_completed().is_some() {
+            break;
+        }
+    }
+    let run = acked
+        .newest_completed()
+        .unwrap_or_else(|| panic!("no run was completed"));
+    let id = format!("w{run}");
+    let sql = |statement: &str| {
+        let store = Store::open(StoreConfig::new(&db)).unwrap_or_else(|e| panic!("{e}"));
+        let (statement, id) = (statement.to_owned(), id.clone());
+        let changed = store.write(move |c| Ok(c.execute(&statement, [id])?));
+        assert_eq!(changed.unwrap_or_else(|e| panic!("{e}")), 1);
+    };
+
+    assert_eq!(verify(&db, &acked), Ok(vec![]));
+
+    sql(
+        "UPDATE workflows SET status = 'pending', output = NULL, output_encoding = NULL
+         WHERE id = ?1",
+    );
+    assert_eq!(verify(&db, &acked), Ok(vec![Ack::Completed(run)]));
+    sql("DELETE FROM steps WHERE workflow_id = ?1 AND idx = 0");
+    assert_eq!(
+        verify(&db, &acked),
+        Ok(vec![Ack::Step(run, 0), Ack::Completed(run)])
+    );
+    // A reported loss is not reported again.
+    acked.forget(Ack::Step(run, 0));
+    acked.forget(Ack::Completed(run));
+    assert_eq!(verify(&db, &acked), Ok(vec![]));
+
+    sql("UPDATE workflows SET input = x'00' WHERE id = ?1");
+    assert!(verify(&db, &acked).is_err_and(|e| e.contains(&id)));
+    sql("DELETE FROM workflows WHERE id = ?1");
+    let missing = verify(&db, &acked).unwrap_or_else(|e| panic!("{e}"));
+    assert!(missing.contains(&Ack::Started(run)), "{missing:?}");
+}
+
+#[derive(Debug, Default)]
+struct Totals {
+    acked: Counts,
+    /// Steps and completions of runs that an earlier, killed process started.
+    resumed: u64,
+    /// Processes killed before acknowledging anything (still starting up or
+    /// opening). Useful coverage of crash-during-open, but if every process
+    /// is like that the test proves nothing, so it is reported and checked.
+    silent: u64,
+}
+
 fn run(seed: u64, iterations: u64) -> Result<(), String> {
-    let dir = tempfile::tempdir().map_err(|e| format!("tempdir: {e}"))?;
-    let db = dir.path().join("crash.db");
     let mut rng = SplitMix64::from_seed(seed);
-
-    let mut acked = BTreeSet::new();
-    let mut kills = 0u64;
-    // Runs killed before acknowledging anything (still starting up or
-    // opening). Useful coverage of crash-during-open, but if every run is
-    // like that the test proves nothing, so it is reported and checked.
-    let mut silent_runs = 0u64;
-    for i in 0..iterations {
-        let run_ms = MIN_RUN_MS + rng.next_below(MAX_RUN_MS - MIN_RUN_MS + 1);
-        let start_id = (i + 1) * IDS_PER_RUN;
-        let ids = run_once(&db, start_id, run_ms, Sync::Full)
-            .map_err(|e| format!("iteration {i}: {e}"))?;
-        if ids.is_empty() {
-            silent_runs += 1;
-        }
-        for id in ids {
-            if !acked.insert(id.clone()) {
-                return Err(format!("iteration {i}: id {id} acknowledged twice"));
-            }
-        }
-        kills += 1;
+    let mut totals = Totals::default();
+    let mut done = 0;
+    while done < iterations {
+        let kills = KILLS_PER_DATABASE.min(iterations - done);
+        crash_one_database(&mut rng, kills, &mut totals)
+            .map_err(|e| format!("database created at iteration {done}: {e}"))?;
+        done += kills;
     }
 
-    if acked.is_empty() {
+    if !totals.acked.all_kinds() {
         return Err(format!(
-            "no write was acknowledged in {kills} runs; the harness tested nothing"
-        ));
-    }
-
-    let missing = verify(&db, &acked)?;
-    if !missing.is_empty() {
-        let sample: Vec<_> = missing.iter().take(10).collect();
-        return Err(format!(
-            "{} of {} acknowledged ids missing after {kills} kills (first: {sample:?})",
-            missing.len(),
-            acked.len()
+            "not every kind of call was acknowledged in {iterations} runs ({}); \
+             the harness did not test them",
+            totals.acked
         ));
     }
     eprintln!(
-        "crash loop: ok, {} acknowledged ids all present after {kills} kills \
-         ({silent_runs} runs killed before their first ack) (seed={seed})",
-        acked.len()
+        "crash loop: ok, all acknowledged calls intact after {iterations} kills: {} \
+         ({} of them on runs left by a killed process; {} processes killed before their \
+         first ack) (seed={seed})",
+        totals.acked, totals.resumed, totals.silent
     );
+    Ok(())
+}
+
+fn crash_one_database(rng: &mut SplitMix64, kills: u64, totals: &mut Totals) -> Result<(), String> {
+    let dir = tempfile::tempdir().map_err(|e| format!("tempdir: {e}"))?;
+    let db = dir.path().join("crash.db");
+    let mut acked = Acked::default();
+    for i in 0..kills {
+        let run_ms = MIN_RUN_MS + rng.next_below(MAX_RUN_MS - MIN_RUN_MS + 1);
+        let first = first_run(i);
+        let acks =
+            run_once(&db, first, run_ms, Sync::Full).map_err(|e| format!("kill {i}: {e}"))?;
+        totals.silent += u64::from(acks.is_empty());
+        for ack in acks {
+            if !acked.insert(ack) {
+                return Err(format!("kill {i}: \"{ack}\" acknowledged twice"));
+            }
+            totals.acked.add(ack);
+            totals.resumed += u64::from(is_resumed(ack, first));
+        }
+    }
+
+    // Once per database is enough: a lost call is either still missing at the
+    // end, or a later process did the work again and it was acknowledged twice.
+    let missing = verify(&db, &acked)?;
+    if !missing.is_empty() {
+        return Err(format!(
+            "acknowledged calls lost within {kills} kills: {}",
+            summarize(&missing)
+        ));
+    }
     Ok(())
 }

@@ -108,6 +108,15 @@ planted in the model one at a time (including "claim treats a timer due
 exactly now as not due", "a retry keeps the lease" and "complete keeps the
 timer") were each caught within 500 cases.
 
+**Result (2026-12-21, schema v4):** the model now also covers the recovery
+limit and retrying failed runs: 2,000 random cases with no disagreement. Five
+bugs planted in the *engine* one at a time (limit off by one, progress not
+resetting the count in two places, a retry that keeps the failed step, a lookup
+that ignores a step waiting for its retry) were each caught. At first three of
+them were not: random single operations almost never produce several crashes in
+a row, so the generator now also emits such sequences. The simulator, run on
+1,200 new seeds after the change, found no violation in 559,000 engine calls.
+
 **Not covered yet (sections 2 and 3):** power loss inside the simulator
 (planned: a fault-injecting SQLite file layer), messages (not built yet),
 wake-up latency after a deadline (depends on the SDK's polling, M5).
@@ -148,6 +157,12 @@ regression test that failed before the fix:
 The lesson: the acceptance tests were written from the spec, and the spec did
 not mention parallel branches. The simulator drives the Rust engine, not the
 Python worker, so it could not see either bug.
+
+**The review's other findings (2026-12-21)** were smaller: a foreign database
+changed before it was refused, no limit on recoveries, a wrong step run before
+its divergence was reported, dropped steps not detected, a worker that stopped
+on one failed read, and polling that scanned every pending run. Each has a test
+that failed before the fix; the reasons are in decisions D104 to D112.
 
 **Not covered yet:** the crash test averages only ~1.5 kills per run because
 the workflow finishes quickly; power loss through the Python layer (the

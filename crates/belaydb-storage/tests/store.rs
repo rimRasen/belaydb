@@ -360,3 +360,106 @@ mod properties {
         }
     }
 }
+
+/// Refusing a file must not change it. Switching another application's
+/// database to WAL would persist in its header and could break that
+/// application, for example on a network share or a read-only mount.
+#[test]
+fn refused_databases_are_left_byte_for_byte_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let newer = format!(
+        "PRAGMA application_id = {APPLICATION_ID}; PRAGMA user_version = {};
+         CREATE TABLE t (x);",
+        SCHEMA_VERSION + 1
+    );
+    for (name, sql) in [
+        (
+            "unmarked.db",
+            "CREATE TABLE customers (id INTEGER PRIMARY KEY)",
+        ),
+        (
+            "marked.db",
+            "PRAGMA application_id = 1234; CREATE TABLE t (x);",
+        ),
+        ("newer.db", newer.as_str()),
+    ] {
+        let path = dir.path().join(name);
+        Connection::open(&path).unwrap().execute_batch(sql).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(Store::open(StoreConfig::new(&path)).is_err(), "{name}");
+        assert!(
+            before == std::fs::read(&path).unwrap(),
+            "{name} was modified by a refused open"
+        );
+    }
+}
+
+/// Same for a database another application already keeps in WAL mode: its
+/// `-wal` file must not be checkpointed away by our refused open.
+#[test]
+fn refused_wal_database_keeps_its_wal_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("other.db");
+    let wal = dir.path().join("other.db-wal");
+    let other = Connection::open(&path).unwrap();
+    other
+        .execute_batch("PRAGMA journal_mode = WAL; CREATE TABLE t (x); INSERT INTO t VALUES (1);")
+        .unwrap();
+    // A crashed application leaves its WAL behind; copy that state.
+    let crashed = dir.path().join("crashed.db");
+    let crashed_wal = dir.path().join("crashed.db-wal");
+    std::fs::copy(&path, &crashed).unwrap();
+    std::fs::copy(&wal, &crashed_wal).unwrap();
+    let before = std::fs::read(&crashed_wal).unwrap();
+    assert!(!before.is_empty());
+    assert!(matches!(
+        Store::open(StoreConfig::new(&crashed)),
+        Err(StoreError::ForeignDatabase { .. })
+    ));
+    assert!(before == std::fs::read(&crashed_wal).unwrap_or_default());
+}
+
+/// The WAL is cut back once it passes its limit, also after a long-running
+/// reader had kept it from being reused.
+#[test]
+fn wal_file_is_cut_back_after_a_slow_reader() {
+    const LIMIT: u64 = 256 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let mut config = StoreConfig::new(&path);
+    config.max_wal_bytes = LIMIT;
+    config.synchronous = Synchronous::Normal; // speed; the WAL logic is the same
+    let store = Store::open(config).unwrap();
+    let write = |i: usize| {
+        store
+            .write(move |c| {
+                c.execute(
+                    "INSERT INTO workflows (id, name, status, input, input_encoding, created_at_ms, updated_at_ms)
+                     VALUES (?1, 'wf', 'pending', zeroblob(16384), 'raw', 0, 0)",
+                    params![format!("w{i}")],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    };
+    write(0);
+
+    // Another program with an open read transaction.
+    let reader = Connection::open(&path).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let seen: i64 = reader
+        .query_row("SELECT count(*) FROM workflows", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(seen, 1);
+    (1..100).for_each(write);
+    assert!(store.wal_bytes() > 4 * LIMIT, "{}", store.wal_bytes());
+    assert_eq!(store.stats().wal_truncations, 0);
+
+    reader.execute_batch("COMMIT").unwrap();
+    (100..200).for_each(write);
+    // The writer truncates after answering, so give it one more round trip.
+    store.write(|_| Ok(())).unwrap();
+    assert!(store.stats().wal_truncations > 0);
+    assert!(store.wal_bytes() < 2 * LIMIT, "{}", store.wal_bytes());
+    assert_eq!(workflow_ids(&store).len(), 200);
+}

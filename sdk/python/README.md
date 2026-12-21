@@ -1,14 +1,11 @@
 # Python SDK
 
-Status: packaging scaffold. The real API (decorator API `@workflow` / `@step`,
-asyncio support) arrives in milestone M5; see PLAN.md §7 and §10. Today the
-package exposes two functions that prove the Rust → wheel → Python pipeline:
+Durable workflows for Python, stored in one SQLite file. Pre-alpha: it works
+and is tested, but nothing is on PyPI yet.
 
-```python
-import belaydb
-belaydb.version()         # version of the native extension, e.g. "0.0.0"
-belaydb.sqlite_version()  # SQLite bundled into the engine, e.g. "3.55.0"
-```
+- Guide: [`docs/src/python.md`](../../docs/src/python.md)
+- API contract: [`API.md`](API.md)
+- Runnable examples: [`examples/`](examples/)
 
 ## Layout
 

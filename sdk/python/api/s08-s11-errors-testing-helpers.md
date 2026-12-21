@@ -14,13 +14,19 @@ All public errors derive from `belaydb.BelayError(Exception)`.
 | `WorkflowConflictError` | `start` with an existing id of another workflow |
 | `WorkflowFailedError` | `handle.result()` of a failed run; `.error_type`, `.message` |
 | `WorkflowCancelledError` | `handle.result()` of a cancelled run |
+| `NotFailedError` | `handle.retry()` of a run that is not failed |
+| `PayloadTooLargeError` | Input, step result or workflow result over `max_payload_bytes` |
 | `StepError` | Inside a workflow: a step failed for good; `.step_name`, `.error_type`, `.message`, `.attempts` |
-| `DivergenceError` | Replay called a different step than the history has |
+| `DivergenceError` | Replay called a different step than the history has, or fewer |
 | `NotInWorkflowError` | `sleep` outside a workflow |
 | `NotInStepError` | `idempotency_key()` outside a step |
 | `LeaseLostError` | Internal; only visible when using `_native` directly |
 
-`DurabilityWarning(UserWarning)` is the warning category of section 2.
+`.error_type` of a `WorkflowFailedError` can also be `"RecoveryLimitError"`
+(section 2, `max_recoveries`); there is no exception class of that name.
+
+Warning categories, both `UserWarning`s: `DurabilityWarning` (section 2) and
+`InputMismatchWarning` (section 4).
 
 ## 9. Testing support
 

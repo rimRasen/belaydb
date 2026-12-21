@@ -1,9 +1,8 @@
 # Python quickstart
 
-> **Status: pre-alpha.** The Python SDK is being built in milestone M5. There
-> is no release on PyPI yet and the API may still change. The contract this
-> page describes is `sdk/python/API.md` (v0.1); where they disagree, that
-> file wins.
+> **Status: pre-alpha.** The SDK works and is tested, but there is no release
+> on PyPI yet and the API may still change. The contract this page describes
+> is `sdk/python/API.md` (v0.1); where they disagree, that file wins.
 
 ## Install (from source)
 
@@ -90,8 +89,10 @@ same input and step results. Anything that could change between runs (the
 clock, randomness, files, the network) belongs inside a step, so its value is
 saved and replayed. If a replay calls a different step than the history has,
 the engine detects it (a divergence) and fails the run instead of returning
-the wrong result. Renaming a step therefore breaks runs that already
-recorded it.
+the wrong result. The same happens if the workflow returns without calling
+steps that its history has. Renaming or removing a step therefore breaks runs
+that already recorded it; put the old code back and call `handle.retry()` to
+continue them.
 
 **Suspension.** `belaydb.sleep(seconds)` saves a deadline and *suspends* the
 run: the worker stops executing it and moves on to other work. Nothing waits
@@ -118,6 +119,16 @@ saved when the process died runs again on recovery. If the step talks to an
 external system, pass `belaydb.idempotency_key()` (stable for this step of
 this run, across retries and replays) so that system can ignore duplicates.
 
+**Steps that take their process down.** A step that runs out of memory or
+crashes the interpreter never reports a failure, so `retry=` can't limit it.
+Instead, a run whose worker disappears 20 times in a row without finishing a
+step fails with the error type `RecoveryLimitError` (`App(max_recoveries=)`).
+
+**Size limit.** Inputs and results are limited to 2 MiB of JSON each
+(`App(max_payload_bytes=)`); larger ones raise `belaydb.PayloadTooLargeError`.
+Every value is read again on each replay, so store large data elsewhere and
+pass its path or key.
+
 **Timeouts.** `timeout=` works on `async def` steps only: the step is
 cancelled and the failure has the error type `TimeoutError`, which counts
 against the retry policy. On a plain `def` step it is refused when you
@@ -134,12 +145,15 @@ handle.status()        # "pending", "completed", "failed" or "cancelled"
 handle.result(timeout=60)   # waits; raises WorkflowFailedError / WorkflowCancelledError
 handle.history()       # saved steps: StepRecord(index, name, ok, value)
 handle.cancel()
+handle.retry()         # run a failed run again, from where it failed
 app.handle("order-o-42")    # a handle for an existing run
 ```
 
 `app.start` only records the run; a worker executes it. Starting an id that
 already exists does not start a second run: you get a handle to the existing
 one (or `WorkflowConflictError` if that id belongs to a different workflow).
+If the arguments differ from the first start, they are ignored and you get a
+`belaydb.InputMismatchWarning`.
 Leave `workflow_id` out to get a random one.
 
 ## Workers
@@ -158,6 +172,10 @@ the worker. Several workers, in one process or several, can share one
 database file. While a run executes, its lease is renewed in the background;
 if a worker dies, another one takes the run over once the lease
 (`App(lease_seconds=30)`) expires.
+
+Open the `App` in each process. One that was opened before a `fork()`
+(`multiprocessing` on Linux before Python 3.14, `gunicorn --preload`) raises
+`belaydb.StorageError` in the child.
 
 `until_idle=True` returns when nothing is runnable and nothing is executing,
 even if some runs are sleeping until later. It is meant for scripts and tests.
@@ -239,7 +257,9 @@ Every public error derives from `belaydb.BelayError`: `StorageError`,
 `NotFoundError`, `AlreadyFinishedError`, `WorkflowConflictError`,
 `WorkflowFailedError`, `WorkflowCancelledError`, `StepError`,
 `DivergenceError`, `NotInWorkflowError` (sleep outside a workflow),
-`NotInStepError` (`idempotency_key()` outside a step) and `LeaseLostError`.
+`NotInStepError` (`idempotency_key()` outside a step), `NotFailedError`
+(`retry()` of a run that has not failed), `PayloadTooLargeError` and
+`LeaseLostError`.
 
 ## Current limitations (v0.1)
 

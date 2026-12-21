@@ -28,7 +28,9 @@ Both are called with parentheses (`@app.workflow()`), always.
   there.
 - **Inside a workflow**, a step call:
   1. if the step's result is recorded: returns it (or raises its recorded
-     `StepError`) without running the function;
+     `StepError`) without running the function. If a *different* step is
+     recorded there, or failed there and is waiting for its retry, the run
+     fails with a `DivergenceError`, also without running the function;
   2. otherwise runs the function; on return, records the JSON-encoded result
      and returns it **as decoded from JSON** (so the first run and a replay
      see the same value, e.g. tuples become lists);
@@ -58,6 +60,16 @@ Both are called with parentheses (`@app.workflow()`), always.
   `TypeError`: at `app.start` for workflow arguments (nothing is recorded),
   and for a step result raised straight into the workflow from the step call
   (not a `StepError`; the step is not retried).
+- **Size limit.** A value whose JSON is over `max_payload_bytes` raises
+  `PayloadTooLargeError` in the same places as the `TypeError` above. As a
+  workflow's result it fails the run with that error type. Store large data
+  elsewhere and pass a reference. Error messages over 10,000 characters are
+  cut.
+- **Dropped steps.** If the workflow returns without calling every step its
+  history has on the main line, the run fails with a `DivergenceError`: the
+  code changed while the run was in flight. Parallel branches are not checked,
+  since a branch may be cancelled before it repeats all its steps. Nor is a
+  workflow that raises.
 - **Workflow result.** Returning a value completes the run with that value
   (JSON). Raising an `Exception` completes the run as failed with
   `{"type": <exception class __name__>, "message": str(exc)}`.

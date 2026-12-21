@@ -14,7 +14,8 @@ The entries are in `decisions/`. File names start with the range of D-numbers th
 | [`D073-D078-power-loss-testing.md`](decisions/D073-D078-power-loss-testing.md) | LazyFS, negative controls, correctness report |
 | [`D079-D087-timers-and-retries.md`](decisions/D079-D087-timers-and-retries.md) | Suspension, durable sleep, retry budgets, backoff, step timeouts, schema v2 |
 | [`D088-D099-python-sdk.md`](decisions/D088-D099-python-sdk.md) | API contract, native layer, suspension by exception, divergence, defaults |
-| [`D100-review-fixes.md`](decisions/D100-review-fixes.md) | D100 onward: fixes from the 2026-12-21 review, parallel branches, schema v3 |
+| [`D100-D103-review-parallel-branches-docs-split.md`](decisions/D100-D103-review-parallel-branches-docs-split.md) | Fixes for the review's two serious bugs, parallel branches, schema v3, document split |
+| [`D104-review-limits-recovery-schema-v4.md`](decisions/D104-review-limits-recovery-schema-v4.md) | D104 onward: the review's other findings. Recovery limit, retry of failed runs, payload limit, claim indexes, schema v4, fork, WAL size, nightly tests |
 
 Full logs of the parallel agents, with their own numbering:
 

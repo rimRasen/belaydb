@@ -199,6 +199,8 @@ pub enum StartOutcome {
         name: String,
         /// Its current status.
         status: WorkflowStatus,
+        /// Whether that run was started with the same input, byte for byte.
+        same_input: bool,
     },
 }
 

@@ -14,8 +14,8 @@ def env(tmp_path):
 
 def test_start_is_idempotent(env):
     engine, _ = env
-    assert engine.start_workflow("wf", "flow", b"{}", "json") == (True, "flow", "pending")
-    assert engine.start_workflow("wf", "other") == (False, "flow", "pending")
+    assert engine.start_workflow("wf", "flow", b"{}", "json") == (True, "flow", "pending", True)
+    assert engine.start_workflow("wf", "other") == (False, "flow", "pending", False)
     with pytest.raises(ValueError):
         engine.start_workflow("wf2", "flow", b"{}", None)
 

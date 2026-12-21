@@ -32,6 +32,7 @@ from belaydb._errors import (
     NotFoundError,
     NotInStepError,
     NotInWorkflowError,
+    PayloadTooLargeError,
     StepError,
     StorageError,
 )
@@ -40,6 +41,7 @@ log = logging.getLogger("belaydb")
 
 JSON = "json"
 SLEEP_ENCODING: str = _native.SLEEP_ENCODING
+RECOVERY_LIMIT_ENCODING: str = _native.RECOVERY_LIMIT_ENCODING
 # Step name recorded for `belaydb.sleep` / `belaydb.sleep_async` calls.
 SLEEP_STEP_NAME = "belaydb.sleep"
 MAX_NAME_BYTES = 255
@@ -87,11 +89,23 @@ def decode_payload(data: bytes, encoding: str) -> Any:
         return json.loads(data.decode("utf-8"))
     if encoding == SLEEP_ENCODING:
         return {"sleep_until_ms": int(data.decode("ascii"))}
+    if encoding == RECOVERY_LIMIT_ENCODING:
+        # Written by the engine, which knows nothing about JSON payloads.
+        return {
+            "type": "RecoveryLimitError",
+            "message": f"given up after {data.decode('ascii')} recoveries in a row without "
+            "finishing a step: its worker process keeps dying or stalling while it runs",
+        }
     raise BelayError(f"cannot decode a payload with encoding {encoding!r}")
 
 
 def failure_payload(exc: BaseException, attempts: int | None = None) -> dict[str, Any]:
-    payload: dict[str, Any] = {"type": type(exc).__name__, "message": str(exc)}
+    message = str(exc)
+    if len(message) > MAX_MESSAGE_CHARS:
+        # Some exceptions quote a whole document. Over the payload limit the
+        # failure could not be recorded at all.
+        message = message[:MAX_MESSAGE_CHARS] + "... [cut]"
+    payload: dict[str, Any] = {"type": type(exc).__name__, "message": message}
     if attempts is not None:
         payload["attempts"] = attempts
     return payload
@@ -119,9 +133,13 @@ def validate_name(kind: str, name: str) -> str:
     return name
 
 
+MAX_MESSAGE_CHARS = 10_000
+
+
 def seconds_to_ms(seconds: float) -> int:
-    # Round up so a sleep or backoff is never shorter than asked.
-    return int(math.ceil(seconds * 1000.0))
+    # Round up so a sleep or backoff is never shorter than asked. Capped at
+    # what the engine can store, some 146 million years.
+    return int(math.ceil(min(seconds * 1000.0, 2.0**62)))
 
 
 # --------------------------------------------------------------------------
@@ -200,6 +218,10 @@ class Branch:
             self._steps += 1
         return StepPos(self.path, index)
 
+    def steps_called(self) -> int:
+        with self._lock:
+            return self._steps
+
     def child(self) -> Branch:
         with self._lock:
             n = self._children
@@ -253,6 +275,7 @@ class RunContext:
         # start in the moment between `stop.set()` and the worker noticing.
         self.stop_event: threading.Event | None = None
         self.interrupt: _RunInterrupt | None = None
+        self.main = Branch(self)
 
     @property
     def lease(self) -> Any:
@@ -278,6 +301,8 @@ class RunContext:
             self.abandoned.set()
             log.info("lease lost; abandoning run %s", self.workflow_id)
             raise self.stop_with(_Abandoned("lease lost")) from None
+        except PayloadTooLargeError:
+            raise  # the workflow's own error, like a value that is not JSON
         except DivergenceError as e:
             raise self.stop_with(_Diverged(str(e))) from None
         except StorageError as e:
@@ -325,6 +350,24 @@ class RunContext:
                 _Diverged(f"step {pos} of run {self.workflow_id!r} is a sleep, not {name!r}")
             )
         return (kind == "ok", decode_payload(bytes(data), encoding))
+
+    def check_nothing_dropped(self) -> None:
+        """The workflow returned: did it call every step of its history?
+
+        A step the code no longer calls is never looked up, so no other check
+        notices it (G10). Only the main line is checked: a branch may
+        legitimately be cancelled before it repeats all its steps.
+        """
+        called = self.main.steps_called()
+        found = self.call("recorded_from", self.workflow_id, called, "")
+        if found is not None:
+            _branch, index, name = found
+            raise self.stop_with(
+                _Diverged(
+                    f"workflow {self.workflow_id} diverged: it returned after {called} step(s), "
+                    f"but history has {name!r} at step {index}"
+                )
+            )
 
     def record_ok(self, pos: StepPos, name: str, data: bytes) -> None:
         self.call("record_step", self.lease, pos.index, name, "ok", data, JSON, pos.branch)
@@ -485,8 +528,8 @@ def _sleep_branch(seconds: float, *, want_async: bool) -> Branch:
         raise TypeError("use `belaydb.sleep(...)` in a sync workflow")
     if isinstance(seconds, bool) or not isinstance(seconds, (int, float)):
         raise TypeError("seconds must be a number")
-    if math.isnan(seconds) or seconds < 0:
-        raise ValueError("seconds must be >= 0")
+    if not math.isfinite(seconds) or seconds < 0:
+        raise ValueError("seconds must be a finite number >= 0")
     return branch
 
 

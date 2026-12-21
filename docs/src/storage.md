@@ -107,7 +107,19 @@ flood of writes applies back-pressure instead of growing memory without
 limit.
 
 `Store::stats()` exposes counters for observing this: `batches`,
-`operations`, `largest_batch` and `failed_batches`.
+`operations`, `largest_batch`, `failed_batches` and `wal_truncations`.
+
+## WAL size
+
+SQLite copies the WAL back into the database file from time to time (a
+*checkpoint*) and then reuses the WAL from its start. While some reader still
+uses an old snapshot it can't start over, so the file grows, and it never
+shrinks again by itself. After each batch the writer therefore looks at the
+file's size. Over `max_wal_bytes` (default 64 MiB) it runs a checkpoint that
+also cuts the file back to zero. If a reader is in the way, it gives up after
+50 ms and tries again once the WAL has grown by another `max_wal_bytes`, so a
+slow reader never stalls writes for long. `Store::wal_bytes()` reports the
+size.
 
 ## Savepoints: one bad write does not spoil the batch
 
@@ -156,10 +168,11 @@ refuses them at open time rather than accept them quietly (G11):
 | Windows UNC path (`\\server\share\...`, `\\?\UNC\...`) | `UnsupportedLocation` |
 | Linux network file system, detected by `statfs` magic number: NFS, SMB, CIFS, SMB2, AFS, kAFS, Ceph, 9p, Lustre, GPFS | `UnsupportedLocation` |
 | macOS/BSD network file system, detected by `statfs` type name: `nfs`, `smbfs`, `afpfs`, `webdav`, `cifs`, `ftp` | `UnsupportedLocation` |
-| File belongs to another application, or is non-empty and unmarked | `ForeignDatabase` |
+| File belongs to another application, or is non-empty and unmarked | `ForeignDatabase`; the file is left as it was, byte for byte |
 | Schema version newer than this engine | `SchemaTooNew` |
 | SQLite will not enter WAL mode | `WalUnavailable` |
 | `synchronous=NORMAL` | Opens, with a warning |
+| Store used in a process forked after it was opened | `Forked`, on every read and write |
 
 Detection of network file systems is **best effort**. Known gaps:
 
@@ -172,11 +185,11 @@ Detection of network file systems is **best effort**. Known gaps:
 
 `StoreError` variants: `Sqlite`, `Busy`, `Io`, `UnsupportedLocation`,
 `ForeignDatabase`, `SchemaTooNew`, `WalUnavailable`, `TransactionFailed`,
-`WriterStopped`, `OperationPanicked`. Only `Busy` is reported as retryable
+`WriterStopped`, `OperationPanicked`, `Forked`. Only `Busy` is reported as retryable
 (`is_retryable()`). SQLite "busy" and "locked" errors are both mapped to
 `Busy`.
 
 ## Not done yet
 
-- WAL size monitoring and periodic checkpoints (planned for M10).
-- Real crash and power-loss tests of this layer (planned for M3).
+- Torn-write faults and a power cut during open; see the
+  [correctness report](correctness.md).

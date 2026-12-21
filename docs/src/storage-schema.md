@@ -21,7 +21,7 @@ file cannot both run it: the second waits, then sees the new version and does
 nothing. A file written by a newer engine is refused (`SchemaTooNew`), never
 "downgraded". Released migrations are never edited; changes are appended.
 
-**Schema v1** (all tables `STRICT`, so SQLite enforces column types):
+**Current schema, v4** (all tables `STRICT`, so SQLite enforces column types):
 
 `workflows`: one row per run.
 
@@ -33,15 +33,25 @@ nothing. A file written by a newer engine is refused (`SchemaTooNew`), never
 | `input`, `input_encoding` | Opaque payload and its encoding tag |
 | `output`, `output_encoding` | Opaque result and its encoding tag |
 | `attempt` | Non-negative counter |
+| `wake_at_ms` | Deadline of a suspended run (durable sleep or retry delay), else null; not claimable before it (v4) |
+| `recoveries` | Takeovers of an expired lease since the run last made progress (v4) |
 | `lease_owner`, `lease_expires_at_ms` | Both set or both null (CHECK constraint) |
 | `created_at_ms`, `updated_at_ms` | Wall-clock milliseconds |
 
-Index `workflows_by_status_lease (status, lease_expires_at_ms)` serves "find
-runnable work".
+Three partial indexes serve "find runnable work", one for each way a pending
+run can be claimable (v4). A partial index holds only the rows that match its
+condition, so finished runs cost nothing here, and a poll does not read the
+runs that are still sleeping.
+
+| Index | Rows | Order |
+|---|---|---|
+| `workflows_free` | No lease, no deadline | `created_at_ms, id`, the claim order |
+| `workflows_waking` | Has a deadline | `wake_at_ms` |
+| `workflows_leased` | Leased | `lease_expires_at_ms` |
 
 There is deliberately **no `running` or `sleeping` status**. A pending
-workflow with an unexpired lease is running; one with a timer row is
-sleeping. Fewer stored states mean fewer contradictory combinations to get
+workflow with an unexpired lease is running; one with a deadline ahead
+is sleeping. Fewer stored states mean fewer contradictory combinations to get
 wrong.
 
 `steps`: one row per **finished** step. The row *is* the checkpoint (G3): a
@@ -56,13 +66,6 @@ step without a row has not finished.
 | `attempts` | At least 1 |
 | `finished_at_ms` | Wall-clock milliseconds |
 
-`timers`: suspended runs (durable sleeps and retry delays). A run is not claimable while it has a timer in the future.
-
-| Column | Notes |
-|---|---|
-| `workflow_id`, `branch`, `idx` | Primary key; deleting the workflow deletes its timers |
-| `wake_at_ms` | Wall-clock deadline, indexed by `timers_by_wake` |
-
 `step_failures` (schema v2): failure counts of steps waiting to be retried.
 
 | Column | Meaning |
@@ -75,5 +78,8 @@ step without a row has not finished.
 
 A row exists only between a step's first failure and its final outcome (success or giving up), when it is deleted.
 
-`steps` and `timers` are `WITHOUT ROWID` tables, stored directly in
-primary-key order.
+`steps` is a `WITHOUT ROWID` table, stored directly in primary-key order.
+
+**History of versions.** v2 added `step_failures`; v3 added `branch`; v4 moved
+deadlines from a separate `timers` table to `workflows.wake_at_ms`, added
+`recoveries`, and replaced one general index by the three above.

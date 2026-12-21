@@ -63,6 +63,27 @@ pub enum EngineError {
         status: WorkflowStatus,
     },
 
+    /// Only a failed run can be retried.
+    #[error("workflow {workflow_id} is {status:?}, not failed")]
+    NotFailed {
+        /// The run.
+        workflow_id: WorkflowId,
+        /// Its current status.
+        status: WorkflowStatus,
+    },
+
+    /// A payload is over [`crate::EngineConfig::max_payload_bytes`]. Nothing
+    /// was recorded.
+    #[error(
+        "payload of {size} bytes is over the limit of {limit}; store large data elsewhere and pass a reference to it"
+    )]
+    PayloadTooLarge {
+        /// Size of the refused payload.
+        size: usize,
+        /// The configured limit.
+        limit: usize,
+    },
+
     /// An argument was invalid (empty ID, too long, ...).
     #[error("invalid argument: {0}")]
     InvalidArgument(String),

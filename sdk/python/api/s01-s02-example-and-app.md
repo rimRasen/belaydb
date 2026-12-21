@@ -39,6 +39,8 @@ belaydb.App(
     lease_seconds: float = 30.0,
     synchronous: Literal["full", "normal"] = "full",
     clock: belaydb.ManualClock | None = None,
+    max_recoveries: int = 20,
+    max_payload_bytes: int = 2 * 1024 * 1024,
 )
 ```
 
@@ -49,6 +51,18 @@ belaydb.App(
   `warnings.warn(..., belaydb.DurabilityWarning)` once, at open.
 - `clock`: for tests only. A `ManualClock` makes all engine time manual (see
   section 9). Default: the real clock.
+- `max_recoveries`: a run whose worker died or stalled (its lease expired)
+  this many times in a row, without finishing a step, a sleep or a failed
+  attempt in between, fails at the next expiry with error type
+  `"RecoveryLimitError"`. Without a limit, a step that crashes its whole
+  process would do so forever, because it never gets to use up its `Retry`
+  budget. `0` means a run is never taken over.
+- `max_payload_bytes`: largest workflow input, step result and workflow
+  result, as JSON. Larger ones raise `belaydb.PayloadTooLargeError` (section
+  3). At least 131,072 (128 KiB), so that errors always fit.
+- **Fork.** An `App` can't be used in a process forked after it was opened
+  (`multiprocessing` with the `fork` method, `gunicorn --preload`): its methods
+  raise `belaydb.StorageError`. Open an `App` in each process.
 - An `App` is safe to share between threads. Several `App`s (in one or
   several processes) may open the same file.
 - `app.close()` closes the engine; the `App` is also a context manager.

@@ -12,7 +12,7 @@ use crate::config::StoreConfig;
 use crate::error::{StoreError, StoreResult};
 use crate::open::{self, OpenWarning};
 use crate::schema;
-use crate::writer::{AtomicStats, Job, TypedJob, WriterStats, run_writer};
+use crate::writer::{self, AtomicStats, Job, TypedJob, WalLimit, WriterStats, run_writer};
 
 /// Queue depth between callers and the writer thread. Bounded so a flood of
 /// writers applies back-pressure instead of growing memory without limit.
@@ -28,6 +28,8 @@ pub struct Store {
     writer: Option<JoinHandle<()>>,
     readers: Mutex<Vec<Connection>>,
     stats: Arc<AtomicStats>,
+    /// Process that opened the store. See [`Store::check_process`].
+    pid: u32,
 }
 
 impl std::fmt::Debug for Store {
@@ -54,9 +56,10 @@ impl Store {
         let (sender, receiver) = sync_channel::<Box<dyn Job>>(WRITE_QUEUE_DEPTH);
         let max_batch = config.max_batch;
         let thread_stats = Arc::clone(&stats);
+        let wal = WalLimit::new(&path, &config);
         let writer = std::thread::Builder::new()
             .name("belaydb-writer".into())
-            .spawn(move || run_writer(conn, receiver, max_batch, thread_stats))
+            .spawn(move || run_writer(conn, receiver, max_batch, thread_stats, wal))
             .map_err(|source| StoreError::Io {
                 path: path.clone(),
                 source,
@@ -70,7 +73,22 @@ impl Store {
             writer: Some(writer),
             readers: Mutex::new(Vec::new()),
             stats,
+            pid: std::process::id(),
         })
+    }
+
+    /// Fail in a forked child process.
+    ///
+    /// `fork` copies the memory but only the calling thread, so in the child
+    /// there is no writer thread: a write would wait forever. The copied
+    /// SQLite connections are not usable either: SQLite's file locks belong
+    /// to the parent, and using them from both can corrupt the database.
+    fn check_process(&self) -> StoreResult<()> {
+        if std::process::id() == self.pid {
+            Ok(())
+        } else {
+            Err(StoreError::Forked)
+        }
     }
 
     /// Run `f` on the writer thread inside a transaction.
@@ -99,6 +117,7 @@ impl Store {
         E: From<StoreError> + Send + 'static,
         F: FnOnce(&Connection) -> Result<R, E> + Send + 'static,
     {
+        self.check_process().map_err(E::from)?;
         let sender = self
             .sender
             .as_ref()
@@ -119,6 +138,7 @@ impl Store {
     where
         F: FnOnce(&Connection) -> StoreResult<R>,
     {
+        self.check_process()?;
         let conn = match self.lock_readers().pop() {
             Some(c) => c,
             None => open::open_reader(&self.path, &self.config)?,
@@ -159,6 +179,13 @@ impl Store {
         self.stats.snapshot()
     }
 
+    /// Current size of the `-wal` file in bytes (0 if there is none). A value
+    /// that stays far above [`StoreConfig::max_wal_bytes`] means a reader,
+    /// perhaps in another program, keeps a transaction open.
+    pub fn wal_bytes(&self) -> u64 {
+        writer::file_size(&writer::wal_path(&self.path))
+    }
+
     /// Version of the bundled SQLite library.
     pub fn sqlite_version() -> &'static str {
         rusqlite::version()
@@ -176,6 +203,17 @@ impl Drop for Store {
     /// waits for it, so every acknowledged write is committed before the
     /// store is gone.
     fn drop(&mut self) {
+        if self.check_process().is_err() {
+            // Forked child: there is no writer thread to wait for, and closing
+            // the parent's connections could checkpoint under its feet. Leak
+            // them; the parent still owns the real ones.
+            std::mem::forget(self.sender.take());
+            std::mem::forget(self.writer.take());
+            if let Ok(readers) = self.readers.get_mut() {
+                std::mem::forget(std::mem::take(readers));
+            }
+            return;
+        }
         drop(self.sender.take());
         if let Some(handle) = self.writer.take() {
             let _ = handle.join();

@@ -13,7 +13,7 @@ pub mod rng;
 mod types;
 
 pub use clock::{Clock, ManualClock, SystemClock};
-pub use engine::{Engine, EngineConfig, SLEEP_ENCODING};
+pub use engine::{Engine, EngineConfig, RECOVERY_LIMIT_ENCODING, SLEEP_ENCODING};
 pub use error::{EngineError, EngineResult};
 pub use rng::{RandomSource, SplitMix64};
 pub use types::{

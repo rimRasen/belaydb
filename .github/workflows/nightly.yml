@@ -1,0 +1,119 @@
+name: Nightly
+
+# The randomized tests with far more cases than a pull request can wait for.
+# Every job prints its seed at the start or on failure; to replay one, see the
+# "Environment" section at the top of the test file.
+
+on:
+  schedule:
+    # Not on the hour, when GitHub's scheduler is busiest.
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+    inputs:
+      sim_seeds:
+        description: Simulator seeds per shard
+        default: "15000"
+      model_cases:
+        description: Cases of the model-based test
+        default: "25600"
+      corruption_cases:
+        description: Damaged databases to try
+        default: "40000"
+      crash_iterations:
+        description: Process kills in the crash loop
+        default: "4500"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  simulator:
+    name: simulator (shard ${{ matrix.shard }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo test --release -p belaydb-sim --test simulation --no-run
+      # Each shard of each night gets its own block of a million seeds, so no
+      # seed is tried twice. Re-running a job repeats the same seeds.
+      - name: Simulate
+        env:
+          SHARD: ${{ matrix.shard }}
+          SIM_SEEDS: ${{ inputs.sim_seeds || '15000' }}
+          # In memory: the simulator injects its own crashes, so nothing here
+          # depends on the disk.
+          TMPDIR: /dev/shm
+        run: |
+          export SIM_FIRST_SEED=$(( (GITHUB_RUN_NUMBER * 4 + SHARD) * 1000000 ))
+          echo "SIM_FIRST_SEED=$SIM_FIRST_SEED SIM_SEEDS=$SIM_SEEDS"
+          cargo test --release -p belaydb-sim --test simulation -- --nocapture
+
+  model:
+    name: model-based test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # A filter that matches nothing passes, so make sure the test exists.
+      - name: Build
+        run: >
+          cargo test --release -p belaydb-core --test engine -- --list
+          | grep engine_matches_reference_model
+      # proptest picks new random cases every time, and prints the failing
+      # input and its seed ("cc ...").
+      - name: Compare the engine with the reference model
+        env:
+          PROPTEST_CASES: ${{ inputs.model_cases || '25600' }}
+          TMPDIR: /dev/shm
+        run: >
+          cargo test --release -p belaydb-core --test engine
+          engine_matches_reference_model -- --nocapture
+
+  corruption:
+    name: damaged databases
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # Not --release: a debug build also panics on integer overflow, which
+      # is one of the things damaged numbers could cause.
+      - name: Build
+        run: cargo test -p belaydb-core --test corruption --no-run
+      - name: Use damaged databases
+        env:
+          CORRUPTION_CASES: ${{ inputs.corruption_cases || '40000' }}
+          TMPDIR: /dev/shm
+        run: |
+          export CORRUPTION_SEED="$GITHUB_RUN_NUMBER"
+          cargo test -p belaydb-core --test corruption -- --nocapture
+
+  crash-loop:
+    name: crash loop
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo test -p belaydb-crashtest --test crash_loop --no-run
+      # On the real disk, unlike the jobs above: how long commits take decides
+      # where the kills land.
+      - name: Kill and reopen
+        env:
+          CRASHTEST_ITERATIONS: ${{ inputs.crash_iterations || '4500' }}
+        run: cargo test -p belaydb-crashtest --test crash_loop -- --nocapture

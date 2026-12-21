@@ -1,6 +1,6 @@
 [package]
 name = "belaydb-crashtest"
-description = "Real-process crash-loop harness: kill a writer process repeatedly, then check every acknowledged write survived."
+description = "Real-process crash-loop harness: kill a process that runs workflows through the engine, then check everything it acknowledged survived."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,11 +12,10 @@ name = "crash-writer"
 path = "src/main.rs"
 
 [dependencies]
+belaydb-core = { workspace = true }
 belaydb-storage = { workspace = true }
 
 [dev-dependencies]
-belaydb-core = { workspace = true }
-belaydb-storage = { workspace = true }
 tempfile = "3.27.0"
 
 [lints]

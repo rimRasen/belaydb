@@ -1,0 +1,150 @@
+//! What `crash-writer` and the tests that kill it agree on: the
+//! acknowledgement lines, and the exact content of every run.
+//!
+//! The content of a run is a pure function of its number, so the harness can
+//! check stored bytes without the writer telling it what it wrote. If the
+//! writer reported the bytes itself, a wrong value would look right.
+
+use belaydb_core::{EngineResult, Payload, RandomSource, SplitMix64, WorkflowId};
+
+/// Registered name of every run the writer starts.
+pub const WORKFLOW_NAME: &str = "crash";
+
+/// Encoding tag of every payload the writer stores.
+pub const ENCODING: &str = "raw";
+
+/// One acknowledged engine call. The writer prints it as one line, after the
+/// call returned `Ok` and never before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ack {
+    /// `start_workflow` returned `Started` for this run (G1).
+    Started(u64),
+    /// `record_step` returned for this run and step index (G3).
+    Step(u64, u32),
+    /// `complete` returned for this run (G7).
+    Completed(u64),
+}
+
+impl std::fmt::Display for Ack {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Ack::Started(run) => write!(f, "started w{run}"),
+            Ack::Step(run, idx) => write!(f, "step w{run} {idx}"),
+            Ack::Completed(run) => write!(f, "completed w{run}"),
+        }
+    }
+}
+
+impl std::str::FromStr for Ack {
+    type Err = String;
+
+    fn from_str(line: &str) -> Result<Self, String> {
+        let run = |id: &str| run_number(id).ok_or_else(|| format!("bad run id in {line:?}"));
+        match line.split(' ').collect::<Vec<_>>()[..] {
+            ["started", id] => Ok(Ack::Started(run(id)?)),
+            ["step", id, idx] => match idx.parse() {
+                Ok(idx) => Ok(Ack::Step(run(id)?, idx)),
+                Err(e) => Err(format!("bad step index in {line:?}: {e}")),
+            },
+            ["completed", id] => Ok(Ack::Completed(run(id)?)),
+            _ => Err(format!("not an acknowledgement: {line:?}")),
+        }
+    }
+}
+
+/// Workflow ID of run number `run`.
+pub fn run_id(run: u64) -> EngineResult<WorkflowId> {
+    WorkflowId::new(format!("w{run}"))
+}
+
+/// Inverse of [`run_id`]. `None` for an ID the writer never creates.
+pub fn run_number(id: &str) -> Option<u64> {
+    id.strip_prefix('w')?.parse().ok()
+}
+
+/// Number of steps of run `run`: 1 to 4.
+pub fn step_count(run: u64) -> u32 {
+    1 + (run % 4) as u32
+}
+
+/// Name of step `idx`.
+pub fn step_name(idx: u32) -> String {
+    format!("s{idx}")
+}
+
+/// A payload the writer stores for a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Slot {
+    /// The run's input.
+    Input,
+    /// The result of the step at this index.
+    Step(u32),
+    /// The run's output.
+    Output,
+}
+
+/// The only correct bytes for `slot` of run `run`.
+///
+/// Starts with a readable label, so bytes that belong to another run or step
+/// can be recognised in a failure message, followed by filler derived from
+/// the label. One payload in eight is larger than SQLite stores inline (about
+/// 1 kB), so that overflow pages take part in the crashes too.
+pub fn expected_bytes(run: u64, slot: Slot) -> Vec<u8> {
+    let label = match slot {
+        Slot::Input => format!("w{run}/input:"),
+        Slot::Step(idx) => format!("w{run}/{idx}:"),
+        Slot::Output => format!("w{run}/output:"),
+    };
+    // FNV-1a, only to turn the label into a seed.
+    let seed = label.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let mut rng = SplitMix64::from_seed(seed);
+    let filler = if rng.next_below(8) == 0 {
+        1_500 + rng.next_below(1_500)
+    } else {
+        rng.next_below(100)
+    };
+    let len = label.len() + filler as usize;
+    let mut bytes = label.into_bytes();
+    while bytes.len() < len {
+        bytes.extend_from_slice(&rng.next_u64().to_le_bytes());
+    }
+    bytes.truncate(len);
+    bytes
+}
+
+/// [`expected_bytes`] as an engine payload.
+pub fn expected_payload(run: u64, slot: Slot) -> EngineResult<Payload> {
+    Payload::new(expected_bytes(run, slot), ENCODING)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn acknowledgements_round_trip() {
+        for ack in [Ack::Started(7), Ack::Step(7, 3), Ack::Completed(7)] {
+            assert_eq!(ack.to_string().parse(), Ok(ack));
+        }
+        for bad in ["", "w7", "started 7", "step w7", "step w7 x", "completed w"] {
+            assert!(bad.parse::<Ack>().is_err(), "{bad:?}");
+        }
+    }
+
+    /// Otherwise the harness could not tell one step's result from another's.
+    #[test]
+    fn every_slot_has_its_own_bytes() {
+        let mut seen = std::collections::BTreeSet::new();
+        for run in 0..200 {
+            let steps = (0..step_count(run)).map(Slot::Step);
+            for slot in steps.chain([Slot::Input, Slot::Output]) {
+                let bytes = expected_bytes(run, slot);
+                assert_eq!(bytes, expected_bytes(run, slot));
+                assert!(seen.insert(bytes), "run {run} {slot:?}");
+            }
+        }
+        assert!(seen.iter().any(|b| b.len() > 1_500));
+    }
+}

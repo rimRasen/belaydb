@@ -37,6 +37,9 @@ fn fixture() -> Fixture {
     }
 }
 
+/// Low enough for the model-based test to reach it often.
+const MAX_RECOVERIES: u32 = 2;
+
 fn engine_at(path: &std::path::Path, clock: &Arc<ManualClock>) -> Engine {
     let store = Arc::new(Store::open(StoreConfig::new(path)).unwrap());
     Engine::new(
@@ -44,6 +47,8 @@ fn engine_at(path: &std::path::Path, clock: &Arc<ManualClock>) -> Engine {
         clock.clone(),
         EngineConfig {
             lease_duration: LEASE,
+            max_recoveries: MAX_RECOVERIES,
+            ..EngineConfig::default()
         },
     )
 }
@@ -81,9 +86,19 @@ fn g1_g2_start_is_durable_and_idempotent() {
         f.engine.start_workflow(&id, "refund", None).unwrap(),
         StartOutcome::AlreadyExists {
             name: "charge".into(),
-            status: WorkflowStatus::Pending
+            status: WorkflowStatus::Pending,
+            same_input: false,
         }
     );
+    assert!(matches!(
+        f.engine
+            .start_workflow(&id, "charge", Some(json("{\"amount\":5}")))
+            .unwrap(),
+        StartOutcome::AlreadyExists {
+            same_input: true,
+            ..
+        }
+    ));
     drop(f.engine);
     let engine = engine_at(&f.path, &f.clock);
     let info = engine.get(&id).unwrap().unwrap();
@@ -375,7 +390,7 @@ fn sleeping_runs_are_not_claimed_until_due() {
         .store()
         .write(move |c| {
             c.execute(
-                "INSERT INTO timers (workflow_id, branch, idx, wake_at_ms) VALUES ('wf', '', 0, ?1)",
+                "UPDATE workflows SET wake_at_ms = ?1 WHERE id = 'wf'",
                 params![wake],
             )?;
             Ok(())
@@ -773,6 +788,7 @@ mod model {
         NextWake,
         Complete(usize, usize, bool),
         Cancel(usize),
+        RetryFailed(usize),
         Renew(usize, usize),
         Release(usize, usize),
     }
@@ -798,9 +814,41 @@ mod model {
             1 => Just(Op::NextWake),
             2 => (w.clone(), id.clone(), any::<bool>()).prop_map(|(w, i, ok)| Op::Complete(w, i, ok)),
             1 => id.clone().prop_map(Op::Cancel),
+            2 => id.clone().prop_map(Op::RetryFailed),
             1 => (w.clone(), id.clone()).prop_map(|(w, i)| Op::Renew(w, i)),
             1 => (w, id).prop_map(|(w, i)| Op::Release(w, i)),
         ]
+    }
+
+    /// Mostly single random operations, plus short sequences for states that
+    /// independent random picks almost never reach: many crashes in a row, and
+    /// a failed run that is retried. Planted bugs in both went unnoticed
+    /// without them.
+    fn ops() -> impl Strategy<Value = Vec<Op>> {
+        let lease_ms = u64::try_from(LEASE.as_millis()).unwrap();
+        let (id, w) = (0..IDS.len(), 0..WORKERS.len());
+        let crash_loop = (id.clone(), w.clone(), 1..6usize).prop_map(move |(i, w, crashes)| {
+            let mut ops = vec![Op::Start(i)];
+            for _ in 0..crashes {
+                ops.extend([Op::Claim(w, IDS.len()), Op::Advance(lease_ms)]);
+            }
+            ops
+        });
+        let fail_and_retry = (id, w, 0..3u32, 0..STEP_NAMES.len()).prop_map(|(i, w, s, n)| {
+            vec![
+                Op::Start(i),
+                Op::Claim(w, IDS.len()),
+                Op::Fail(w, i, s, n, 0),
+                Op::Complete(w, i, false),
+                Op::RetryFailed(i),
+            ]
+        });
+        let group = prop_oneof![
+            20 => op().prop_map(|o| vec![o]),
+            1 => crash_loop,
+            1 => fail_and_retry,
+        ];
+        prop::collection::vec(group, 1..70).prop_map(|groups| groups.concat())
     }
 
     /// What kind of checkpoint a step holds.
@@ -838,6 +886,7 @@ mod model {
         AlreadyRecorded,
         NotFound,
         AlreadyFinished,
+        NotFailed,
         InvalidArgument,
     }
 
@@ -849,6 +898,7 @@ mod model {
             Err(EngineError::StepAlreadyRecorded { .. }) => Res::AlreadyRecorded,
             Err(EngineError::NotFound(_)) => Res::NotFound,
             Err(EngineError::AlreadyFinished { .. }) => Res::AlreadyFinished,
+            Err(EngineError::NotFailed { .. }) => Res::NotFailed,
             Err(EngineError::InvalidArgument(_)) => Res::InvalidArgument,
             Err(e) => panic!("unexpected engine error: {e}"),
         }
@@ -875,6 +925,8 @@ mod model {
         /// one: suspending gives the lease back, and nothing can suspend it
         /// again before a claim, which clears the timer.
         timer: Option<u64>,
+        /// Takeovers of an expired lease since the last progress.
+        recoveries: u32,
     }
 
     /// Model's answer to `fail_step` before the engine's random delay is known.
@@ -934,10 +986,17 @@ mod model {
                 },
             );
             run.failures.remove(&s);
+            run.recoveries = 0;
         }
 
         fn claim(&mut self, w: usize, limit: usize) -> Vec<(String, u32)> {
             let now = self.now;
+            for r in self.runs.values_mut() {
+                let abandoned = r.lease.is_some_and(|(_, _, exp)| exp <= now);
+                if abandoned && r.recoveries >= MAX_RECOVERIES {
+                    Self::finish(r, WorkflowStatus::Failed);
+                }
+            }
             let mut runnable: Vec<(u64, &str, usize)> = self
                 .runs
                 .iter()
@@ -957,6 +1016,7 @@ mod model {
                 .map(|(_, name, i)| {
                     let r = self.runs.get_mut(&i).unwrap();
                     r.attempt += 1;
+                    r.recoveries += u32::from(r.lease.is_some());
                     r.lease = Some((w, r.attempt, now + lease_ms));
                     r.timer = None;
                     (name.to_string(), r.attempt)
@@ -1016,6 +1076,7 @@ mod model {
                 return FailWant::Res(Res::GaveUp(failures));
             }
             run.failures.insert(s, (n, failures));
+            run.recoveries = 0;
             run.lease = None;
             let (lo, hi) = delay_bounds(p, failures);
             // `timer` is set by the harness to the engine's actual deadline.
@@ -1035,6 +1096,29 @@ mod model {
             run.lease = None;
             run.timer = None;
             run.failures.clear();
+        }
+
+        /// Back to pending; a failure that ends a branch's history is
+        /// forgotten, so that step runs again.
+        fn retry_failed(&mut self, i: usize) -> Res {
+            let Some(run) = self.runs.get_mut(&i) else {
+                return Res::NotFound;
+            };
+            if run.status != WorkflowStatus::Failed {
+                return Res::NotFailed;
+            }
+            // Step 0 is the main line; 1 and 2 are the branch (see `pos`).
+            for branch in [&[0][..], &[1, 2][..]] {
+                let last = branch.iter().rev().find(|s| run.steps.contains_key(s));
+                if let Some(s) = last
+                    && run.steps[s].kind == Kind::Err
+                {
+                    run.steps.remove(s);
+                }
+            }
+            run.status = WorkflowStatus::Pending;
+            run.recoveries = 0;
+            Res::Ok
         }
     }
 
@@ -1073,7 +1157,7 @@ mod model {
                 let failures = rows(
                     "SELECT branch, idx, name, failures FROM step_failures WHERE workflow_id = ?1 ORDER BY branch, idx",
                 )?;
-                let mut st = c.prepare("SELECT wake_at_ms FROM timers WHERE workflow_id = ?1 ORDER BY idx")?;
+                let mut st = c.prepare("SELECT wake_at_ms FROM workflows WHERE id = ?1 AND wake_at_ms IS NOT NULL")?;
                 let timers = st
                     .query_map(params![id], |r| r.get::<_, i64>(0))?
                     .map(|t| t.map(|t| u64::try_from(t).unwrap()))
@@ -1084,12 +1168,16 @@ mod model {
     }
 
     proptest! {
-        #![proptest_config(ProptestConfig { cases: 64, ..ProptestConfig::default() })]
+        // 64 cases by default; `PROPTEST_CASES` asks for more (nightly CI).
+        #![proptest_config(ProptestConfig {
+            cases: std::env::var("PROPTEST_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(64),
+            ..ProptestConfig::default()
+        })]
 
         #[test]
         fn engine_matches_reference_model(
             seed in any::<u64>(),
-            ops in prop::collection::vec(op(), 1..80),
+            ops in ops(),
         ) {
             let f = fixture();
             // Seeded retry jitter, so a failing case replays exactly.
@@ -1116,7 +1204,7 @@ mod model {
                                     lease: None,
                                     steps: BTreeMap::new(),
                                     failures: BTreeMap::new(),
-                                    timer: None,
+                                    timer: None, recoveries: 0,
                                 });
                                 Res::Ok
                             }
@@ -1210,9 +1298,12 @@ mod model {
                             Ok(found) => Res::Found(found.map(|o| (STEP_NAMES[n].to_string(), kind_of(&o)))),
                             Err(err) => classify::<()>(Err(err)),
                         };
-                        // Lookup sees checkpoints only; a pending failure is
-                        // not an outcome yet.
-                        let want = match m.runs.get(&i).and_then(|r| r.steps.get(&s)) {
+                        // A pending failure is not an outcome yet, but its
+                        // name counts (G10).
+                        let run = m.runs.get(&i);
+                        let failed = run.and_then(|r| r.failures.get(&s));
+                        let want = match run.and_then(|r| r.steps.get(&s)) {
+                            None if failed.is_some_and(|(name, _)| *name != n) => Res::Divergence,
                             None => Res::Found(None),
                             Some(rec) if rec.name == n => Res::Found(Some((STEP_NAMES[n].to_string(), rec.kind))),
                             Some(_) => Res::Divergence,
@@ -1248,6 +1339,9 @@ mod model {
                             },
                         };
                         (got, want)
+                    }
+                    Op::RetryFailed(i) => {
+                        (classify(e.retry_failed(&wid(IDS[i]))), m.retry_failed(i))
                     }
                     Op::Renew(w, i) => {
                         let Some(lease) = held.get(&(w, i)).cloned() else { continue };

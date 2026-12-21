@@ -6,17 +6,27 @@
 //! not fsynced: what a disk would hold after the power was cut.
 //!
 //! Each iteration: start `crash-writer` on a database inside the LazyFS
-//! mount, let it run for a seeded random time, kill it, drop LazyFS's
-//! unsynced data, reopen the database and check that every write the writer
-//! acknowledged is still there and that `PRAGMA integrity_check` passes.
+//! mount, let it run workflows through `Engine` for a seeded random time, kill
+//! it, drop LazyFS's unsynced data, reopen the database and make the same
+//! checks as `crash_loop.rs`: every acknowledged `start_workflow`,
+//! `record_step` and `complete` is still there with exactly the right bytes,
+//! and `PRAGMA integrity_check` passes. Later iterations resume the runs that
+//! earlier ones left unfinished.
 //!
-//! - `g1_g3_acknowledged_writes_survive_power_loss`: default
-//!   `synchronous=FULL`. Checks G1 (durable start) and G3 (checkpoint
-//!   durability) under power loss: any missing acknowledged write fails it.
+//! - `g1_g3_g7_acknowledged_calls_survive_power_loss`: default
+//!   `synchronous=FULL`. Checks G1 (durable start), G3 (checkpoint durability)
+//!   and the durability of G7 (a completed run stays completed) under power
+//!   loss: any missing acknowledged call fails it.
 //! - `negative_control_synchronous_normal_loses_writes`: the same loop with
 //!   `synchronous=NORMAL`, which does not fsync each commit. It must find lost
-//!   writes. If it finds none, the harness cannot detect power loss and the
-//!   first test's pass means nothing, so this test fails.
+//!   calls. If it finds none, the harness cannot detect power loss and the
+//!   first test's pass means nothing, so this test fails. It also fails if the
+//!   database is damaged rather than merely behind: NORMAL may lose the last
+//!   commits (assumption A2), never corrupt the file.
+//!
+//! Not covered: power cuts while the writer is still running (it is killed
+//! first), torn or reordered writes, and the engine calls that `crash_loop.rs`
+//! lists as not covered.
 //!
 //! Limits (stated in spec/guarantees.md, assumption A1): LazyFS models a disk
 //! that honours fsync. Disks and VMs that lie about fsync are out of scope.
@@ -35,14 +45,13 @@
 
 mod common;
 
-use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use belaydb_core::{RandomSource, SplitMix64};
-use common::{IDS_PER_RUN, Sync, env_u64, run_once, seed, verify};
+use common::{Acked, Counts, Sync, env_u64, first_run, run_once, seed, summarize, verify};
 
 const DEFAULT_ITERATIONS: u64 = 30;
 const MIN_RUN_MS: u64 = 50;
@@ -50,11 +59,11 @@ const MAX_RUN_MS: u64 = 400;
 /// How long LazyFS may take to report that it cleared its cache.
 const CLEAR_CACHE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// G1, G3 under power loss: with `synchronous=FULL`, every acknowledged write
-/// survives LazyFS dropping all unsynced data.
+/// G1, G3, G7 under power loss: with `synchronous=FULL`, every acknowledged
+/// call survives LazyFS dropping all unsynced data.
 #[test]
 #[ignore = "needs a LazyFS mount; run by the power-loss CI workflow"]
-fn g1_g3_acknowledged_writes_survive_power_loss() {
+fn g1_g3_g7_acknowledged_calls_survive_power_loss() {
     let env = LazyFs::from_env();
     let seed = seed("POWERLOSS_SEED");
     let iterations = env_u64("POWERLOSS_ITERATIONS").unwrap_or(DEFAULT_ITERATIONS);
@@ -67,16 +76,17 @@ fn g1_g3_acknowledged_writes_survive_power_loss() {
     };
     if let Some(loss) = report.losses.first() {
         panic!(
-            "G1/G3 violated under power loss: {loss}\n{} of {} iterations lost acknowledged writes\n\
+            "G1/G3/G7 violated under power loss: {loss}\n\
+             {} of {} iterations lost acknowledged calls\n\
              replay with POWERLOSS_SEED={seed} POWERLOSS_ITERATIONS={iterations}",
             report.losses.len(),
             iterations
         );
     }
     eprintln!(
-        "power loss (FULL): ok, {} acknowledged ids survived {iterations} simulated power cuts \
-         ({} runs cut before their first ack) (seed={seed})",
-        report.acked, report.silent_runs
+        "power loss (FULL): ok, all acknowledged calls intact after {iterations} simulated power \
+         cuts: {} ({} processes killed before their first ack) (seed={seed})",
+        report.acked, report.silent
     );
 }
 
@@ -98,12 +108,12 @@ fn negative_control_synchronous_normal_loses_writes() {
     assert!(
         !report.losses.is_empty(),
         "negative control found no lost writes in {iterations} simulated power cuts with \
-         synchronous=NORMAL ({} acknowledged ids). The harness cannot detect power loss, so the \
+         synchronous=NORMAL (acknowledged: {}). The harness cannot detect power loss, so the \
          FULL test proves nothing. (seed={seed})",
         report.acked
     );
     eprintln!(
-        "power loss (NORMAL, negative control): ok, lost writes detected in {} of {iterations} \
+        "power loss (NORMAL, negative control): ok, lost calls detected in {} of {iterations} \
          iterations, e.g. {} (seed={seed})",
         report.losses.len(),
         report.losses[0]
@@ -112,68 +122,60 @@ fn negative_control_synchronous_normal_loses_writes() {
 
 #[derive(Debug, Default)]
 struct Report {
-    /// Acknowledged ids, across all iterations.
-    acked: usize,
-    /// One description per iteration that lost acknowledged writes.
+    /// Acknowledged calls, across all iterations.
+    acked: Counts,
+    /// One description per iteration that lost acknowledged calls.
     losses: Vec<String>,
-    /// Iterations killed before the writer acknowledged anything.
-    silent_runs: u64,
+    /// Processes killed before they acknowledged anything.
+    silent: u64,
 }
 
-/// Run the kill + power-cut loop. Infrastructure failures (cannot spawn,
-/// LazyFS does not answer, database will not open) are `Err`; lost writes
-/// are recorded in the report so each test can judge them.
+/// Run the kill + power-cut loop. Lost calls are recorded in the report so
+/// each test can judge them. Everything that is wrong with either setting is
+/// `Err`: a damaged database, a call accepted twice, or a harness that does
+/// not work (cannot spawn, LazyFS does not answer).
 fn run(env: &LazyFs, sync: Sync, seed: u64, iterations: u64) -> Result<Report, String> {
     let dir = tempfile::tempdir_in(&env.mount)
         .map_err(|e| format!("tempdir in {}: {e}", env.mount.display()))?;
     let db = dir.path().join("powerloss.db");
     let mut rng = SplitMix64::from_seed(seed);
     let mut report = Report::default();
-    // Acknowledged ids still expected in the database. Ids found lost are
-    // removed after being reported, so each loss is counted once.
-    let mut expected = BTreeSet::new();
+    // Calls found lost are forgotten after being reported, so each loss is
+    // counted once, and a later process may do the lost work again.
+    let mut expected = Acked::default();
 
     for i in 0..iterations {
         let run_ms = MIN_RUN_MS + rng.next_below(MAX_RUN_MS - MIN_RUN_MS + 1);
-        let start_id = (i + 1) * IDS_PER_RUN;
-        let ids =
-            run_once(&db, start_id, run_ms, sync).map_err(|e| format!("iteration {i}: {e}"))?;
-        if ids.is_empty() {
-            report.silent_runs += 1;
+        let acks =
+            run_once(&db, first_run(i), run_ms, sync).map_err(|e| format!("iteration {i}: {e}"))?;
+        report.silent += u64::from(acks.is_empty());
+        for ack in acks {
+            if !expected.insert(ack) {
+                return Err(format!("iteration {i}: \"{ack}\" acknowledged twice"));
+            }
+            report.acked.add(ack);
         }
-        report.acked += ids.len();
-        expected.extend(ids);
 
         // The writer is dead; now the power goes.
         env.clear_cache()
             .map_err(|e| format!("iteration {i}: {e}"))?;
 
-        // A database that does not open or fails integrity_check after a
-        // power cut is a durability failure too, not an infrastructure one.
-        match verify(&db, &expected) {
-            Ok(missing) if missing.is_empty() => {}
-            Ok(missing) => {
-                let sample: Vec<_> = missing.iter().take(5).collect();
-                report.losses.push(format!(
-                    "iteration {i}: {} of {} acknowledged ids missing (first: {sample:?})",
-                    missing.len(),
-                    expected.len()
-                ));
-                for id in &missing {
-                    expected.remove(id);
-                }
-            }
-            Err(e) => {
-                report.losses.push(format!(
-                    "iteration {i}: database unusable after power cut: {e}"
-                ));
-                break;
+        let missing = verify(&db, &expected)
+            .map_err(|e| format!("iteration {i}: database damaged by the power cut: {e}"))?;
+        if !missing.is_empty() {
+            report
+                .losses
+                .push(format!("iteration {i}: lost {}", summarize(&missing)));
+            for ack in missing {
+                expected.forget(ack);
             }
         }
     }
-    if report.acked == 0 {
+    if !report.acked.all_kinds() {
         return Err(format!(
-            "no write was acknowledged in {iterations} runs; the harness tested nothing"
+            "not every kind of call was acknowledged in {iterations} runs ({}); \
+             the harness did not test them",
+            report.acked
         ));
     }
     Ok(report)

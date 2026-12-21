@@ -62,6 +62,19 @@ pyo3::create_exception!(
     "This step position already has a checkpoint (G3)."
 );
 
+pyo3::create_exception!(
+    _native,
+    NotFailedError,
+    BelayError,
+    "Only a failed run can be retried."
+);
+pyo3::create_exception!(
+    _native,
+    PayloadTooLargeError,
+    BelayError,
+    "An input, step result or output is over the size limit."
+);
+
 fn storage_error(py: Python<'_>, msg: String, retryable: bool) -> PyErr {
     let err = StorageError::new_err(msg);
     // Attaching an attribute to a fresh exception object cannot fail in
@@ -84,6 +97,8 @@ fn engine_err(py: Python<'_>, e: EngineError) -> PyErr {
         EngineError::StepAlreadyRecorded { .. } => StepAlreadyRecordedError::new_err(msg),
         EngineError::NotFound(_) => NotFoundError::new_err(msg),
         EngineError::AlreadyFinished { .. } => AlreadyFinishedError::new_err(msg),
+        EngineError::NotFailed { .. } => NotFailedError::new_err(msg),
+        EngineError::PayloadTooLarge { .. } => PayloadTooLargeError::new_err(msg),
         EngineError::InvalidArgument(_) => PyValueError::new_err(msg),
         EngineError::Corrupt(_) => storage_error(py, msg, false),
         _ => BelayError::new_err(msg),
@@ -252,7 +267,9 @@ struct Engine {
 #[pymethods]
 impl Engine {
     #[new]
-    #[pyo3(signature = (path, *, lease_ms = 30_000, synchronous = "full", clock = None, seed = None))]
+    #[allow(clippy::too_many_arguments)] // mirrors the Python call signature
+    #[pyo3(signature = (path, *, lease_ms = 30_000, synchronous = "full", clock = None, seed = None,
+                        max_recoveries = None, max_payload_bytes = None))]
     fn new(
         py: Python<'_>,
         path: PathBuf,
@@ -260,6 +277,8 @@ impl Engine {
         synchronous: &str,
         clock: Option<&ManualClock>,
         seed: Option<u64>,
+        max_recoveries: Option<u32>,
+        max_payload_bytes: Option<usize>,
     ) -> PyResult<Self> {
         let mut config = StoreConfig::new(path);
         config.synchronous = match synchronous {
@@ -282,11 +301,14 @@ impl Engine {
             Some(c) => c.inner.clone(),
             None => Arc::new(SystemClock::new()),
         };
+        let defaults = EngineConfig::default();
         let mut engine = CoreEngine::new(
             Arc::new(store),
             clock.clone(),
             EngineConfig {
                 lease_duration: ms(lease_ms),
+                max_recoveries: max_recoveries.unwrap_or(defaults.max_recoveries),
+                max_payload_bytes: max_payload_bytes.unwrap_or(defaults.max_payload_bytes),
             },
         );
         if let Some(seed) = seed {
@@ -310,8 +332,8 @@ impl Engine {
         self.clock.now_unix_ms()
     }
 
-    /// Returns (started, name, status). `started` is False when a run with
-    /// this id already existed (G2); then name/status are that run's.
+    /// Returns (started, name, status, same_input). `started` is False when a
+    /// run with this id already existed (G2); then the rest describes that run.
     #[pyo3(signature = (workflow_id, name, input = None, encoding = None))]
     fn start_workflow(
         &self,
@@ -320,7 +342,7 @@ impl Engine {
         name: &str,
         input: Option<&[u8]>,
         encoding: Option<&str>,
-    ) -> PyResult<(bool, String, String)> {
+    ) -> PyResult<(bool, String, String, bool)> {
         let id = wid(workflow_id)?;
         let input = match (input, encoding) {
             (Some(b), Some(e)) => Some(payload(b, e)?),
@@ -335,10 +357,12 @@ impl Engine {
             .detach(|| self.engine.start_workflow(&id, name, input))
             .map_err(|e| engine_err(py, e))?;
         Ok(match out {
-            StartOutcome::Started => (true, name.to_owned(), "pending".to_owned()),
-            StartOutcome::AlreadyExists { name, status } => {
-                (false, name, status_str(status).to_owned())
-            }
+            StartOutcome::Started => (true, name.to_owned(), "pending".to_owned(), true),
+            StartOutcome::AlreadyExists {
+                name,
+                status,
+                same_input,
+            } => (false, name, status_str(status).to_owned(), same_input),
         })
     }
 
@@ -471,6 +495,31 @@ impl Engine {
             .map_err(|e| engine_err(py, e))
     }
 
+    /// (branch, index, name) of the first recorded step of `branch` at or
+    /// after `index`, or None.
+    #[pyo3(signature = (workflow_id, index, branch = ""))]
+    fn recorded_from(
+        &self,
+        py: Python<'_>,
+        workflow_id: &str,
+        index: u32,
+        branch: &str,
+    ) -> PyResult<Option<(String, u32, String)>> {
+        let id = wid(workflow_id)?;
+        let at = pos(branch, index)?;
+        let found = py
+            .detach(|| self.engine.recorded_from(&id, at))
+            .map_err(|e| engine_err(py, e))?;
+        Ok(found.map(|(at, name)| (at.branch(), at.index(), name)))
+    }
+
+    /// Put a failed run back to pending.
+    fn retry_failed(&self, py: Python<'_>, workflow_id: &str) -> PyResult<()> {
+        let id = wid(workflow_id)?;
+        py.detach(|| self.engine.retry_failed(&id))
+            .map_err(|e| engine_err(py, e))
+    }
+
     fn cancel(&self, py: Python<'_>, workflow_id: &str) -> PyResult<()> {
         let id = wid(workflow_id)?;
         py.detach(|| self.engine.cancel(&id))
@@ -580,6 +629,15 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Lease>()?;
     m.add_class::<ManualClock>()?;
     m.add("SLEEP_ENCODING", belaydb_core::SLEEP_ENCODING)?;
+    m.add(
+        "RECOVERY_LIMIT_ENCODING",
+        belaydb_core::RECOVERY_LIMIT_ENCODING,
+    )?;
+    m.add("NotFailedError", py.get_type::<NotFailedError>())?;
+    m.add(
+        "PayloadTooLargeError",
+        py.get_type::<PayloadTooLargeError>(),
+    )?;
     m.add("BelayError", py.get_type::<BelayError>())?;
     m.add("StorageError", py.get_type::<StorageError>())?;
     m.add("NotFoundError", py.get_type::<NotFoundError>())?;

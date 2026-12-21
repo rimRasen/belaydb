@@ -22,10 +22,15 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from belaydb import _native
-from belaydb._errors import BelayError, LeaseLostError, NotFoundError, StorageError
+from belaydb._errors import (
+    BelayError,
+    LeaseLostError,
+    NotFoundError,
+    PayloadTooLargeError,
+    StorageError,
+)
 from belaydb._runtime import (
     JSON,
-    Branch,
     RunContext,
     _Abandoned,
     _branch_var,
@@ -100,6 +105,10 @@ def _classify(ctx: RunContext, exc: BaseException | None, result: Any) -> _Outco
         return _failed("DivergenceError", interrupt.message)
     if exc is None:
         try:
+            ctx.check_nothing_dropped()
+        except _RunInterrupt as e:
+            return _classify(ctx, e, None)
+        try:
             return _Outcome("complete", "ok", encode_json(result))
         except (TypeError, ValueError) as e:
             return _failed(type(e).__name__, str(e))
@@ -131,6 +140,18 @@ def _decode_input(lease: Any) -> tuple[list[Any], dict[str, Any]]:
     if not isinstance(args, list) or not isinstance(kwargs, dict):
         raise TypeError("workflow input must be a JSON object with 'args' and 'kwargs'")
     return args, kwargs
+
+
+async def _cancel_leftovers() -> None:
+    """Cancel what is still running on this loop: branches of runs that were
+    suspended or abandoned. Their results could not be recorded any more, and
+    stopping the loop under them would print "Task was destroyed" errors."""
+    tasks = asyncio.all_tasks() - {asyncio.current_task()}
+    for task in tasks:
+        task.cancel()
+    # A step may ignore cancellation; don't let it block shutdown for long.
+    if tasks:
+        await asyncio.wait(tasks, timeout=5.0)
 
 
 class Worker:
@@ -223,8 +244,18 @@ class Worker:
                 # Newly skipped runs took slots of this claim: claim again at
                 # once with a larger limit.
                 continue
+            if free == 0:
+                # Nothing can be claimed before a run ends, which sets
+                # `_changed`. Deadlines don't matter until then.
+                self._wait(self.poll_interval)
+                continue
             now = self.engine.now_ms()
-            wake = self.engine.next_wake_at()
+            try:
+                wake = self.engine.next_wake_at()
+            except StorageError as e:
+                log.warning("reading deadlines failed (%s); retrying after poll_interval", e)
+                self._wait(self.poll_interval)
+                continue
             if self.until_idle and executing == 0:
                 if wake is None or wake > now:
                     return
@@ -316,7 +347,7 @@ class Worker:
     # ------------------------------------------------------------ execution
 
     def _run_sync(self, ctx: RunContext, definition: WorkflowDef) -> None:
-        _branch_var.set(Branch(ctx))
+        _branch_var.set(ctx.main)
         exc: BaseException | None = None
         result: Any = None
         try:
@@ -325,12 +356,12 @@ class Worker:
         except BaseException as e:
             exc = e
         try:
-            self._finish(ctx, _classify(ctx, exc, result))
+            self._finish(ctx, exc, result)
         except BaseException:
             log.exception("internal error finishing run %s", ctx.workflow_id)
 
     async def _run_async(self, ctx: RunContext, definition: WorkflowDef) -> None:
-        _branch_var.set(Branch(ctx))
+        _branch_var.set(ctx.main)
         exc: BaseException | None = None
         result: Any = None
         try:
@@ -339,11 +370,13 @@ class Worker:
         except BaseException as e:
             exc = e
         try:
-            await asyncio.to_thread(self._finish, ctx, _classify(ctx, exc, result))
+            await asyncio.to_thread(self._finish, ctx, exc, result)
         except BaseException:
             log.exception("internal error finishing run %s", ctx.workflow_id)
 
-    def _finish(self, ctx: RunContext, outcome: _Outcome) -> None:
+    def _finish(self, ctx: RunContext, exc: BaseException | None, result: Any) -> None:
+        # Calls the engine, so async runs do this in a thread.
+        outcome = _classify(ctx, exc, result)
         if outcome.action == "suspended":
             return  # the engine already took the lease back
         if outcome.action == "abandon" or ctx.abandoned.is_set():
@@ -354,7 +387,11 @@ class Worker:
                     pass  # lost anyway; it will expire
             return
         try:
-            self.engine.complete(ctx.lease, outcome.kind, outcome.data, JSON)
+            try:
+                self.engine.complete(ctx.lease, outcome.kind, outcome.data, JSON)
+            except PayloadTooLargeError as e:
+                failed = _failed(type(e).__name__, str(e))
+                self.engine.complete(ctx.lease, failed.kind, failed.data, JSON)
         except (LeaseLostError, NotFoundError):
             log.info("lease lost before completing run %s; abandoned", ctx.workflow_id)
         except StorageError as e:
@@ -400,6 +437,10 @@ class Worker:
         if self._pool is not None:
             self._pool.shutdown(wait=True)
         if self._loop is not None and self._loop_thread is not None:
+            try:
+                asyncio.run_coroutine_threadsafe(_cancel_leftovers(), self._loop).result()
+            except Exception:
+                log.debug("error cancelling leftover tasks", exc_info=True)
             try:
                 asyncio.run_coroutine_threadsafe(
                     self._loop.shutdown_default_executor(), self._loop

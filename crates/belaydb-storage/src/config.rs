@@ -36,11 +36,15 @@ pub struct StoreConfig {
     pub max_batch: usize,
     /// Most read-only connections kept open for reuse.
     pub max_readers: usize,
+    /// Size of the `-wal` file above which the writer checkpoints it and cuts
+    /// it back to zero. SQLite checkpoints on its own every 1000 pages but
+    /// never shrinks the file, and can fall behind when readers overlap.
+    pub max_wal_bytes: u64,
 }
 
 impl StoreConfig {
     /// Defaults for the given path: `synchronous=FULL`, 5 s busy timeout,
-    /// batches of up to 256 writes, 4 pooled readers.
+    /// batches of up to 256 writes, 4 pooled readers, 64 MiB of WAL.
     pub fn new(path: impl Into<PathBuf>) -> Self {
         Self {
             path: path.into(),
@@ -48,6 +52,7 @@ impl StoreConfig {
             busy_timeout: Duration::from_secs(5),
             max_batch: 256,
             max_readers: 4,
+            max_wal_bytes: 64 * 1024 * 1024,
         }
     }
 }

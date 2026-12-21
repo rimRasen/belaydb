@@ -10,7 +10,8 @@ await belaydb.sleep_async(seconds: float) -> None # in an async workflow
 ```
 
 - Only inside a running workflow (not inside a step); elsewhere raises
-  `belaydb.NotInWorkflowError`. Negative values raise `ValueError`.
+  `belaydb.NotInWorkflowError`. Negative values, infinity and NaN raise
+  `ValueError`.
 - `0` records a step and returns at once.
 - Otherwise the deadline is recorded, the run is **suspended** and the call
   does not return: the worker stops executing the run (by unwinding it with
@@ -45,7 +46,8 @@ app.run_worker(
   in its own thread. Engine calls from async code run in a thread
   (`asyncio.to_thread`) so they never block the loop.
 - **Idle**: when nothing is claimable, the worker waits
-  `min(poll_interval, time until app's next_wake_at)` and polls again.
+  `min(poll_interval, time until app's next_wake_at)` and polls again. With
+  all `concurrency` slots busy it waits for one to become free.
 - `until_idle=True`: return once nothing is claimable, nothing is executing,
   and no suspended run's deadline is at or before the current engine time.
   (With a `ManualClock`, advance the clock and call again to process
@@ -60,8 +62,12 @@ app.run_worker(
   run cannot continue (`LeaseLostError`) abandon the run. A
   `DivergenceError` completes the run as **failed** with error type
   `"DivergenceError"` (the run cannot make progress with this code; see
-  DECISIONS). Storage errors are logged and the run is abandoned (it will be
-  retried by lease expiry).
+  DECISIONS); after fixing the code, `handle.retry()` continues it. Storage
+  errors are logged and the run is abandoned (it will be retried by lease
+  expiry); while polling, they are logged and the worker tries again after
+  `poll_interval`.
+- When the worker returns, tasks that branches of a suspended or abandoned
+  run left on its event loop are cancelled.
 - Logging uses the `logging` module, logger `"belaydb"`. Payloads (inputs,
   results, and the message text of errors raised by user code) are never
   logged; exception class names and workflow ids may be.

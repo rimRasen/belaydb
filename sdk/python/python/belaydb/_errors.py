@@ -12,7 +12,9 @@ from belaydb._native import (
     BelayError,
     DivergenceError,
     LeaseLostError,
+    NotFailedError,
     NotFoundError,
+    PayloadTooLargeError,
     StepAlreadyRecordedError,
     StorageError,
 )
@@ -22,10 +24,13 @@ __all__ = [
     "BelayError",
     "DivergenceError",
     "DurabilityWarning",
+    "InputMismatchWarning",
     "LeaseLostError",
+    "NotFailedError",
     "NotFoundError",
     "NotInStepError",
     "NotInWorkflowError",
+    "PayloadTooLargeError",
     "StepAlreadyRecordedError",
     "StepError",
     "StorageError",
@@ -37,6 +42,10 @@ __all__ = [
 
 class DurabilityWarning(UserWarning):
     """An engine setting weakens a durability guarantee (API.md section 2)."""
+
+
+class InputMismatchWarning(UserWarning):
+    """``start`` with an existing id but different input; the input was ignored."""
 
 
 class WorkflowConflictError(BelayError):

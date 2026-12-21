@@ -1,7 +1,7 @@
 # Architecture
 
-This page describes the intended design (from `PLAN.md` §5 and §8) and marks
-which parts exist today. Terms are explained in [Concepts](concepts.md).
+This page describes the design (from `PLAN.md` §5 and §8). Parts that don't
+exist yet are marked. Terms are explained in [Concepts](concepts.md).
 
 ## The big picture
 
@@ -50,7 +50,7 @@ The core API as built in M2 (`belaydb_core::Engine`; every call is one
 transaction):
 
 ```text
-start_workflow(id, name, input)       -> Started | AlreadyExists { name, status }   (G1, G2)
+start_workflow(id, name, input)       -> Started | AlreadyExists { name, status, same_input }   (G1, G2)
 claim(worker, limit)                  -> [Lease]   oldest runnable first; attempt += 1
 renew(lease) / release(lease)         extend or give back a lease                    (G6)
 lookup_step(workflow_id, index, name) -> None | Some(outcome) | Divergence           (G10)
@@ -60,12 +60,14 @@ next_wake_at()                        earliest pending deadline, for idle worker
 record_step(lease, index, name, outcome)                                             (G3, G6)
 complete(lease, outcome)              final Ok or Err outcome                        (G7)
 cancel(workflow_id)                   no lease needed; idempotent
+retry_failed(workflow_id)             failed -> pending, keeping recorded steps      (G7)
+recorded_from(workflow_id, index)     first step the code no longer calls            (G10)
 get / list / history                  operator reads
 ```
 
 Planned later: messages (M8).
 
-**Sleeps and retries are suspensions.** Both store a deadline in `timers` and give the lease back; `claim` skips a run whose deadline is still ahead and deletes its timers when it hands the run out. So waking up is just becoming claimable again, and no deadline can fire early, whatever happens to the worker that set it. A sleep is recorded as the step's checkpoint at once (its payload is the deadline), so a replay passes straight through it. A failed step has no checkpoint until it succeeds or its retry budget is spent; its failure count is stored in `step_failures`, so a crash can't reset the budget.
+**Sleeps and retries are suspensions.** Both store a deadline on the run (`wake_at_ms`) and give the lease back; `claim` skips a run whose deadline is still ahead and clears it when it hands the run out. So waking up is just becoming claimable again, and no deadline can fire early, whatever happens to the worker that set it. A sleep is recorded as the step's checkpoint at once (its payload is the deadline), so a replay passes straight through it. A failed step has no checkpoint until it succeeds or its retry budget is spent; its failure count is stored in `step_failures`, so a crash can't reset the budget.
 
 A typical run, from the SDK's point of view: `claim` a run, call the user's
 function, and for every step call ask the core for a checkpoint
@@ -78,13 +80,18 @@ attempt number. That number is a fencing token: every write under a lease
 checks it in the same transaction, so the old worker can never write again,
 whatever any clock says.
 
+**A run that keeps killing its worker is given up.** Each takeover of an
+expired lease is counted, and the count returns to zero when a step, a sleep or
+a step failure is recorded. After `max_recoveries` (default 20) takeovers in a
+row, the next `claim` that finds the lease expired fails the run instead.
+
 ## Payloads are opaque
 
 Inputs, outputs and step results are stored as **opaque bytes plus an
 encoding tag** (for example `json`). The core never parses them; the SDK
-chooses the serialization (JSON by default, others opt-in). The plan sets a
-per-payload size limit (default 2 MB) with a clear error; large data should
-be stored elsewhere and referenced.
+chooses the serialization (Python: JSON). A payload over `max_payload_bytes`
+(default 2 MiB) is refused with `PayloadTooLarge` and nothing is recorded;
+large data should be stored elsewhere and referenced.
 
 ## Concurrency model
 
@@ -149,13 +156,12 @@ Crates are named `belaydb-*`.
 |---|---|---|
 | `crates/belaydb-core` | `Engine` state machine, `Clock`, `RandomSource` | Done (M2) |
 | `crates/belaydb-storage` | SQLite schema, migrations, writer thread, readers | Done (M1) |
-| `crates/belaydb-sim` | Deterministic simulator and fault-injecting VFS. Today: `SimEnv` | Scaffold; filled in M3 |
+| `crates/belaydb-sim` | Deterministic simulator | Done (M3, M4); a fault-injecting VFS is planned |
 | `crates/belaydb-cli` | Operator CLI (list, inspect, cancel, retry) | Placeholder; M6 |
-| `crates/belaydb-crashtest` | Real-process kill loop checking acknowledged writes survive | Done |
-| `sdk/python` | PyO3 bindings and Pythonic API | Packaging scaffold done; API in M5 |
+| `crates/belaydb-crashtest` | Real-process kill loop and power-loss test: acknowledged calls survive | Done |
+| `sdk/python` | PyO3 bindings and Pythonic API | Done (M5) |
 | `sdk/typescript` | napi-rs bindings and TypeScript API | Placeholder; M9 |
 | `spec/` | Guarantees spec (optionally a TLA+ model later) | Draft v1 |
 | `docs/` | This book | — |
 
-Planned later: `bench/` (benchmarks with published method) and `examples/`
-(AI agent, webhook processor, data pipeline).
+Benchmarks and their method are in `crates/belaydb-bench` and `bench/`.

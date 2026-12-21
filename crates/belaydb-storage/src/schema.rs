@@ -24,7 +24,7 @@ const MIGRATIONS: &[&str] = &[
     // v1: workflows, step checkpoints, durable timers.
     //
     // Status deliberately has no "running" or "sleeping": a pending workflow
-    // with an unexpired lease is running; one with a timer row is sleeping.
+    // with an unexpired lease is running; one with a timer is sleeping.
     // Fewer stored states means fewer contradictory combinations.
     r#"
     CREATE TABLE workflows (
@@ -141,6 +141,35 @@ const MIGRATIONS: &[&str] = &[
     DROP TABLE step_failures;
     ALTER TABLE step_failures_v3 RENAME TO step_failures;
     "#,
+    // v4: find work without scanning every pending run, and count crashes
+    // (DECISIONS D105, D106).
+    //
+    // - `wake_at_ms` replaces the `timers` table. A run has at most one
+    //   deadline (setting one gives the lease back, and only a claim, which
+    //   clears it, can lead to another), so it belongs on the run's own row,
+    //   where an index can use it.
+    // - Three partial indexes hold the three ways a run can be claimable:
+    //   free, woken, or left behind by a worker whose lease ran out. Each is
+    //   read from its start and stops early. Finished runs are in none.
+    // - `recoveries` counts takeovers of an expired lease since the run last
+    //   made progress, so a run that kills every worker can be given up.
+    r#"
+    ALTER TABLE workflows ADD COLUMN wake_at_ms INTEGER;
+    ALTER TABLE workflows ADD COLUMN recoveries INTEGER NOT NULL DEFAULT 0
+        CHECK (recoveries >= 0);
+    UPDATE workflows SET wake_at_ms =
+        (SELECT max(wake_at_ms) FROM timers WHERE workflow_id = workflows.id)
+        WHERE status = 'pending' AND lease_owner IS NULL;
+    DROP TABLE timers;
+
+    DROP INDEX workflows_by_status_lease;
+    CREATE INDEX workflows_free ON workflows (created_at_ms, id)
+        WHERE status = 'pending' AND lease_owner IS NULL AND wake_at_ms IS NULL;
+    CREATE INDEX workflows_waking ON workflows (wake_at_ms)
+        WHERE status = 'pending' AND wake_at_ms IS NOT NULL;
+    CREATE INDEX workflows_leased ON workflows (lease_expires_at_ms)
+        WHERE status = 'pending' AND lease_owner IS NOT NULL;
+    "#,
 ];
 
 /// Check ownership and bring the schema up to [`SCHEMA_VERSION`].
@@ -157,7 +186,12 @@ pub(crate) fn migrate(conn: &Connection, path: &std::path::Path) -> StoreResult<
     result.and(end_result)
 }
 
-fn migrate_in_tx(conn: &Connection, path: &std::path::Path) -> StoreResult<()> {
+/// Refuse a database that is not ours or is too new. Only reads. Returns the
+/// file's `application_id` (0 for a new, empty file) and schema version.
+pub(crate) fn check_ownership(
+    conn: &Connection,
+    path: &std::path::Path,
+) -> StoreResult<(i64, i64)> {
     let app_id: i64 = conn.query_row("PRAGMA application_id", [], |r| r.get(0))?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
 
@@ -174,7 +208,6 @@ fn migrate_in_tx(conn: &Connection, path: &std::path::Path) -> StoreResult<()> {
                 found: app_id,
             });
         }
-        conn.execute_batch(&format!("PRAGMA application_id = {APPLICATION_ID}"))?;
     } else if app_id != APPLICATION_ID {
         return Err(StoreError::ForeignDatabase {
             path: path.to_owned(),
@@ -188,7 +221,16 @@ fn migrate_in_tx(conn: &Connection, path: &std::path::Path) -> StoreResult<()> {
             supported: SCHEMA_VERSION,
         });
     }
+    Ok((app_id, version))
+}
 
+fn migrate_in_tx(conn: &Connection, path: &std::path::Path) -> StoreResult<()> {
+    // Checked again although `open_writer` just did: another process may have
+    // created or upgraded the file in between. Now we hold the write lock.
+    let (app_id, version) = check_ownership(conn, path)?;
+    if app_id == 0 {
+        conn.execute_batch(&format!("PRAGMA application_id = {APPLICATION_ID}"))?;
+    }
     for (i, sql) in MIGRATIONS.iter().enumerate().skip(version.max(0) as usize) {
         conn.execute_batch(sql)?;
         conn.execute_batch(&format!("PRAGMA user_version = {}", i + 1))?;
@@ -241,8 +283,9 @@ mod tests {
         assert_eq!(kept, 1);
     }
 
-    /// v2 -> v3 rebuilds three tables: every row must arrive unchanged, on
-    /// the main line (`branch = ''`), with foreign keys still enforced.
+    /// v2 -> v3 rebuilds tables: every row must arrive unchanged, on the main
+    /// line (`branch = ''`), with foreign keys still enforced. v3 -> v4 moves
+    /// the timer to its run.
     #[test]
     fn upgrades_v2_steps_timers_and_failures_to_the_main_branch() {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
@@ -276,8 +319,8 @@ mod tests {
             "w||0|a|ok|31|json|2|7 w||1|b|err|32|json|1|8"
         );
         assert_eq!(
-            row("SELECT concat_ws('|', workflow_id, branch, idx, wake_at_ms) FROM timers"),
-            "w||2|99"
+            row("SELECT concat_ws('|', id, wake_at_ms, recoveries) FROM workflows"),
+            "w|99|0"
         );
         assert_eq!(
             row(
@@ -286,10 +329,7 @@ mod tests {
             ),
             "w||2|c|3|33|json|9"
         );
-        assert_eq!(
-            tables(&conn),
-            ["step_failures", "steps", "timers", "workflows"]
-        );
+        assert_eq!(tables(&conn), ["step_failures", "steps", "workflows"]);
         conn.execute("DELETE FROM workflows", [])
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(row("SELECT CAST(count(*) AS TEXT) FROM steps"), "0");

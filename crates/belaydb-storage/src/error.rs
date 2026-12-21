@@ -76,6 +76,12 @@ pub enum StoreError {
     /// operations in the same batch were unaffected.
     #[error("write operation panicked: {0}")]
     OperationPanicked(String),
+
+    /// This process is a fork of the one that opened the store.
+    #[error(
+        "the store was opened before this process was forked; open it again in the child process"
+    )]
+    Forked,
 }
 
 impl StoreError {

@@ -1,23 +1,34 @@
 //! Helpers shared by the crash-loop and power-loss tests: spawning and
-//! killing `crash-writer`, collecting the ids it acknowledged, and checking
-//! them against the database.
+//! killing `crash-writer`, collecting what it acknowledged, and checking that
+//! against the database.
 
 // Each test binary uses a different subset of these helpers.
 #![allow(dead_code, missing_docs)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use belaydb_storage::{Store, StoreConfig};
+use belaydb_core::{Engine, EngineConfig, Outcome, SystemClock, WorkflowStatus};
+use belaydb_crashtest::{
+    Ack, ENCODING, Slot, WORKFLOW_NAME, expected_bytes, expected_payload, run_id, run_number,
+    step_name,
+};
+use belaydb_storage::{Store, StoreConfig, StoreResult};
 
-/// Each run writes ids from its own block, so a write that committed but was
-/// never acknowledged (killed before printing) can never collide with the
-/// next run's ids. A run writes far fewer than this many rows.
-pub const IDS_PER_RUN: u64 = 1_000_000_000;
+/// Each writer process numbers its workflow runs from its own block, so a run
+/// that was stored but never acknowledged (killed before printing) can never
+/// collide with a later process's runs. A process starts far fewer than this.
+pub const RUNS_PER_PROCESS: u64 = 1_000_000_000;
+
+/// `first-run` argument of the `n`-th writer process, counted from 0.
+pub fn first_run(n: u64) -> u64 {
+    (n + 1) * RUNS_PER_PROCESS
+}
 
 /// The writer's `synchronous` setting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,12 +46,118 @@ impl Sync {
     }
 }
 
-/// Spawn the writer, let it run `run_ms`, kill it, return the ids it
+/// Everything acknowledged so far and still expected in the database.
+#[derive(Debug, Default)]
+pub struct Acked {
+    runs: BTreeMap<u64, RunAcks>,
+}
+
+#[derive(Debug, Default)]
+struct RunAcks {
+    started: bool,
+    steps: BTreeSet<u32>,
+    completed: bool,
+}
+
+impl Acked {
+    /// Add one acknowledgement. False if it was already there: the engine
+    /// then accepted the same start, step or completion twice, which G2, G3
+    /// and G7 rule out unless the first one was lost.
+    #[must_use]
+    pub fn insert(&mut self, ack: Ack) -> bool {
+        match ack {
+            Ack::Started(run) => !std::mem::replace(&mut self.run(run).started, true),
+            Ack::Step(run, idx) => self.run(run).steps.insert(idx),
+            Ack::Completed(run) => !std::mem::replace(&mut self.run(run).completed, true),
+        }
+    }
+
+    /// Stop expecting `ack`, after it was reported lost.
+    pub fn forget(&mut self, ack: Ack) {
+        match ack {
+            Ack::Started(run) => self.run(run).started = false,
+            Ack::Step(run, idx) => {
+                self.run(run).steps.remove(&idx);
+            }
+            Ack::Completed(run) => self.run(run).completed = false,
+        }
+    }
+
+    /// The newest run whose start, steps and completion were acknowledged.
+    pub fn newest_completed(&self) -> Option<u64> {
+        let whole = |a: &RunAcks| a.started && a.steps.contains(&0) && a.completed;
+        self.runs
+            .iter()
+            .rev()
+            .find(|(_, a)| whole(a))
+            .map(|(&run, _)| run)
+    }
+
+    fn run(&mut self, run: u64) -> &mut RunAcks {
+        self.runs.entry(run).or_default()
+    }
+}
+
+/// How many acknowledgements of each kind.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Counts {
+    pub started: u64,
+    pub steps: u64,
+    pub completed: u64,
+}
+
+impl Counts {
+    pub fn of(acks: &[Ack]) -> Self {
+        let mut counts = Self::default();
+        acks.iter().for_each(|&a| counts.add(a));
+        counts
+    }
+
+    pub fn add(&mut self, ack: Ack) {
+        match ack {
+            Ack::Started(_) => self.started += 1,
+            Ack::Step(..) => self.steps += 1,
+            Ack::Completed(_) => self.completed += 1,
+        }
+    }
+
+    /// Whether every kind occurred. If not, some guarantee went untested.
+    pub fn all_kinds(&self) -> bool {
+        self.started > 0 && self.steps > 0 && self.completed > 0
+    }
+}
+
+impl std::fmt::Display for Counts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} started, {} steps, {} completed",
+            self.started, self.steps, self.completed
+        )
+    }
+}
+
+/// Counts per kind plus the first few, for failure messages.
+pub fn summarize(acks: &[Ack]) -> String {
+    let first: Vec<_> = acks.iter().take(8).map(Ack::to_string).collect();
+    format!("{} (first: {})", Counts::of(acks), first.join(", "))
+}
+
+/// Whether `ack`, printed by the writer process whose runs start at
+/// `first_run`, is about a run that an earlier process started.
+pub fn is_resumed(ack: Ack, first_run: u64) -> bool {
+    match ack {
+        Ack::Started(_) => false,
+        Ack::Step(run, _) | Ack::Completed(run) => run < first_run,
+    }
+}
+
+/// Spawn the writer, let it run `run_ms`, kill it, return what it
 /// acknowledged.
-pub fn run_once(db: &Path, start_id: u64, run_ms: u64, sync: Sync) -> Result<Vec<String>, String> {
+pub fn run_once(db: &Path, first_run: u64, run_ms: u64, sync: Sync) -> Result<Vec<Ack>, String> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_crash-writer"))
         .arg(db)
-        .arg(start_id.to_string())
+        .arg(first_run.to_string())
         .env("CRASH_WRITER_SYNC", sync.as_env())
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -52,7 +169,7 @@ pub fn run_once(db: &Path, start_id: u64, run_ms: u64, sync: Sync) -> Result<Vec
     // Drain both pipes on their own threads so the child never blocks on a
     // full pipe; a blocked child would make the kill land at a less
     // interesting moment.
-    let out_reader = std::thread::spawn(move || read_acked_ids(stdout));
+    let out_reader = std::thread::spawn(move || read_acks(stdout));
     let err_reader = std::thread::spawn(move || {
         let mut s = String::new();
         let _ = BufReader::new(stderr).read_to_string(&mut s);
@@ -65,14 +182,14 @@ pub fn run_once(db: &Path, start_id: u64, run_ms: u64, sync: Sync) -> Result<Vec
     // hit an error, and that is a failure in its own right.
     let early_exit = child.try_wait().map_err(|e| format!("try_wait: {e}"))?;
     kill(&mut child)?;
-    let ids = join(out_reader)??;
+    let acks = join(out_reader)??;
     let stderr_text = join(err_reader)?;
     if let Some(status) = early_exit {
         return Err(format!(
             "crash-writer exited on its own ({status}) before the kill: {stderr_text}"
         ));
     }
-    Ok(ids)
+    Ok(acks)
 }
 
 pub fn kill(child: &mut Child) -> Result<(), String> {
@@ -91,9 +208,9 @@ pub fn kill(child: &mut Child) -> Result<(), String> {
 
 /// Read stdout until EOF. Only complete lines count: a line cut short by the
 /// kill was never fully printed and so was never acknowledged to the parent.
-pub fn read_acked_ids(stdout: impl Read) -> Result<Vec<String>, String> {
+pub fn read_acks(stdout: impl Read) -> Result<Vec<Ack>, String> {
     let mut reader = BufReader::new(stdout);
-    let mut ids = Vec::new();
+    let mut acks = Vec::new();
     let mut line = Vec::new();
     loop {
         line.clear();
@@ -101,32 +218,160 @@ pub fn read_acked_ids(stdout: impl Read) -> Result<Vec<String>, String> {
             .read_until(b'\n', &mut line)
             .map_err(|e| format!("read stdout: {e}"))?;
         if n == 0 || line.last() != Some(&b'\n') {
-            return Ok(ids);
+            return Ok(acks);
         }
         line.pop();
-        let id = String::from_utf8(line.clone()).map_err(|e| format!("stdout not utf-8: {e}"))?;
-        ids.push(id);
+        let line = std::str::from_utf8(&line).map_err(|e| format!("stdout not utf-8: {e}"))?;
+        acks.push(line.parse()?);
     }
 }
 
-/// Reopen the store, check its integrity, and return acknowledged ids that
-/// are not in it.
-pub fn verify(db: &Path, acked: &BTreeSet<String>) -> Result<Vec<String>, String> {
+/// Runs that [`verify`] also reads back one by one through the engine.
+const API_SAMPLE: usize = 50;
+
+/// Reopen the database, check it, and return the acknowledged calls whose
+/// effect is not in it.
+///
+/// `Err` means worse than a lost write: the database does not open, fails
+/// `PRAGMA integrity_check`, or holds content nobody wrote.
+///
+/// Reads both tables in bulk, because the power-loss test calls this after
+/// every cut on a growing database. The content check therefore covers every
+/// stored row, acknowledged or not. The newest [`API_SAMPLE`] acknowledged
+/// runs are read again through `Engine::get` and `Engine::history`, which is
+/// how a user would see them.
+pub fn verify(db: &Path, acked: &Acked) -> Result<Vec<Ack>, String> {
     let store = Store::open(StoreConfig::new(db)).map_err(|e| format!("reopen failed: {e}"))?;
-    let (integrity, present) = store
-        .read(|c| {
-            let integrity: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
-            let mut st = c.prepare("SELECT id FROM workflows")?;
-            let present = st
-                .query_map([], |r| r.get::<_, String>(0))?
-                .collect::<Result<BTreeSet<_>, _>>()?;
-            Ok((integrity, present))
-        })
-        .map_err(|e| format!("verification read failed: {e}"))?;
-    if integrity != "ok" {
-        return Err(format!("PRAGMA integrity_check: {integrity}"));
+    let stored = store
+        .read(read_all)
+        .map_err(|e| format!("verification read failed: {e}"))??;
+
+    let mut missing = Vec::new();
+    for (&run, acks) in &acked.runs {
+        let found = stored.get(&run);
+        if acks.started && found.is_none() {
+            missing.push(Ack::Started(run));
+        }
+        for &idx in &acks.steps {
+            if !found.is_some_and(|f| f.steps.contains(&idx)) {
+                missing.push(Ack::Step(run, idx));
+            }
+        }
+        if acks.completed && !found.is_some_and(|f| f.completed) {
+            missing.push(Ack::Completed(run));
+        }
     }
-    Ok(acked.difference(&present).cloned().collect())
+
+    let engine = Engine::new(
+        Arc::new(store),
+        Arc::new(SystemClock::new()),
+        EngineConfig::default(),
+    );
+    for &run in acked.runs.keys().rev().take(API_SAMPLE) {
+        if let Some(found) = stored.get(&run) {
+            check_through_engine(&engine, run, found).map_err(|e| format!("w{run}: {e}"))?;
+        }
+    }
+    Ok(missing)
+}
+
+/// A run as found in the database, its content already checked.
+#[derive(Debug, Default)]
+struct Found {
+    steps: BTreeSet<u32>,
+    completed: bool,
+}
+
+/// Every run in the database. The outer error is SQLite's, the inner one says
+/// what is wrong with the content.
+fn read_all(
+    c: &belaydb_storage::rusqlite::Connection,
+) -> StoreResult<Result<BTreeMap<u64, Found>, String>> {
+    let integrity: String = c.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+    if integrity != "ok" {
+        return Ok(Err(format!("PRAGMA integrity_check: {integrity}")));
+    }
+
+    let mut stored: BTreeMap<u64, Found> = BTreeMap::new();
+    let mut st = c.prepare(
+        "SELECT id, name, input, input_encoding, status, output, output_encoding FROM workflows",
+    )?;
+    let mut rows = st.query([])?;
+    while let Some(r) = rows.next()? {
+        let id: String = r.get(0)?;
+        let Some(run) = run_number(&id) else {
+            return Ok(Err(format!("run {id:?} was never started")));
+        };
+        let completed = r.get::<_, String>(4)? == "completed";
+        let intact = r.get::<_, String>(1)? == WORKFLOW_NAME
+            && is_payload(r.get(2)?, r.get(3)?, run, Slot::Input)
+            && (!completed || is_payload(r.get(5)?, r.get(6)?, run, Slot::Output));
+        if !intact {
+            return Ok(Err(format!("run {id} has a wrong name, input or output")));
+        }
+        let found = Found {
+            completed,
+            ..Found::default()
+        };
+        stored.insert(run, found);
+    }
+
+    let mut st =
+        c.prepare("SELECT workflow_id, branch, idx, name, outcome, payload, encoding FROM steps")?;
+    let mut rows = st.query([])?;
+    while let Some(r) = rows.next()? {
+        let (id, branch, idx): (String, String, u32) = (r.get(0)?, r.get(1)?, r.get(2)?);
+        let Some((run, found)) =
+            run_number(&id).and_then(|run| stored.get_mut(&run).map(|found| (run, found)))
+        else {
+            return Ok(Err(format!("step {idx} belongs to no run: {id:?}")));
+        };
+        let intact = branch.is_empty()
+            && r.get::<_, String>(3)? == step_name(idx)
+            && r.get::<_, String>(4)? == "ok"
+            && is_payload(r.get(5)?, r.get(6)?, run, Slot::Step(idx));
+        if !intact {
+            return Ok(Err(format!(
+                "step {branch:?}/{idx} of {id} has a wrong position, name or result"
+            )));
+        }
+        found.steps.insert(idx);
+    }
+    Ok(Ok(stored))
+}
+
+fn is_payload(bytes: Option<Vec<u8>>, encoding: Option<String>, run: u64, slot: Slot) -> bool {
+    encoding.as_deref() == Some(ENCODING) && bytes == Some(expected_bytes(run, slot))
+}
+
+/// `Engine::get` and `Engine::history` must report exactly what the tables
+/// hold.
+fn check_through_engine(engine: &Engine, run: u64, found: &Found) -> Result<(), String> {
+    let id = run_id(run).map_err(|e| e.to_string())?;
+    let ok = |slot| {
+        expected_payload(run, slot)
+            .map(Outcome::Ok)
+            .map_err(|e| e.to_string())
+    };
+
+    let history = engine.history(&id).map_err(|e| format!("history: {e}"))?;
+    let mut expected = Vec::new();
+    for &idx in &found.steps {
+        expected.push((idx.into(), step_name(idx), ok(Slot::Step(idx))?));
+    }
+    if history != expected {
+        return Err(format!("Engine::history returned {history:?}"));
+    }
+
+    let info = engine
+        .get(&id)
+        .map_err(|e| format!("get: {e}"))?
+        .ok_or("Engine::get does not find the run")?;
+    let completed = info.status == WorkflowStatus::Completed;
+    if completed != found.completed || (completed && info.outcome != Some(ok(Slot::Output)?)) {
+        return Err(format!("Engine::get returned {info:?}"));
+    }
+    Ok(())
 }
 
 pub fn join<T>(handle: JoinHandle<T>) -> Result<T, String> {

@@ -2,11 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
+use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 
 use crate::config::{StoreConfig, Synchronous};
 use crate::error::{StoreError, StoreResult};
 use crate::location;
+use crate::schema;
 
 /// Something about the configuration that weakens a guarantee. Not fatal;
 /// the SDK must show it to the user (G11: never silent).
@@ -54,7 +56,8 @@ pub(crate) fn prepare_file(config: &StoreConfig) -> StoreResult<PathBuf> {
     Ok(path)
 }
 
-/// Open the writer connection: enables WAL and applies write pragmas.
+/// Open the writer connection: refuses files that are not ours, then enables
+/// WAL and applies write pragmas.
 pub(crate) fn open_writer(path: &Path, config: &StoreConfig) -> StoreResult<Connection> {
     let conn = Connection::open_with_flags(
         path,
@@ -62,6 +65,18 @@ pub(crate) fn open_writer(path: &Path, config: &StoreConfig) -> StoreResult<Conn
     )
     .map_err(StoreError::from_sqlite)?;
     apply_common(&conn, config)?;
+
+    // Before anything that writes: is this file ours? Switching to WAL is
+    // stored in the file, so doing it first would modify another
+    // application's database and only then refuse it. If the file is refused,
+    // closing this connection must not checkpoint that application's WAL
+    // either, hence NO_CKPT_ON_CLOSE until the check has passed.
+    let no_checkpoint = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
+    conn.set_db_config(no_checkpoint, true)
+        .map_err(StoreError::from_sqlite)?;
+    schema::check_ownership(&conn, path)?;
+    conn.set_db_config(no_checkpoint, false)
+        .map_err(StoreError::from_sqlite)?;
 
     let mode: String = conn
         .query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))

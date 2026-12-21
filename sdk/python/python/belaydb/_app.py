@@ -17,7 +17,9 @@ from belaydb import _native
 from belaydb._errors import (
     BelayError,
     DurabilityWarning,
+    InputMismatchWarning,
     NotFoundError,
+    StorageError,
     WorkflowCancelledError,
     WorkflowConflictError,
     WorkflowFailedError,
@@ -68,6 +70,18 @@ def _check_seconds(name: str, value: float) -> float:
     return float(value)
 
 
+# Room for a cut-off error message (see `failure_payload`) in any encoding.
+_MIN_PAYLOAD_LIMIT = 128 * 1024
+
+
+def _check_int(name: str, value: int, low: int, high: int) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{name} must be an int")
+    if not low <= value <= high:
+        raise ValueError(f"{name} must be between {low} and {high}")
+    return value
+
+
 class App:
     """A belaydb application over one database file (API.md section 2)."""
 
@@ -78,13 +92,23 @@ class App:
         lease_seconds: float = 30.0,
         synchronous: Literal["full", "normal"] = "full",
         clock: _native.ManualClock | None = None,
+        max_recoveries: int = 20,
+        max_payload_bytes: int = 2 * 1024 * 1024,
     ) -> None:
         lease_seconds = _check_seconds("lease_seconds", lease_seconds)
         self.lease_seconds = lease_seconds
         self._lease_ms = max(1, round(lease_seconds * 1000))
         self._engine_obj: _native.Engine | None = _native.Engine(
-            os.fspath(path), lease_ms=self._lease_ms, synchronous=synchronous, clock=clock
+            os.fspath(path),
+            lease_ms=self._lease_ms,
+            synchronous=synchronous,
+            clock=clock,
+            max_recoveries=_check_int("max_recoveries", max_recoveries, 0, 0xFFFF_FFFF),
+            max_payload_bytes=_check_int(
+                "max_payload_bytes", max_payload_bytes, _MIN_PAYLOAD_LIMIT, 1_000_000_000
+            ),
         )
+        self._pid = os.getpid()
         self._lock = threading.Lock()
         self._workflows: dict[str, WorkflowDef] = {}
         # Workflow names this App does not define, and their run ids, seen
@@ -101,6 +125,13 @@ class App:
         engine = self._engine_obj
         if engine is None:
             raise BelayError("this App is closed")
+        if os.getpid() != self._pid:
+            # The engine refuses too; checking here as well makes run_worker
+            # raise instead of treating it as a database error to retry.
+            raise StorageError(
+                "this App was opened before the process was forked; open a new App in the "
+                "child process"
+            )
         return engine
 
     def close(self) -> None:
@@ -221,11 +252,18 @@ class App:
         elif not isinstance(workflow_id, str):
             raise TypeError("workflow_id must be a str")
         data = encode_json({"args": list(args), "kwargs": kwargs})
-        started, name, _status = self._engine.start_workflow(
+        started, name, _status, same_input = self._engine.start_workflow(
             workflow_id, definition.name, data, JSON
         )
         if not started and name != definition.name:
             raise WorkflowConflictError(workflow_id, name, definition.name)
+        if not started and not same_input:
+            warnings.warn(
+                f"workflow {workflow_id!r} was already started with different input; "
+                "the new input is ignored",
+                InputMismatchWarning,
+                stacklevel=2,
+            )
         return WorkflowHandle(self, workflow_id)
 
     def handle(self, workflow_id: str) -> WorkflowHandle:
@@ -314,6 +352,10 @@ class WorkflowHandle:
 
     def cancel(self) -> None:
         self._app._engine.cancel(self.workflow_id)
+
+    def retry(self) -> None:
+        """Run a failed run again from where it failed (API.md section 4)."""
+        self._app._engine.retry_failed(self.workflow_id)
 
     def history(self) -> list[StepRecord]:
         engine = self._app._engine

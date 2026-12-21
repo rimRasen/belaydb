@@ -342,6 +342,11 @@ impl Sim {
             clock.clone(),
             EngineConfig {
                 lease_duration: cfg.lease,
+                // Simulated crashes are frequent and innocent here; giving up
+                // on such a run would break the liveness check. The limit is
+                // covered by the model-based test.
+                max_recoveries: u32::MAX,
+                ..EngineConfig::default()
             },
         )
         .with_rng(SplitMix64::from_seed(seed ^ ENGINE_RNG_STREAM));

@@ -16,12 +16,15 @@
 //! the writer needs no clock (CLAUDE.md determinism rule).
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
+use std::time::Duration;
 
 use rusqlite::Connection;
 
+use crate::config::StoreConfig;
 use crate::error::StoreError;
 
 /// Counters for observing group commit. Snapshot via [`crate::Store::stats`].
@@ -35,6 +38,8 @@ pub struct WriterStats {
     pub largest_batch: u64,
     /// Transactions that failed to begin or commit.
     pub failed_batches: u64,
+    /// Times the WAL passed its limit and was cut back to zero.
+    pub wal_truncations: u64,
 }
 
 #[derive(Debug, Default)]
@@ -43,6 +48,7 @@ pub(crate) struct AtomicStats {
     operations: AtomicU64,
     largest_batch: AtomicU64,
     failed_batches: AtomicU64,
+    wal_truncations: AtomicU64,
 }
 
 impl AtomicStats {
@@ -52,6 +58,7 @@ impl AtomicStats {
             operations: self.operations.load(Ordering::Relaxed),
             largest_batch: self.largest_batch.load(Ordering::Relaxed),
             failed_batches: self.failed_batches.load(Ordering::Relaxed),
+            wal_truncations: self.wal_truncations.load(Ordering::Relaxed),
         }
     }
 }
@@ -198,12 +205,68 @@ fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
     }
 }
 
+pub(crate) fn wal_path(db: &Path) -> PathBuf {
+    let mut name = db.as_os_str().to_owned();
+    name.push("-wal");
+    PathBuf::from(name)
+}
+
+pub(crate) fn file_size(path: &Path) -> u64 {
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+/// Keeps the WAL file from growing without limit.
+pub(crate) struct WalLimit {
+    path: PathBuf,
+    max: u64,
+    /// Size at which to act next.
+    threshold: u64,
+    busy_timeout: Duration,
+}
+
+impl WalLimit {
+    /// How long a truncation may wait for readers. Writers queue up behind
+    /// it, so it must be short; our own reads take milliseconds.
+    const WAIT_FOR_READERS: Duration = Duration::from_millis(50);
+
+    pub(crate) fn new(db: &Path, config: &StoreConfig) -> Self {
+        let max = config.max_wal_bytes.max(1);
+        Self {
+            path: wal_path(db),
+            max,
+            threshold: max,
+            busy_timeout: config.busy_timeout,
+        }
+    }
+
+    /// Called after each batch, once its callers have their answers.
+    fn enforce(&mut self, conn: &Connection, stats: &AtomicStats) {
+        if file_size(&self.path) < self.threshold {
+            return;
+        }
+        // Failure is harmless (the WAL stays, nothing is lost) and expected
+        // while someone holds an old snapshot open.
+        let _ = conn.busy_timeout(Self::WAIT_FOR_READERS);
+        let blocked = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+            r.get::<_, i64>(0)
+        });
+        let _ = conn.busy_timeout(self.busy_timeout);
+        if matches!(blocked, Ok(0)) {
+            stats.wal_truncations.fetch_add(1, Ordering::Relaxed);
+        }
+        // If it could not be cut back, wait until it has grown by the limit
+        // again, so a stuck reader does not slow down every batch.
+        self.threshold = file_size(&self.path).saturating_add(self.max);
+    }
+}
+
 /// Body of the writer thread. Returns when every sender is dropped.
 pub(crate) fn run_writer(
     conn: Connection,
     rx: Receiver<Box<dyn Job>>,
     max_batch: usize,
     stats: Arc<AtomicStats>,
+    mut wal: WalLimit,
 ) {
     let max_batch = max_batch.max(1);
     while let Ok(first) = rx.recv() {
@@ -215,6 +278,7 @@ pub(crate) fn run_writer(
             }
         }
         run_batch(&conn, batch, &stats);
+        wal.enforce(&conn, &stats);
     }
     // Dropping the connection closes it; SQLite checkpoints the WAL on the
     // last close.

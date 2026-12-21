@@ -110,12 +110,12 @@ jobs:
           --ignored --exact negative_control_synchronous_normal_loses_writes
           --test-threads=1 --nocapture
 
-      - name: G1/G3 under power loss (synchronous=FULL)
+      - name: G1/G3/G7 under power loss (synchronous=FULL)
         env:
           POWERLOSS_ITERATIONS: ${{ inputs.iterations || '100' }}
         run: >
           cargo test -p belaydb-crashtest --test power_loss --
-          --ignored --exact g1_g3_acknowledged_writes_survive_power_loss
+          --ignored --exact g1_g3_g7_acknowledged_calls_survive_power_loss
           --test-threads=1 --nocapture
 
       - name: Unmount LazyFS

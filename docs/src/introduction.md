@@ -32,8 +32,11 @@ If the vocabulary above is new to you, read [Concepts](concepts.md) first.
 |---|---|
 | M0 Foundations (workspace, CI, determinism traits, guarantees draft) | Done |
 | M1 Storage layer (SQLite schema, writer thread, group commit) | Done |
-| M2 Core state machine (workflows, steps, leases, recovery) | In progress |
-| Everything after (simulator, timers, Python SDK, CLI, v0.1) | Not started |
+| M2 Core state machine (workflows, steps, leases, recovery) | Done |
+| M3 Simulator and power-loss tests | Done |
+| M4 Durable sleep and retries | Done |
+| M5 Python SDK | Done |
+| M6 Operator CLI, M7 v0.1 release | Next |
 
 See the [Roadmap](roadmap.md) for what comes next.
 
