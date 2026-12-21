@@ -21,3 +21,6 @@ docs/book/
 # Machine-local Claude Code settings and helpers
 .claude/settings.local.json
 .claude/worktrees/
+
+# The owner's private notes
+/EXPLAINED.md
