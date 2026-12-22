@@ -225,7 +225,7 @@ export class Worker {
   }
 
   #start(lease: Lease, workflow: AnyWorkflow): void {
-    const run = new Run(this.#core, lease, this.#log, this.#executing);
+    const run = new Run(this.#core, lease, this.#log, this.#executing, this.#app.telemetry);
     const { workflowId, attempt } = lease;
     const message = `run ${workflowId} started (attempt ${attempt})`;
     run.emit({ level: "debug", event: "run_started", message });
@@ -236,6 +236,7 @@ export class Worker {
       })
       .finally(() => {
         run.end();
+        run.recording.end();
         if (!this.#core.closed) this.#core.engine.end(lease);
         this.#running.delete(run);
         this.#changed = true;
@@ -247,8 +248,11 @@ export class Worker {
   async #execute(run: Run, workflow: AnyWorkflow): Promise<void> {
     type Result = { ok: true; value: unknown } | { ok: false; error: unknown };
     let result: Result | undefined;
-    const code = scope
-      .run({ branch: run.main }, async () => workflow.run(...inputOf(run.lease)))
+    // Unless the end is stored: a lost lease or an error of the engine keep it.
+    run.recording.ended("abandoned");
+    const start = async (): Promise<unknown> => workflow.run(...inputOf(run.lease));
+    const code = run.recording
+      .within(() => scope.run({ branch: run.main }, start))
       .then(
         (value): Result => ({ ok: true, value }),
         (error: unknown): Result => ({ ok: false, error }),
@@ -264,6 +268,7 @@ export class Worker {
     const { interrupt } = run;
     if (interrupt?.kind === "suspended") {
       const message = `run ${run.lease.workflowId} suspended`;
+      run.recording.ended("suspended");
       return run.emit({ level: "debug", event: "run_suspended", message });
     }
     if (interrupt?.kind === "abandoned") {
@@ -314,9 +319,11 @@ export class Worker {
     // Only now: before the commit it would be a claim, not a fact.
     if (failure) {
       const errorType = failure.type;
+      run.recording.ended("failed", errorType);
       const message = `run ${id} failed (${errorType})`;
       run.emit({ level: "warn", event: "run_failed", message, errorType });
     } else {
+      run.recording.ended("completed");
       run.emit({ level: "info", event: "run_completed", message: `run ${id} completed` });
     }
   }

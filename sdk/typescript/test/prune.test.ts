@@ -101,7 +101,8 @@ test("a worker whose run was pruned drops it like a lost lease", async (t) => {
   try {
     await app.start(flow, [], { workflowId: "a" });
     const stop = new AbortController();
-    const first = app.runWorker({ signal: stop.signal });
+    // With a second slot it could take its own expired run back.
+    const first = app.runWorker({ signal: stop.signal, concurrency: 1 });
     while (!log.some((e) => e.event === "run_started")) await pause(5);
     clock.advanceMs(60_001);
     await second.runWorker({ untilIdle: true });
@@ -112,6 +113,7 @@ test("a worker whose run was pruned drops it like a lost lease", async (t) => {
     await first;
     assert.ok(!log.some((e) => e.level === "warn" || e.level === "error"), JSON.stringify(log));
   } finally {
+    go();
     await second.close();
   }
 });

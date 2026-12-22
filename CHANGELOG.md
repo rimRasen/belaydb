@@ -13,6 +13,7 @@ All notable changes, by release. Versions follow [Semantic Versioning](https://s
 - Sleeps in parallel branches overlap: two parallel sleeps of an hour take one hour, not two. A sleeping branch no longer interrupts steps in other branches.
 - TypeScript SDK for Node 22.13 and newer, with the same features. Not on npm yet. See [the guide](docs/src/typescript.md).
 - Deleting old runs: `app.prune(older_than=...)`, `belaydb prune DB --older-than 30d`, and the App option `retention`, with which workers do it by themselves. Nothing is deleted unless you ask for it. See [Deleting old runs](docs/src/retention.md).
+- Traces and metrics through your own OpenTelemetry: `telemetry=True` in Python (`pip install 'belaydb[otel]'`), `telemetry: otel` in TypeScript. Off by default; belaydb itself sends nothing. See [Traces and metrics](docs/src/telemetry.md).
 - `belaydb.current_workflow_id()`, `WaitTimeoutError`; the command `belaydb queues`; `show` lists waiting steps and unread messages.
 - **Fixed: lost calls and damaged files when Python's `sqlite3` opens the same file in the same process** (Linux). On macOS belaydb now notices that its log was deleted and raises the new `DatabaseReplacedError`. It is still not allowed, see [the Python guide](docs/src/python.md#durability-settings).
 - **Fixed: `sys.exit()` in a workflow or step made the worker run it again without end**, hundreds of times a second; in a parallel branch it froze all async runs of the worker. The run now fails with `SystemExit`. The log event `run_interrupted` is gone.

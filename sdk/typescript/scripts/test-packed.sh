@@ -5,12 +5,15 @@ set -eu
 packages=$(cd "$1" && pwd)
 version=$(node -p 'require("./package.json").version')
 tests=$(pwd)/test
+# What the tests need besides belaydb, in the versions of package.json.
+extra=$(node -p 'Object.entries(require("./package.json").devDependencies)
+  .filter(([name]) => name.startsWith("@opentelemetry/")).map((e) => e.join("@")).join(" ")')
 project=$(mktemp -d)
 cd "$project"
 echo '{ "private": true, "type": "module" }' > package.json
 # Both by hand, because they are not on npm yet.
 npm install --ignore-scripts --no-audit --no-fund \
-  "$packages/belaydb-$version.tgz" "$packages/belaydb-$2-$version.tgz"
+  "$packages/belaydb-$version.tgz" "$packages/belaydb-$2-$version.tgz" $extra
 cp -r "$tests" test
 cp -r "$tests/../examples" examples
 rm test/internals.test.ts # looks into the package, not at it

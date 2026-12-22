@@ -55,7 +55,8 @@ test("g6: a run whose worker is gone is taken over; the old one can't write", as
   define(second, "second", Promise.resolve());
   const run = await app.start(flow, []);
   const stop = new AbortController();
-  const first = app.runWorker({ signal: stop.signal });
+  // With a second slot it could take its own expired run back.
+  const first = app.runWorker({ signal: stop.signal, concurrency: 1 });
   while (!log.some((e) => e.event === "run_started")) await pause(5);
   await second.runWorker({ untilIdle: true });
   assert.equal(await run.status(), "pending");

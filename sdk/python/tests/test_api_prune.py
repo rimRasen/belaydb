@@ -169,7 +169,10 @@ def test_a_worker_whose_run_was_pruned_drops_it(tmp_path, clock, caplog):
             define(fast, False)
             slow.start(flow, workflow_id="a")
             stop = threading.Event()
-            worker = threading.Thread(target=slow.run_worker, kwargs={"stop": stop})
+            # With a second slot it could take its own expired run back.
+            worker = threading.Thread(
+                target=slow.run_worker, kwargs={"stop": stop, "concurrency": 1}
+            )
             worker.start()
             try:
                 assert inside.wait(10)

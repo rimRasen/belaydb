@@ -156,7 +156,8 @@ date) and a `SplitMix64` from one seed, so one number reproduces a whole run.
 - No `unsafe` code (`unsafe_code = "forbid"` for the whole workspace). The
   only planned exception is the fault-injecting VFS, which will need a written
   justification.
-- No telemetry, no network calls, no logging of payloads.
+- No network calls, no logging of payloads, and no telemetry, except to
+  [your own OpenTelemetry](telemetry.md) if you ask for it.
 - SQLite is bundled (compiled into the engine) so every platform runs the
   same tested SQLite version, not whatever the operating system ships.
 

@@ -25,6 +25,7 @@ import {
   stepDef,
   transact,
 } from "./steps.ts";
+import { OpenTelemetry, type OpenTelemetryApi, Telemetry } from "./telemetry.ts";
 import { type SendOptions, decode, failureIn, payloadOf } from "./waits.ts";
 import { Worker, type WorkerOptions } from "./worker.ts";
 
@@ -43,6 +44,8 @@ export interface AppOptions {
   transactionTimeoutMs?: number;
   /** Workers delete completed and cancelled runs after this time. Default: never. */
   retentionMs?: number;
+  /** Spans and metrics: `import * as otel from "@opentelemetry/api"`. Default: none. */
+  telemetry?: OpenTelemetryApi;
   /** Default: warnings and errors go to stderr. */
   log?: Logger;
 }
@@ -96,6 +99,8 @@ export class App {
   readonly #workflows = new Map<string, AnyWorkflow>();
   readonly #workers = new Map<Worker, Promise<void>>();
   /** @internal */
+  readonly telemetry: Telemetry;
+  /** @internal */
   readonly retentionMs: number | undefined;
   /** @internal Runs of workflows that this App doesn't define. */
   readonly skipped = { names: new Set<string>(), runs: new Set<string>() };
@@ -106,6 +111,10 @@ export class App {
     if (retentionMs !== undefined) checkMs("retentionMs", retentionMs, 1);
     this.retentionMs = retentionMs;
     this.#log = safely(options.log ?? defaultLogger);
+    this.telemetry =
+      options.telemetry === undefined
+        ? new Telemetry()
+        : new OpenTelemetry(options.telemetry, this.#log);
     this.#core = new Core(
       checkString("path", path),
       {

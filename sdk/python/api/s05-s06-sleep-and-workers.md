@@ -91,6 +91,7 @@ app.run_worker(
 | `lease_lost` | INFO | |
 | `runs_pruned` (section 16) | INFO | `runs` |
 | `prune_failed` | WARNING | `error` |
+| `telemetry_failed` (section 17; once per App) | WARNING | `error_type` |
 | `workflow_unknown` (once per name) | WARNING | `workflow` |
 | `claim_failed` | WARNING | `error` |
 | `storage_error` | WARNING | `error` |

@@ -34,7 +34,7 @@ CI also runs `cargo deny`, the power-loss test (Linux only), and nightly runs wi
 ## Rules that protect the guarantees
 - `belaydb-core` does I/O only through `belaydb-storage`, reads time only through `Clock`, and gets randomness only through `RandomSource`. Otherwise the simulator can't reproduce a run. `clippy.toml` enforces the time part.
 - The core never calls user code and never interprets payloads: they are bytes plus an encoding tag. SDKs run the functions and report the results.
-- No `unsafe`, no telemetry, no network calls. Payloads never go into logs or, unless asked for, into command output.
+- No `unsafe`, no network calls, no telemetry except to the OpenTelemetry that the user sets up and asks for (D194). Payloads never go into logs or, unless asked for, into command output.
 - A migration that is on `main` is never edited. Add a new one, with a test that upgrades a database from the version before.
 - Every guarantee has a test that names it (`g3_…`, or G3 in the doc comment). Fix a bug by first writing the test that fails.
 - Randomized tests print their seed on failure. A seed that found a bug becomes a regression test.

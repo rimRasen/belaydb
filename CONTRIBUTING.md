@@ -73,7 +73,7 @@ the book):
 - The Rust core never calls user code; SDKs run user functions and report
   results.
 - Payloads are opaque bytes plus an encoding tag.
-- No `unsafe`, no telemetry, no network calls, no logging of payloads.
+- No `unsafe`, no network calls, no telemetry except to the user's own OpenTelemetry if they ask for it (D194), no logging of payloads.
 - Prefer returning errors to panicking; explain *why* in comments where the
   reason is not obvious, especially for durability and ordering decisions.
 

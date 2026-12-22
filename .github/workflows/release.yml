@@ -310,7 +310,7 @@ jobs:
         with:
           name: dist-${{ matrix.platform.name }}
           path: sdk/python/dist
-      - run: python -m pip install pytest dist/*
+      - run: python -m pip install pytest opentelemetry-sdk dist/*
       - run: python -m pytest -v
 
   python-test-alpine:
@@ -342,7 +342,7 @@ jobs:
           docker run --rm --init --user "$(id -u):$(id -g)" --env HOME=/tmp \
             --volume "$PWD:/repo" --workdir /repo/sdk/python "$IMAGE" sh -euc '
               python -m venv /tmp/venv
-              /tmp/venv/bin/python -m pip install pytest dist/*.whl
+              /tmp/venv/bin/python -m pip install pytest opentelemetry-sdk dist/*.whl
               /tmp/venv/bin/python -m pytest -v
             '
 

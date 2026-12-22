@@ -164,7 +164,8 @@ async function execute<A extends unknown[], R>(
 ): Promise<Outcome> {
   const controller = new AbortController();
   const step = { at, signal: controller.signal };
-  const call = scope.run({ branch, step }, () => plain(fn, args));
+  const recording = branch.run.telemetry.step(branch.run.lease, at, def.name);
+  const call = recording.within(() => scope.run({ branch, step }, () => plain(fn, args)));
   const { executing } = branch.run;
   executing.add(call);
   call.then(
@@ -173,7 +174,11 @@ async function execute<A extends unknown[], R>(
   );
   let timer: NodeJS.Timeout | undefined;
   try {
-    if (def.timeoutMs === undefined) return { value: await call };
+    if (def.timeoutMs === undefined) {
+      const value = await call;
+      recording.ended("ok");
+      return { value };
+    }
     const { timeoutMs, name } = def;
     const timeout = new Promise<never>((_, reject) => {
       timer = setTimeout(() => {
@@ -183,10 +188,14 @@ async function execute<A extends unknown[], R>(
         reject(error);
       }, timeoutMs);
     });
-    return { value: await Promise.race([call, timeout]) };
+    const value = await Promise.race([call, timeout]);
+    recording.ended("ok");
+    return { value };
   } catch (error) {
+    recording.ended("error", failureOf(error).type);
     return { error };
   } finally {
+    recording.end();
     clearTimeout(timer);
   }
 }
@@ -293,34 +302,46 @@ export function callTransactionStep<A extends unknown[], R>(
   return recorded(def, branch, args, async (run, step) => {
     const tx = await run.call((engine) => engine.beginStep(run.lease, step));
     let error: unknown;
+    // Until after the commit, which can fail as well.
+    const recording = run.telemetry.step(run.lease, step, def.name);
     try {
       // For a storage error the run is given up, even if the code catches it.
       const open = new Transaction(tx, (e) => void run.failed(e));
       const inStep = { branch, step: { at: step, signal: new AbortController().signal } };
       let result: { value: R } | undefined;
       try {
-        result = { value: scope.run(inStep, () => fn(open, ...args)) };
+        result = { value: recording.within(() => scope.run(inStep, () => fn(open, ...args))) };
       } catch (e) {
         error = e;
+        recording.ended("error", failureOf(e).type);
       }
       if (run.dead) return await never<string>();
       if (result) {
         const { value } = result;
-        const data = toJson(
-          inTransaction(name, () => value),
-          `the result of ${name}`,
-        );
+        let data: string;
+        try {
+          data = toJson(
+            inTransaction(name, () => value),
+            `the result of ${name}`,
+          );
+        } catch (e) {
+          recording.ended("error", failureOf(e).type);
+          throw e;
+        }
         try {
           await run.call(() => tx.commit(data));
+          recording.ended("ok");
           return data;
         } catch (e) {
           if (!(e instanceof SqlError)) throw e;
           error = e; // a deferred constraint, or the time is over
+          recording.ended("error", failureOf(e).type);
         }
       }
     } finally {
       // Before the failure is reported, which is a write of its own.
       tx.rollback();
+      recording.end();
     }
     throw await reportFailure(run, def, step, error);
   });

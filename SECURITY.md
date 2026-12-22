@@ -30,7 +30,8 @@ project, so we cannot promise fixed response times.
 - The engine does not encrypt the file. If you need encryption at rest, use
   operating-system disk encryption (SQLCipher support may be documented
   later).
-- The engine has no telemetry and makes no network calls, and it does not log
-  payloads.
+- belaydb makes no network calls and does not log payloads. With the option
+  `telemetry` it hands names, workflow IDs and durations, never payloads, to the
+  OpenTelemetry that your application has set up; without it, nothing.
 - When you attach a database file to a bug report, assume its whole contents
   will be read. Prefer a minimal reproduction instead.

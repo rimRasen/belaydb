@@ -28,7 +28,8 @@ Changelog = "https://github.com/rimRasen/belaydb/blob/main/CHANGELOG.md"
 Issues = "https://github.com/rimRasen/belaydb/issues"
 
 [project.optional-dependencies]
-test = ["pytest>=8"]
+test = ["pytest>=8", "opentelemetry-sdk>=1.24"]
+otel = ["opentelemetry-api>=1.24"]
 
 [project.scripts]
 # The Rust command line (crates/belaydb-cli), built into the native module.

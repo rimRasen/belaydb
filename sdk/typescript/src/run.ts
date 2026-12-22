@@ -19,6 +19,7 @@ import {
 } from "./errors.ts";
 import type { LogEntry, Logger } from "./log.ts";
 import type { Core, Engine, Lease, Recorded, StepRef } from "./native.ts";
+import { type Recording, Telemetry } from "./telemetry.ts";
 
 export interface Position {
   readonly branch: string;
@@ -82,6 +83,9 @@ export class Run {
   interrupt: Interrupt | undefined;
   /** The worker's: step functions that are running, also of dropped runs. */
   readonly executing: Set<Promise<unknown>>;
+  readonly telemetry: Telemetry;
+  /** Of this execution. */
+  readonly recording: Recording;
 
   readonly #branches = new Set<Branch>();
   readonly #waits = new Set<Wait>();
@@ -96,7 +100,15 @@ export class Run {
   #idleTimer: NodeJS.Timeout | undefined;
   #stop!: () => void;
 
-  constructor(core: Core, lease: Lease, log: Logger, executing: Set<Promise<unknown>>) {
+  constructor(
+    core: Core,
+    lease: Lease,
+    log: Logger,
+    executing: Set<Promise<unknown>>,
+    telemetry = new Telemetry(),
+  ) {
+    this.telemetry = telemetry;
+    this.recording = telemetry.run(lease);
     this.executing = executing;
     this.core = core;
     this.lease = lease;

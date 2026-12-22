@@ -43,6 +43,7 @@ belaydb.App(
     max_payload_bytes: int = 2 * 1024 * 1024,
     transaction_timeout: float = 4.0,
     retention: float | None = None,
+    telemetry: bool = False,
 )
 ```
 
@@ -66,6 +67,7 @@ belaydb.App(
   (section 15).
 - `retention`: workers delete completed and cancelled runs that finished more
   than so many seconds ago (section 16). Default: nothing is deleted.
+- `telemetry`: spans and metrics through OpenTelemetry (section 17).
 - **Fork.** An `App` can't be used in a process forked after it was opened
   (`multiprocessing` with the `fork` method, `gunicorn --preload`): its methods
   raise `belaydb.StorageError`. Open an `App` in each process.

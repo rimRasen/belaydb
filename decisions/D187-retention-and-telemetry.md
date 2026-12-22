@@ -26,3 +26,5 @@
 - No payloads and no messages of errors that user code raised, as in the logs: only the class name of the error. So the usual `record_exception` is not used.
 - The executions of one run (before and after a sleep or a crash) are separate traces with the same `belaydb.workflow_id`. Joining them into one trace would mean storing the trace context with the run; a trace of a month is hard to use in most tools, too. Can be added later.
 - An error inside telemetry never fails a run.
+- The span of a transaction step ends after the commit, because a commit can fail (a deferred constraint) and is part of the step's time. For other steps it covers the function only.
+- The tests use the 2.x line of OpenTelemetry's JavaScript SDK with API 1.9: 3.x needs Node 22.15, and belaydb supports 22.13.

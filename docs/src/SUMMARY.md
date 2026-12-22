@@ -7,6 +7,7 @@
 - [Messages, child workflows, queues](messaging.md)
 - [Your own tables: transaction steps](transactions.md)
 - [Deleting old runs](retention.md)
+- [Traces and metrics](telemetry.md)
 - [Command line](cli.md)
 - [Concepts](concepts.md)
 - [Guarantees](guarantees.md)

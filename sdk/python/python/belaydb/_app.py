@@ -43,6 +43,7 @@ from belaydb._runtime import (
     validate_name,
     workflow_def,
 )
+from belaydb._telemetry import OpenTelemetry, Telemetry
 from belaydb._transactions import SqlParams, SqlResult, Transaction
 
 F = TypeVar("F", bound=Callable[..., Any])
@@ -118,6 +119,7 @@ class App:
         max_payload_bytes: int = 2 * 1024 * 1024,
         transaction_timeout: float = 4.0,
         retention: float | None = None,
+        telemetry: bool = False,
     ) -> None:
         lease_seconds = _check_seconds("lease_seconds", lease_seconds)
         self.lease_seconds = lease_seconds
@@ -125,6 +127,9 @@ class App:
         self._retention_ms = (
             None if retention is None else seconds_to_ms(_check_seconds("retention", retention))
         )
+        if not isinstance(telemetry, bool):
+            raise TypeError("telemetry must be a bool")
+        self._telemetry = OpenTelemetry() if telemetry else Telemetry()
         self._engine_obj: _native.Engine | None = _native.Engine(
             os.fspath(path),
             lease_ms=self._lease_ms,

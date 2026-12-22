@@ -376,7 +376,9 @@ class Worker:
             self._skip_ids.add(lease.workflow_id)
             self._give_back(lease)
             return False
-        ctx = RunContext(self.engine, lease, is_async=definition.is_async)
+        ctx = RunContext(
+            self.engine, lease, is_async=definition.is_async, telemetry=self.app._telemetry
+        )
         ctx.stop_event = self.stop
         emit(
             logging.DEBUG,
@@ -452,6 +454,10 @@ class Worker:
     # ------------------------------------------------------------ execution
 
     def _run_sync(self, ctx: RunContext, definition: WorkflowDef) -> None:
+        with ctx.telemetry.run(ctx.lease) as ctx.recording:
+            self._execute_sync(ctx, definition)
+
+    def _execute_sync(self, ctx: RunContext, definition: WorkflowDef) -> None:
         _branch_var.set(ctx.main)
         exc: BaseException | None = None
         result: Any = None
@@ -466,6 +472,10 @@ class Worker:
             self._internal_error(ctx)
 
     async def _run_async(self, ctx: RunContext, definition: WorkflowDef) -> None:
+        with ctx.telemetry.run(ctx.lease) as ctx.recording:
+            await self._execute_async(ctx, definition)
+
+    async def _execute_async(self, ctx: RunContext, definition: WorkflowDef) -> None:
         _branch_var.set(ctx.main)
         ctx.tasks[asyncio.current_task()] = ctx.main
         exc: BaseException | None = None
@@ -493,10 +503,13 @@ class Worker:
     def _finish(self, ctx: RunContext, exc: BaseException | None, result: Any) -> None:
         # Calls the engine, so async runs do this in a thread.
         outcome = _classify(ctx, exc, result)
+        # Until the end is stored; a lost lease or an error of the engine keep it.
+        ctx.recording.ended("abandoned")
         about = run_fields(ctx.lease)
         run = ctx.workflow_id
         if outcome.action == "suspended":
             # The engine already took the lease back.
+            ctx.recording.ended("suspended")
             emit(logging.DEBUG, "run_suspended", "run %s suspended", run, **about)
             return
         if outcome.action == "abandon" or ctx.abandoned.is_set():
@@ -524,9 +537,11 @@ class Worker:
         else:
             # Only now: before the commit it would be a claim, not a fact.
             if outcome.kind == "ok":
+                ctx.recording.ended("completed")
                 emit(logging.INFO, "run_completed", "run %s completed", run, **about)
             else:
                 kind = outcome.error_type
+                ctx.recording.ended("failed", kind)
                 message = "run %s failed (%s)"
                 emit(logging.WARNING, "run_failed", message, run, kind, **about, error_type=kind)
 

@@ -26,7 +26,7 @@ await app.runWorker();
 
 ## 2. App
 
-`new App(path, options?)` opens the file or creates it, on the calling thread. Options: `leaseMs` (30000), `synchronous` ("full" or "normal"; "normal" weakens G1 and logs `durability_warning`), `maxRecoveries` (20), `maxPayloadBytes` (2 MiB; at least 128 KiB), `transactionTimeoutMs` (4000), `retentionMs` (section 13; default: nothing is deleted), `clock` (a `ManualClock`, for tests), `log` (section 6).
+`new App(path, options?)` opens the file or creates it, on the calling thread. Options: `leaseMs` (30000), `synchronous` ("full" or "normal"; "normal" weakens G1 and logs `durability_warning`), `maxRecoveries` (20), `maxPayloadBytes` (2 MiB; at least 128 KiB), `transactionTimeoutMs` (4000), `retentionMs` (section 13; default: nothing is deleted), `telemetry` (section 14; default: none), `clock` (a `ManualClock`, for tests), `log` (section 6).
 
 `await app.close()` stops the App's workers, waits for them, then closes the file. Afterwards every call throws a `BelayError`. `await using app = new App(…)` does the same. In a workflow or a step it throws, because it would wait for itself.
 
@@ -104,3 +104,7 @@ One file can be used by Python and TypeScript at the same time: the command line
 
 - `await app.prune({ olderThanMs, failed? })` deletes completed and cancelled runs that finished at least so long ago, with `failed: true` failed ones, too, and returns how many. It can't be undone. G14 says what is kept although it is old enough. In workflow code it throws; in a step it is allowed. Afterwards the id is unknown (`NotFoundError`) and free: starting it starts a new run.
 - With the App option `retentionMs`, every worker does this by itself, never for failed runs: at its start, then about once a minute, and at once again while there is more. With `untilIdle` it returns only after all of it is deleted. Log events: `runs_pruned` and `prune_failed`.
+
+## 14. Telemetry
+
+With the App option `telemetry`, the module `@opentelemetry/api` of the application (`import * as otel from "@opentelemetry/api"`), workers record spans and metrics through it. Anything else throws `TypeError` before a file is created. Names, attributes, outcomes and what is never recorded are the same as in section 17 of the [Python contract](../python/api/s17-telemetry.md). belaydb sends nothing itself and does not depend on the package. Log event: `telemetry_failed`, for the first failure of an App.

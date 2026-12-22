@@ -43,6 +43,7 @@ from belaydb._errors import (
 )
 from belaydb._fingerprint import fingerprint
 from belaydb._log import emit, run_fields
+from belaydb._telemetry import Recording, Telemetry
 from belaydb._transactions import Transaction
 
 
@@ -322,8 +323,12 @@ def branch_task_factory(loop: asyncio.AbstractEventLoop, coro: Any, **kwargs: An
 class RunContext:
     """State of one run being executed by a worker, shared with its renewal thread."""
 
-    def __init__(self, engine: Any, lease: Any, *, is_async: bool) -> None:
+    def __init__(
+        self, engine: Any, lease: Any, *, is_async: bool, telemetry: Telemetry | None = None
+    ) -> None:
         self.engine = engine
+        self.telemetry = telemetry or Telemetry()
+        self.recording = Recording()  # of this execution; the worker replaces it
         self.workflow_id: str = lease.workflow_id
         self.name: str = lease.name
         self.is_async = is_async
@@ -385,6 +390,9 @@ class RunContext:
     # the error mapping of API.md section 6 is in one place.
     def call(self, method: str, *args: Any) -> Any:
         return self.guarded(getattr(self.engine, method), *args)
+
+    def record_step(self, pos: StepPos, name: str) -> Recording:
+        return self.telemetry.step(self.lease, pos, name)
 
     def guarded(self, f: Callable[..., Any], *args: Any) -> Any:
         if self.dead or self.abandoned.is_set():
@@ -574,11 +582,13 @@ def call_sync_step(step: StepDef, args: tuple, kwargs: dict) -> Any:
         ctx.abandon_for_stop()
     token = _step_var.set((ctx.workflow_id, pos))
     try:
-        result = step.fn(*args, **kwargs)
-    except Exception as exc:
-        failure: Exception | None = exc
-    else:
-        failure = None
+        with ctx.record_step(pos, step.name) as recording:
+            failure: Exception | None = None
+            try:
+                result = step.fn(*args, **kwargs)
+            except Exception as exc:
+                failure = exc
+                recording.ended("error", type(exc).__name__)
     finally:
         _step_var.reset(token)
     if failure is not None:
@@ -614,7 +624,10 @@ def call_transaction_step(step: StepDef, engine: Any, args: tuple, kwargs: dict)
         ctx.abandon_for_stop()
     native = ctx.call("begin_step", ctx.lease, pos.index, step.name, pos.branch, args_print)
     try:
-        data, failure = _try_transaction(ctx, pos, step, native, args, kwargs)
+        with ctx.record_step(pos, step.name) as recording:
+            data, failure = _try_transaction(ctx, pos, step, native, args, kwargs)
+            if failure is not None:
+                recording.ended("error", type(failure).__name__)
     finally:
         # Before the failure is reported, which is a write of its own. After a
         # commit this does nothing.
@@ -675,20 +688,23 @@ async def _execute_async_step(
     token = _step_var.set((ctx.workflow_id, pos))
     failure: Exception | None = None
     try:
-        coro = step.fn(*args, **kwargs)
-        if step.timeout is not None:
+        with ctx.record_step(pos, step.name) as recording:
             try:
-                result = await asyncio.wait_for(coro, step.timeout)
-            except TimeoutError as exc:
-                if str(exc):
-                    raise
-                raise TimeoutError(
-                    f"step {step.name!r} timed out after {step.timeout} s"
-                ) from None
-        else:
-            result = await coro
-    except Exception as exc:
-        failure = exc
+                coro = step.fn(*args, **kwargs)
+                if step.timeout is not None:
+                    try:
+                        result = await asyncio.wait_for(coro, step.timeout)
+                    except TimeoutError as exc:
+                        if str(exc):
+                            raise
+                        raise TimeoutError(
+                            f"step {step.name!r} timed out after {step.timeout} s"
+                        ) from None
+                else:
+                    result = await coro
+            except Exception as exc:
+                failure = exc
+                recording.ended("error", type(exc).__name__)
     finally:
         _step_var.reset(token)
     if failure is not None:
