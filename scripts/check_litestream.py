@@ -7,7 +7,7 @@ binary. It kills an application and Litestream at the same moment, as if the
 machine were gone, restores, and compares with what the application had
 confirmed. Then it goes on with the restored file and the same replica, and
 loses the machine again. At last it stops both in order: nothing may be missing.
-Results are in docs/src/correctness.md (DECISIONS D204).
+Results are in docs/src/correctness-durability.md (DECISIONS D204).
 """
 
 import contextlib

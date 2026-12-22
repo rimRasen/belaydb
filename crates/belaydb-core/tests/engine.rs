@@ -107,6 +107,51 @@ fn g1_g2_start_is_durable_and_idempotent() {
     assert_eq!(engine.list(None, 10).unwrap().len(), 1);
 }
 
+/// G2 as a race: four engines with their own connections to one file start the
+/// same IDs at the same moment. Exactly one of them is told that it started
+/// the run, and its input is the one that is stored.
+#[test]
+fn g2_only_one_of_several_racing_starts_wins() {
+    const RUNS: usize = 100;
+    let f = fixture();
+    let engines: Vec<Engine> = (0..4).map(|_| engine_at(&f.path, &f.clock)).collect();
+    let barrier = std::sync::Barrier::new(engines.len());
+    // For each engine, the runs that it was told it started.
+    let won: Vec<Vec<usize>> = std::thread::scope(|scope| {
+        let starters: Vec<_> = engines
+            .iter()
+            .enumerate()
+            .map(|(who, engine)| {
+                let barrier = &barrier;
+                scope.spawn(move || {
+                    let start = |run: usize| {
+                        barrier.wait();
+                        let input = Some(json(&who.to_string()));
+                        let id = wid(&format!("order-{run}"));
+                        engine.start_workflow(&id, "charge", input).unwrap()
+                            == StartOutcome::Started
+                    };
+                    (0..RUNS).filter(|run| start(*run)).collect()
+                })
+            })
+            .collect();
+        starters.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let mut starters = vec![Vec::new(); RUNS];
+    for (who, runs) in won.iter().enumerate() {
+        runs.iter().for_each(|run| starters[*run].push(who));
+    }
+    for (run, who) in starters.iter().enumerate() {
+        assert_eq!(who.len(), 1, "order-{run} was started by {who:?}");
+        let id = wid(&format!("order-{run}"));
+        let stored = f.engine.inspect(&id).unwrap().unwrap();
+        assert_eq!(stored.input, Some(json(&who[0].to_string())), "order-{run}");
+    }
+    assert_eq!(f.engine.list(None, usize::MAX).unwrap().len(), RUNS);
+    // Else it was no race.
+    assert!(won.iter().filter(|runs| !runs.is_empty()).count() > 1);
+}
+
 /// G3, G10: the same index in different branches is a different step, for
 /// checkpoints, failure counts and sleeps, also after reopening; history
 /// lists branches in numeric order.

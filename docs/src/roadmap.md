@@ -55,7 +55,7 @@ plan uses exit criteria, not dates. Current state is tracked in
 - Scheduled (cron) workflows. Built, not released.
 - Backups (guide written): a documented Litestream setup with an honest recovery point
   (asynchronous replication can lose the last seconds).
-- Correctness report v1.
+- Correctness report v1 (written): a table with the evidence and the gaps of each guarantee
 - Examples for popular agent frameworks.
 
 **Later (v1.0 candidates)**
