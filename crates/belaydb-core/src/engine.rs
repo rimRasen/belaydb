@@ -38,6 +38,7 @@ use crate::types::{
 
 mod children;
 mod messages;
+mod patches;
 mod prune;
 mod queues;
 mod transactions;
@@ -496,6 +497,9 @@ fn finish(
             id
         ],
     )?;
+    if status == WorkflowStatus::Failed {
+        patches::remember_waiting_steps(c, id)?;
+    }
     c.execute(
         "DELETE FROM step_failures WHERE workflow_id = ?1",
         params![id],
@@ -1008,6 +1012,7 @@ impl Engine {
                     });
                 }
             }
+            patches::remember_failed_steps(c, id.as_str())?;
             c.execute(
                 "DELETE FROM steps AS s
                  WHERE workflow_id = ?1 AND outcome = 'err'
@@ -1236,6 +1241,12 @@ impl Engine {
                 )?
                 .query_map(params![id.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?
                 .collect::<Result<Vec<(String, i64)>, _>>()?;
+            let patches = c
+                .prepare("SELECT branch, idx, name FROM belaydb_patches WHERE workflow_id = ?1")?
+                .query_map(params![id.as_str()], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?
+                .collect::<Result<Vec<(String, i64, String)>, _>>()?;
             Ok(Some((
                 info,
                 input,
@@ -1243,11 +1254,17 @@ impl Engine {
                 failures,
                 waits,
                 unread,
+                patches,
             )))
         })?;
-        let Some((info, (input, encoding), steps, failures, waits, unread)) = found else {
+        let Some((info, (input, encoding), steps, failures, waits, unread, patches)) = found else {
             return Ok(None);
         };
+        let mut patches = patches
+            .into_iter()
+            .map(|(branch, idx, name)| Ok((stored_pos(&branch, idx)?, name)))
+            .collect::<EngineResult<Vec<_>>>()?;
+        patches.sort();
         let mut waiting = waits
             .into_iter()
             .map(|(branch, idx, name, deadline, is_sleep)| {
@@ -1281,6 +1298,7 @@ impl Engine {
             retrying,
             waiting,
             unread: unread.into_iter().map(|(t, n)| (t, to_u64(n))).collect(),
+            patches,
         }))
     }
 }

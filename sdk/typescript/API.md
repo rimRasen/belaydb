@@ -108,3 +108,7 @@ One file can be used by Python and TypeScript at the same time: the command line
 ## 14. Telemetry
 
 With the App option `telemetry`, the module `@opentelemetry/api` of the application (`import * as otel from "@opentelemetry/api"`), workers record spans and metrics through it. Anything else throws `TypeError` before a file is created. Names, attributes, outcomes and what is never recorded are the same as in section 17 of the [Python contract](../python/api/s17-telemetry.md). belaydb sends nothing itself and does not depend on the package. Log event: `telemetry_failed`, for the first failure of an App.
+
+## 15. Changing workflow code
+
+`await patched(name)` returns whether this run may take the changed code called `name` from here on (G15). `false` if the run was already past this place with the old code. The rules are those of section 18 of the [Python contract](../python/api/s18-changing-code.md). The place is the one of the call, not of the `await`. The name follows the rules for step names. Outside a workflow or inside a step it throws `NotInWorkflowError`. Without `await`, the promise counts as true in an `if`: TypeScript reports that as an error, JavaScript doesn't.

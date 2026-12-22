@@ -28,6 +28,7 @@ from belaydb._errors import (
 )
 from belaydb._log import JsonLogFormatter
 from belaydb._native import ManualClock, sqlite_version, version
+from belaydb._patches import patched, patched_async
 from belaydb._runtime import Retry, current_workflow_id, idempotency_key, sleep
 from belaydb._transactions import SqlResult, Transaction
 from belaydb._waits import (
@@ -72,6 +73,8 @@ __all__ = [
     "WorkflowHandle",
     "current_workflow_id",
     "idempotency_key",
+    "patched",
+    "patched_async",
     "recv",
     "recv_async",
     "send",

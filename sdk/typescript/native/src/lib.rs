@@ -894,6 +894,22 @@ impl Engine {
         })
     }
 
+    /// May the run take the changed code `next.name`? `next` is the position
+    /// of the branch's next step, `next_child` the number of its next child.
+    #[napi(ts_return_type = "Promise<boolean>")]
+    pub fn patched<'e>(
+        &self,
+        env: &'e Env,
+        lease: &Lease,
+        next: StepRef,
+        next_child: u32,
+    ) -> Result<Object<'e>> {
+        let (lease, at) = (lease.kept.lease.clone(), next.pos()?);
+        self.call(env, move |engine| {
+            engine.patched(&lease, at, next_child, &next.name)
+        })
+    }
+
     /// The recorded outcome, or null while the sleep isn't over.
     #[napi(ts_return_type = "Promise<Recorded | null>")]
     pub fn begin_sleep<'e>(

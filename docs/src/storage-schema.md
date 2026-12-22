@@ -21,7 +21,7 @@ file cannot both run it: the second waits, then sees the new version and does
 nothing. A file written by a newer engine is refused (`SchemaTooNew`), never
 "downgraded". Released migrations are never edited; changes are appended.
 
-**Current schema, v9** (all tables `STRICT`, so SQLite enforces column types):
+**Current schema, v10** (all tables `STRICT`, so SQLite enforces column types):
 
 `workflows`: one row per run.
 
@@ -109,6 +109,12 @@ first start), so that a poll reads a few rows per queue, however many runs wait
 in it. The indexes `workflows_free` and `workflows_waking` hold only runs
 outside queues.
 
+`belaydb_patches` (v10): one row per "yes" of `patched` (G15): `workflow_id`,
+`branch`, `idx` (the position of the step that came next, not one of its own)
+and `name`. `belaydb_reached` (v10) holds, per branch of a run that failed, how
+far it had come: failing a run removes its waiting steps, and retrying it the
+failed one, but `patched` must still know about them.
+
 **Deleting runs** (v9). Deleting a row of `workflows` deletes everything that
 belongs to the run (`ON DELETE CASCADE`). Three indexes make it cheap to find
 what may go: `belaydb_workflows_finished` (finished runs without a parent, by
@@ -119,4 +125,5 @@ their end), `belaydb_steps_child` (which runs have a run as their child) and
 deadlines from a separate `timers` table to `workflows.wake_at_ms`, added
 `recoveries`, and replaced one general index by the three above; v5 added
 `steps.fingerprint`; v6 added `messages`, `waits` and `waiting`; v7 children;
-v8 queues; v9 the three indexes for deleting runs. 0.1.0 has v5.
+v8 queues; v9 the three indexes for deleting runs; v10 `belaydb_patches` and
+`belaydb_reached`. 0.1.0 has v5, 0.2.0 has v9.

@@ -743,6 +743,23 @@ impl Engine {
         Ok(wait_tuple(py, out))
     }
 
+    /// May the run take the changed code `name`? `index` is the branch's next
+    /// step, `next_child` the number of the next branch it starts.
+    fn patched(
+        &self,
+        py: Python<'_>,
+        lease: &Lease,
+        branch: &str,
+        index: u32,
+        next_child: u32,
+        name: &str,
+    ) -> PyResult<bool> {
+        let engine = self.open()?;
+        let at = pos(branch, index)?;
+        py.detach(|| engine.patched(&lease.inner, at, next_child, name))
+            .map_err(|e| engine_err(py, e))
+    }
+
     /// ('retry', failures, wake_at_ms) — lease given back, stop the run — or
     /// ('gave_up', attempts, None) — the error is now the step's outcome.
     #[allow(clippy::too_many_arguments)] // mirrors the Python call signature

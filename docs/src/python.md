@@ -100,7 +100,8 @@ the engine detects it (a divergence) and fails the run instead of returning
 the wrong result. The same happens if the workflow returns without calling
 steps that its history has. Renaming or removing a step therefore breaks runs
 that already recorded it; put the old code back and call `handle.retry()` to
-continue them.
+continue them. From 0.3 on, `belaydb.patched` avoids this: see
+[Changing workflow code](changing-code.md).
 
 The arguments must match too. The engine keeps a fingerprint (hash) of them, so
 that a result never goes to another call of the same step. Plain data counts by
@@ -325,7 +326,7 @@ Every public error derives from `belaydb.BelayError`: `StorageError`,
 
 ## Current limitations
 
-- No workflow versioning, cron schedules or custom serializers: arguments and results are JSON.
+- No cron schedules or custom serializers: arguments and results are JSON.
 - Calling one workflow function directly from another runs it inline as plain
   code; it is not a child workflow (`belaydb.start_child` starts one).
 - Timeouts only on `async def` steps.

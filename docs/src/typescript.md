@@ -65,6 +65,8 @@ finished steps return their saved results. So:
 4. **Don't count on `finally`.** While a run sleeps or waits, its function is
    simply dropped: the promise it waits for never settles, so neither `catch`
    nor `finally` runs. Open and close things inside one step.
+5. **Changing the steps while runs are unfinished** needs `patched` (planned
+   for 0.3): see [Changing workflow code](changing-code.md).
 
 ## What a step returns
 

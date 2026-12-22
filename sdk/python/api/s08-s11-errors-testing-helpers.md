@@ -21,7 +21,7 @@ All public errors derive from `belaydb.BelayError(Exception)`.
 | `PayloadTooLargeError` | Input, step result or workflow result over `max_payload_bytes` |
 | `StepError` | Inside a workflow: a step failed for good; `.step_name`, `.error_type`, `.message`, `.attempts` |
 | `DivergenceError` | Replay called a different step than the history has, or fewer |
-| `NotInWorkflowError` | `sleep`, or a function of sections 12 and 13, outside a workflow |
+| `NotInWorkflowError` | `sleep`, or a function of sections 12, 13 and 18, outside a workflow |
 | `NotInStepError` | `idempotency_key()` outside a step |
 | `LeaseLostError` | Internal; only visible when using `_native` directly |
 
@@ -61,6 +61,6 @@ moves it. Real-time behaviour (lease renewal thread, `poll_interval`,
 
 ## 11. Not supported
 
-Workflow versioning, cron, custom serializers. Calling a workflow function
+Cron, custom serializers. Calling a workflow function
 directly inside another workflow runs it inline as plain code; use
 `belaydb.start_child` (section 13).

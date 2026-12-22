@@ -281,6 +281,26 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX belaydb_steps_child ON steps (payload) WHERE encoding = 'belaydb.child';
     CREATE INDEX belaydb_messages_by_run ON messages (workflow_id);
     "#,
+    // v10: runs that took a changed piece of workflow code (DECISIONS D197).
+    // `idx` is the position of the next step, not one of its own.
+    r#"
+    CREATE TABLE belaydb_patches (
+        workflow_id TEXT    NOT NULL REFERENCES workflows (id) ON DELETE CASCADE,
+        branch      TEXT    NOT NULL,
+        idx         INTEGER NOT NULL CHECK (idx >= 0),
+        name        TEXT    NOT NULL,
+        PRIMARY KEY (workflow_id, branch, idx, name)
+    ) STRICT, WITHOUT ROWID;
+
+    -- How far each branch had come when a failed run lost part of its history:
+    -- retrying it removes the failed step, and failing it the waiting ones.
+    CREATE TABLE belaydb_reached (
+        workflow_id TEXT    NOT NULL REFERENCES workflows (id) ON DELETE CASCADE,
+        branch      TEXT    NOT NULL,
+        idx         INTEGER NOT NULL CHECK (idx >= 0),
+        PRIMARY KEY (workflow_id, branch)
+    ) STRICT, WITHOUT ROWID;
+    "#,
 ];
 
 /// Check ownership and bring the schema up to [`SCHEMA_VERSION`].
@@ -450,6 +470,8 @@ mod tests {
         assert_eq!(
             tables(&conn),
             [
+                "belaydb_patches",
+                "belaydb_reached",
                 "messages",
                 "queues",
                 "step_failures",
@@ -461,6 +483,47 @@ mod tests {
         conn.execute("DELETE FROM workflows", [])
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(row("SELECT CAST(count(*) AS TEXT) FROM steps"), "0");
+    }
+
+    /// v9 -> v10 adds two empty tables for `patched` (D197). Every row stays,
+    /// and their rows go with their run.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn upgrades_v9_with_the_tables_for_patches() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v9.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys = ON; PRAGMA application_id = {APPLICATION_ID};
+             {} PRAGMA user_version = 9;
+             INSERT INTO workflows (id, name, status, created_at_ms, updated_at_ms)
+             VALUES ('w', 'flow', 'pending', 0, 7);
+             INSERT INTO steps (workflow_id, branch, idx, name, outcome, payload, encoding,
+                                attempts, finished_at_ms)
+             VALUES ('w', '', 0, 's', 'ok', x'31', 'json', 1, 1);",
+            MIGRATIONS[..9].concat()
+        ))
+        .unwrap();
+
+        migrate(&conn, &path).unwrap();
+
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("PRAGMA user_version"), SCHEMA_VERSION);
+        assert_eq!(
+            count("SELECT updated_at_ms FROM workflows WHERE id = 'w' AND status = 'pending'"),
+            7
+        );
+        assert_eq!(count("SELECT count(*) FROM steps WHERE payload = x'31'"), 1);
+        let new = "SELECT (SELECT count(*) FROM belaydb_patches)
+                        + (SELECT count(*) FROM belaydb_reached)";
+        assert_eq!(count(new), 0);
+        conn.execute_batch(
+            "INSERT INTO belaydb_patches VALUES ('w', '', 1, 'p');
+             INSERT INTO belaydb_reached VALUES ('w', '', 1);
+             DELETE FROM workflows;",
+        )
+        .unwrap();
+        assert_eq!(count(new), 0);
     }
 
     /// v8 -> v9 adds only indexes, for deleting finished runs (G14): every row

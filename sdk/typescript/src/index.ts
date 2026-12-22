@@ -36,7 +36,7 @@ export { currentWorkflowId, parallel } from "./run.ts";
 export type { SqlCell, SqlParams, SqlResult, SqlValue } from "./sql.ts";
 export { abortSignal, idempotencyKey } from "./steps.ts";
 export type { Retry, StepOptions, Transaction } from "./steps.ts";
-export { ChildHandle, recv, send, sleep, startChild } from "./waits.ts";
+export { ChildHandle, patched, recv, send, sleep, startChild } from "./waits.ts";
 export type { OpenTelemetryApi } from "./telemetry.ts";
 export type { RecvOptions, SendOptions } from "./waits.ts";
 export type { WorkerOptions } from "./worker.ts";

@@ -505,6 +505,9 @@ fn write_details(out: &mut dyn Write, run: &RunDetails, payloads: bool) -> io::R
             until.unwrap_or_default(),
         ]
     });
+    for (pos, name) in &run.patches {
+        writeln!(out, "patched   {name} (before step {pos})")?;
+    }
     let rows: Vec<_> = done.chain(retrying).chain(waiting).collect();
     if rows.is_empty() {
         return writeln!(out, "\nno steps recorded");
@@ -649,6 +652,11 @@ fn details_json(run: &RunDetails, payloads: bool) -> Value {
         .unread
         .iter()
         .map(|(topic, n)| json!({"topic": topic, "messages": n}))
+        .collect();
+    value["patches"] = run
+        .patches
+        .iter()
+        .map(|(pos, name)| json!({"branch": pos.branch(), "index": pos.index(), "name": name}))
         .collect();
     value
 }

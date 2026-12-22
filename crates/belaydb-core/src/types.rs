@@ -413,6 +413,9 @@ pub struct RunDetails {
     pub waiting: Vec<WaitingStep>,
     /// Messages nobody has taken yet: topic and count, ordered by topic.
     pub unread: Vec<(String, u64)>,
+    /// Changed pieces of code that the run took ([`crate::Engine::patched`]):
+    /// the position of the step that came next, and the name of the change.
+    pub patches: Vec<(StepPos, String)>,
 }
 
 /// How a failing step is retried (M4). Delays grow exponentially:

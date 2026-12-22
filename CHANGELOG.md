@@ -4,6 +4,12 @@ All notable changes, by release. Versions follow [Semantic Versioning](https://s
 
 **Database files.** A newer version upgrades a database when the application opens it; an older version refuses a newer file. This holds from 0.1.0 on.
 
+## Unreleased
+
+- Changing workflow code while runs are unfinished: `if belaydb.patched("name"):` (Python; `patched_async` in async workflows) and `await patched("name")` (TypeScript). Runs that were already past that point keep the old code, all others take the new. `belaydb show` lists the changes that a run took. See `docs/src/changing-code.md`.
+- The database format is now version 10. 0.2.0 can't open the file afterwards.
+- Example: an AI agent that survives being killed, `sdk/python/examples/durable_agent.py`.
+
 ## [0.2.0] - 2026-12-22
 
 **If you use 0.1.0, upgrade:** it can lose data or damage the file when Python's `sqlite3` opens the same file in the same process (Linux and macOS). Read "When you upgrade" below first.

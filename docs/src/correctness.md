@@ -251,6 +251,15 @@ swapped places on replay got each other's results unnoticed. The engine now
 compares a fingerprint of the arguments (D121). It still can't tell calls apart
 whose arguments look alike: objects count only by their class.
 
+**Changing code (G15, 2026-12-22).** Random runs are started with one version of
+random workflow code and go through two changes of it, with failed attempts,
+failed and retried runs and lost executions. No run may diverge, change an
+answer, or call another step where one had already ended. The first design
+failed: it assumed that history only grows, but retrying a failed run removes
+the failed step, so an old run could have taken the new code and, say, paid with
+the new service after the old one. Of eleven bugs planted one at a time, nine
+were caught at once; two tests were extended until they caught the other two.
+
 **Messages, children and queues (2026-12-22).** 37 tests of the public API. Eleven
 bugs planted in the SDK one at a time are caught. At first three slipped through: one was no bug
 as planted, and two were races that the tests didn't hit; those tests now force the timing.

@@ -281,6 +281,12 @@ class Branch:
             self._steps += 1
         return StepPos(self.path, index)
 
+    def here(self) -> tuple[StepPos, int]:
+        """The position of the next step and the number of the next child.
+        Uses up neither."""
+        with self._lock:
+            return StepPos(self.path, self._steps), self._children
+
     def steps_called(self) -> int:
         with self._lock:
             return self._steps

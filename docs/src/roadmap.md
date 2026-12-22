@@ -51,6 +51,7 @@ plan uses exit criteria, not dates. Current state is tracked in
 **v0.3**
 
 - Workflow versioning (changing code safely while old runs are in flight).
+  Built, not released.
 - Scheduled (cron) workflows.
 - Backups: a documented Litestream setup with an honest recovery point
   (asynchronous replication can lose the last seconds).

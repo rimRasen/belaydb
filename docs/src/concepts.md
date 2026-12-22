@@ -118,7 +118,8 @@ When a resumed run calls a different step than the one recorded at that
 index, the run has **diverged** from its history. Silently returning the old
 step's result to the new step would corrupt data. This engine records each
 step's name and a fingerprint (hash) of its arguments next to its index, and
-raises a divergence error on a mismatch (guarantee G10).
+raises a divergence error on a mismatch (guarantee G10). To change workflow
+code while runs are unfinished, see [Changing workflow code](changing-code.md).
 
 ## WAL (write-ahead log)
 

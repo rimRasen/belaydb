@@ -16,7 +16,7 @@ import { fingerprint } from "./fingerprint.ts";
 import { toJson } from "./json.ts";
 import { type ChildRequest, type Recorded, type StepRef, native } from "./native.ts";
 import { notFound, workflowBranch } from "./run.ts";
-import { checkMs, checkString, stepRef } from "./steps.ts";
+import { checkMs, checkName, checkString, stepRef } from "./steps.ts";
 
 const encoded = native.encodings();
 const SLEEP_STEP = "belaydb.sleep";
@@ -121,6 +121,19 @@ export function sleep(durationMs: number): Promise<void> {
   return branch.operation("sleep", async (op) => {
     const step = stepRef(branch.next(), SLEEP_STEP);
     await op.wait(step, (engine, lease) => engine.beginSleep(lease, step, ms), true);
+  });
+}
+
+/** May this run take the changed code called `name`? False if it was already
+ * past this point with the old code (API.md 15). Must be awaited. */
+export function patched(name: string): Promise<boolean> {
+  const branch = workflowBranch("patched");
+  const { run } = branch;
+  checkName("patch", name);
+  return branch.operation("patched", () => {
+    const here = stepRef({ branch: branch.path, index: branch.steps }, name);
+    const { children } = branch;
+    return run.call((engine) => engine.patched(run.lease, here, children));
   });
 }
 

@@ -330,6 +330,11 @@ export class Branch {
     return new Branch(this.run, this.path ? `${this.path}.${n}` : String(n));
   }
 
+  /** The number of the next child. */
+  get children(): number {
+    return this.#children;
+  }
+
   /** Only in the synchronous part of an operation, so in the order of calls. */
   next(): Position {
     return { branch: this.path, index: this.steps++ };
