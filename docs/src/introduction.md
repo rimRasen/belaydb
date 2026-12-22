@@ -40,10 +40,10 @@ If the vocabulary above is new to you, read [Concepts](concepts.md) first.
 | M5 Python SDK | Done |
 | M6 Operator command line, structured logs | Done |
 | M7 v0.1 release | Done: 0.1.0 published on 2026-12-21 |
-| M8 Messages, child workflows, queues | Done, not released yet |
-| Transaction steps | Done, not released yet |
+| M8 Messages, child workflows, queues | Done, in 0.2.0 |
+| Transaction steps | Done, in 0.2.0 |
 | M9 TypeScript SDK | Built, not on npm yet |
-| M10 Deleting old runs, traces and metrics | Done, not released yet |
+| M10 Deleting old runs, traces and metrics | Done, in 0.2.0 |
 
 See the [Roadmap](roadmap.md) for what comes next.
 
@@ -68,5 +68,4 @@ This engine is the wrong choice if:
 - **You want a hosted service or a web dashboard.** Neither is planned before
   v1.0. There is a [command line](cli.md) instead.
 - **You need cron schedules.** Not built yet; see the [roadmap](roadmap.md).
-  [Messages, child workflows and queues](messaging.md) come with 0.2.
-- **You need something proven in production.** This is a first release.
+- **You need something proven in production.** It is well tested, but young.

@@ -299,9 +299,9 @@ file systems are refused with `belaydb.StorageError`.
 uses belaydb** (Linux and macOS; also not through SQLAlchemy, pandas and the
 like). Two copies of SQLite in one process don't see each other's locks.
 
-- With the published 0.1.0, a single read can lose what belaydb saves
-  afterwards, or damage the file.
-- From the next version on, belaydb protects itself on Linux: a read next to
+- With 0.1.0, a single read can lose what belaydb saves
+  afterwards, or damage the file. **Upgrade.**
+- Since 0.2.0, belaydb protects itself on Linux: a read next to
   it does no harm in our tests, apart from rare losses when we opened the file
   hundreds of times per second during constant writing. Writing with `sqlite3`
   is not protected against.
@@ -310,8 +310,7 @@ like). Two copies of SQLite in one process don't see each other's locks.
   just before may be lost. Close the `App` or restart the process.
 
 Use the `belaydb` command or a separate process to look into the file, and
-use `app.query()` and [transaction steps](transactions.md) for your own tables
-(not in 0.1.0; there, keep them in another file).
+use `app.query()` and [transaction steps](transactions.md) for your own tables.
 
 ## Errors
 
@@ -325,8 +324,6 @@ Every public error derives from `belaydb.BelayError`: `StorageError`,
 
 ## Current limitations
 
-- 0.1.0 has no messages, child workflows or queues. They are
-  [built](messaging.md) and come with 0.2.
 - No workflow versioning, cron schedules or custom serializers: arguments and results are JSON.
 - Calling one workflow function directly from another runs it inline as plain
   code; it is not a child workflow (`belaydb.start_child` starts one).

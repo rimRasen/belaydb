@@ -2,7 +2,7 @@
 
 belaydb keeps every run, with its input, its result and all its steps, until
 you say otherwise. So the file grows with every run. This page is about
-deleting the ones you no longer need. It is not in 0.1.0.
+deleting the ones you no longer need. New in 0.2.0.
 
 ## Three ways
 

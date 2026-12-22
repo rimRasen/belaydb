@@ -12,7 +12,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 license = "MIT OR Apache-2.0"
@@ -25,10 +25,10 @@ publish = false
 [workspace.dependencies]
 # Exact versions: the three are released together, and storage's API is not
 # stable. They must equal `version` above.
-belaydb-core = { path = "crates/belaydb-core", version = "=0.1.0" }
-belaydb-storage = { path = "crates/belaydb-storage", version = "=0.1.0" }
+belaydb-core = { path = "crates/belaydb-core", version = "=0.2.0" }
+belaydb-storage = { path = "crates/belaydb-storage", version = "=0.2.0" }
 # Published as `belaydb`, so that `cargo install belaydb` gives the command.
-belaydb-cli = { path = "crates/belaydb-cli", package = "belaydb", version = "=0.1.0" }
+belaydb-cli = { path = "crates/belaydb-cli", package = "belaydb", version = "=0.2.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

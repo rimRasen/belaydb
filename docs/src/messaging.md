@@ -1,6 +1,6 @@
 # Messages, child workflows, queues
 
-> New since 0.1.0: not in the version on PyPI yet.
+> New in 0.2.0.
 
 These three let runs work together: a run can wait for news from outside, start
 other runs and use their results, and be held back so that not everything

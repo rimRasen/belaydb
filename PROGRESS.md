@@ -9,12 +9,7 @@ What to do next. Finished work moves to `progress/` (M0 to M5 and the 2026-12-21
 ## Next (in order)
 The owner said on 2026-12-22: fix the "busy" error, keep working through the milestones, and fix any other bug on the way. Releases still need their word.
 0. **0.1.0 on PyPI can lose calls or damage the file when `sqlite3` opens it in the same process** (A7). Fixed on `main` for Linux, detected on macOS (D161). A release is the owner's decision; `main` also holds M8, so it would be 0.2.0, or a 0.1.1 with only this fix from a branch.
-1. **M11, release 0.2.0: waits for the owner's word.** Before it: a green dry run of `release.yml` on the commit to release (the npm jobs, macOS; `gh run list --workflow release.yml`). The release commit, besides the steps in `RELEASING.md`:
-   - `README.md` and `sdk/python/README.md` (this one is frozen on PyPI at upload): what is in it, the bullets on `sqlite3` and cron, "This is a first release".
-   - `docs/src/comparison.md`: the paragraph "Read this first", the languages in the table, the last sentence; check the facts about other projects again.
-   - `introduction.md`, `python.md`, `retention.md`, `telemetry.md`, `typescript.md`, `roadmap.md`, `architecture.md`: `grep -rnE "0\.1\.0|not released yet|come with 0\.2" docs/src`.
-   - If npm is set up by then: `sdk/typescript/README.md` and `typescript.md` say "not on npm".
-   Launch posts and an agent example (PLAN §12) come after it.
+1. **M11, release 0.2.0** (the owner said yes on 2026-12-22). Version, changelog and texts are done; next: all checks, push, green dry run on that commit, then the tag (ask the owner first), their approval on GitHub, test installs, and the docs that say "in 0.2.0" need no further change. Launch posts and an agent example (PLAN §12) come after it.
 2. On this machine TypeScript 7 fails under a path over 260 characters: copy `sdk/typescript` to a short path.
 3. **M3 follow-ups:** torn-write faults; power cut during open.
 4. **`belaydb doctor`** (assumption A1, D120): hints about disks that lie about fsync. Decide first what it can honestly claim.

@@ -4,10 +4,9 @@ Facts about other projects were checked on **2026-12-21** against their own
 docs and repositories, linked below. There are no performance numbers here.
 
 **Read this first.** belaydb is new and unproven in production. It runs on one
-machine only, has only a Python SDK, and has no cron yet. Messages, child
-workflows and queues are built but not in the released 0.1.0 (see the
-[Roadmap](roadmap.md)). If you need any of those today, pick another engine from
-this page.
+machine only and has no cron yet (see the [Roadmap](roadmap.md)). Its
+[TypeScript SDK](typescript.md) is built, but not on npm yet. If you need any of
+those today, pick another engine from this page.
 
 ## At a glance
 
@@ -16,7 +15,7 @@ runs inside your app; a *server* is a separate program that your app talks to.
 
 | | What it is | Stores state in | Languages | Licence |
 |---|---|---|---|---|
-| **belaydb** | Library | One SQLite file | Python | MIT or Apache-2.0 |
+| **belaydb** | Library | One SQLite file | Python; TypeScript not on npm yet | MIT or Apache-2.0 |
 | **Temporal** | [Server](https://docs.temporal.io/temporal-service) or cloud | [Cassandra, PostgreSQL, MySQL](https://docs.temporal.io/temporal-service/persistence) | [Eight SDKs](https://docs.temporal.io/encyclopedia/architecture/temporal-sdks) | [MIT](https://github.com/temporalio/temporal) |
 | **DBOS Transact** | [Library](https://docs.dbos.dev/architecture) | Postgres; SQLite in some SDKs | [Python, TypeScript, Go, Java, Rust](https://www.dbos.dev/dbos-transact) | [MIT](https://github.com/dbos-inc/dbos-transact-py) |
 | **Restate** | [Server, one binary](https://docs.restate.dev/installation), or cloud | [Its own replicated log, plus RocksDB](https://docs.restate.dev/references/architecture) | [TypeScript, Java/Kotlin, Python, Go, Rust](https://github.com/restatedev/restate), [Ruby](https://github.com/restatedev/sdk-ruby) | [BSL 1.1](https://github.com/restatedev/restate/blob/main/LICENSE) |
@@ -43,7 +42,7 @@ and a 2020 post describes
 [taking server components down during long runs](https://temporal.io/blog/temporal-transparency-7).
 
 **DBOS Transact.** The closest to belaydb in design. Choose it if you run
-Postgres, or need queues, messages or several machines. What it says about
+Postgres, or need several machines or cron. What it says about
 SQLite depends on the language:
 
 - Python: the default, but

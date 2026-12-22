@@ -1,6 +1,6 @@
 # Your own tables: transaction steps
 
-> New since 0.1.0: not in the version on PyPI yet.
+> New in 0.2.0.
 
 A normal step can run twice: if the process dies after the step has acted but
 before its result is saved, nobody knows that it acted, so it runs again. For a

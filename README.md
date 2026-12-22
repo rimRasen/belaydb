@@ -66,15 +66,17 @@ Steps 1 to 3 had finished, so their results came from `quickstart.db`. Step 4 wa
 ## What is in it
 
 - Retries with backoff, durable sleeps that survive restarts, cancellation, `async` workflows with parallel branches, several worker processes on one file.
-- A `belaydb` command to list, inspect, cancel and retry runs.
+- [Messages between runs, child workflows, and queues](https://github.com/rimRasen/belaydb/blob/main/docs/src/messaging.md) that limit how many run at once or per minute.
+- [Steps that write to your own tables](https://github.com/rimRasen/belaydb/blob/main/docs/src/transactions.md) in the same file, exactly once.
+- A `belaydb` command to list, inspect, cancel, retry and [delete](https://github.com/rimRasen/belaydb/blob/main/docs/src/retention.md) runs; [traces and metrics](https://github.com/rimRasen/belaydb/blob/main/docs/src/telemetry.md) through your own OpenTelemetry.
 - Written [guarantees](https://github.com/rimRasen/belaydb/blob/main/spec/guarantees.md), and a [correctness report](https://github.com/rimRasen/belaydb/blob/main/docs/src/correctness.md) that shows how each one is tested, including simulated power cuts, and what is **not** covered.
 
 ## When not to use it
 
 - **More than one machine.** One SQLite file means one machine, and never a network drive.
-- **You want to open the same file with Python's `sqlite3` in the same process.** On Linux and macOS that can lose data or damage the file, above all with 0.1.0; [details](https://github.com/rimRasen/belaydb/blob/main/docs/src/python.md#durability-settings).
-- **You need cron schedules.** Not built yet. [Messages, child workflows and queues](https://github.com/rimRasen/belaydb/blob/main/docs/src/messaging.md) are built, but not in 0.1.0; they come with 0.2. So do [steps that write to your own tables exactly once](https://github.com/rimRasen/belaydb/blob/main/docs/src/transactions.md).
-- **You want something proven in production.** This is a first release: well tested, but young. The API may still change before 1.0.
+- **You want to open the same file with Python's `sqlite3` in the same process.** That can lose data. On Linux, reading did no harm in our tests, apart from rare losses under extreme load, but writing is not protected. On macOS belaydb can only notice the damage and stop. Use `app.query()` instead; [details](https://github.com/rimRasen/belaydb/blob/main/docs/src/python.md#durability-settings).
+- **You need cron schedules.** Not built yet.
+- **You want something proven in production.** It is well tested, but young. The API may still change before 1.0.
 
 The [comparison](https://github.com/rimRasen/belaydb/blob/main/docs/src/comparison.md) says when another engine fits better.
 

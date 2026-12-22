@@ -75,7 +75,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "belaydb"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "belaydb-core",
  "belaydb-storage",
@@ -86,7 +86,7 @@ dependencies = [
 
 [[package]]
 name = "belaydb-bench"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "belaydb-storage",
  "criterion",
@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "belaydb-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "belaydb-storage",
  "proptest",
@@ -105,7 +105,7 @@ dependencies = [
 
 [[package]]
 name = "belaydb-crashtest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "belaydb-core",
  "belaydb-storage",
@@ -114,7 +114,7 @@ dependencies = [
 
 [[package]]
 name = "belaydb-node"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "belaydb",
  "belaydb-core",
@@ -127,7 +127,7 @@ dependencies = [
 
 [[package]]
 name = "belaydb-py"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "belaydb",
  "belaydb-core",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "belaydb-sim"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "belaydb-core",
  "belaydb-storage",
@@ -146,7 +146,7 @@ dependencies = [
 
 [[package]]
 name = "belaydb-storage"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "nix",
  "proptest",

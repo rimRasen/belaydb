@@ -4,18 +4,20 @@ All notable changes, by release. Versions follow [Semantic Versioning](https://s
 
 **Database files.** A newer version upgrades a database when the application opens it; an older version refuses a newer file. This holds from 0.1.0 on.
 
-## [Unreleased]
+## [0.2.0] - 2026-12-22
 
-- Messages: `belaydb.send` and `belaydb.recv` in workflows, `app.send` and `handle.send` outside. A run that waits uses no worker. See [Messages, child workflows, queues](docs/src/messaging.md).
+**If you use 0.1.0, upgrade:** it can lose data or damage the file when Python's `sqlite3` opens the same file in the same process (Linux and macOS). Read "When you upgrade" below first.
+
+- Messages: `belaydb.send` and `belaydb.recv` in workflows, `app.send` and `handle.send` outside. A run that waits uses no worker. See [Messages, child workflows, queues](https://github.com/rimRasen/belaydb/blob/v0.2.0/docs/src/messaging.md).
 - Child workflows: `belaydb.start_child`, `child.result()`. Cancelling a run now also cancels its unfinished children.
 - Queues with a limit on running workflows and on starts per period: `app.queue`, `app.start(..., queue=...)`.
-- Transaction steps: `@app.transaction_step()` writes to your own tables in the same file, and those writes and the step's result are saved together, exactly once. Also `app.transaction()`, `app.query()`, `SqlError`. See [Your own tables](docs/src/transactions.md). Table names of belaydb and names that start with `belaydb_` are reserved.
+- Transaction steps: `@app.transaction_step()` writes to your own tables in the same file, and those writes and the step's result are saved together, exactly once. Also `app.transaction()`, `app.query()`, `SqlError`. See [Your own tables](https://github.com/rimRasen/belaydb/blob/v0.2.0/docs/src/transactions.md). Table names of belaydb and names that start with `belaydb_` are reserved.
 - Sleeps in parallel branches overlap: two parallel sleeps of an hour take one hour, not two. A sleeping branch no longer interrupts steps in other branches.
-- TypeScript SDK for Node 22.13 and newer, with the same features. Not on npm yet. See [the guide](docs/src/typescript.md).
-- Deleting old runs: `app.prune(older_than=...)`, `belaydb prune DB --older-than 30d`, and the App option `retention`, with which workers do it by themselves. Nothing is deleted unless you ask for it. See [Deleting old runs](docs/src/retention.md).
-- Traces and metrics through your own OpenTelemetry: `telemetry=True` in Python (`pip install 'belaydb[otel]'`), `telemetry: otel` in TypeScript. Off by default; belaydb itself sends nothing. See [Traces and metrics](docs/src/telemetry.md).
+- TypeScript SDK for Node 22.13 and newer, with the same features. Not on npm yet. See [the guide](https://github.com/rimRasen/belaydb/blob/v0.2.0/docs/src/typescript.md).
+- Deleting old runs: `app.prune(older_than=...)`, `belaydb prune DB --older-than 30d`, and the App option `retention`, with which workers do it by themselves. Nothing is deleted unless you ask for it. See [Deleting old runs](https://github.com/rimRasen/belaydb/blob/v0.2.0/docs/src/retention.md).
+- Traces and metrics through your own OpenTelemetry: `telemetry=True` in Python (`pip install 'belaydb[otel]'`), `telemetry: otel` in TypeScript. Off by default; belaydb itself sends nothing. See [Traces and metrics](https://github.com/rimRasen/belaydb/blob/v0.2.0/docs/src/telemetry.md).
 - `belaydb.current_workflow_id()`, `WaitTimeoutError`; the command `belaydb queues`; `show` lists waiting steps and unread messages.
-- **Fixed: lost calls and damaged files when Python's `sqlite3` opens the same file in the same process** (Linux). On macOS belaydb now notices that its log was deleted and raises the new `DatabaseReplacedError`. It is still not allowed, see [the Python guide](docs/src/python.md#durability-settings).
+- **Fixed: lost calls and damaged files when Python's `sqlite3` opens the same file in the same process** (Linux). On macOS belaydb now notices that its log was deleted and raises the new `DatabaseReplacedError`. It is still not allowed, see [the Python guide](https://github.com/rimRasen/belaydb/blob/v0.2.0/docs/src/python.md#durability-settings).
 - **Fixed: `sys.exit()` in a workflow or step made the worker run it again without end**, hundreds of times a second; in a parallel branch it froze all async runs of the worker. The run now fails with `SystemExit`. The log event `run_interrupted` is gone.
 - Fixed: `app.close()` in Python left the file open until the garbage collector ran, if a worker had run before.
 - Fixed: when several processes created the same new database at the same moment, some failed with "database is busy" or "not created by this engine". They now wait for each other.
@@ -31,5 +33,5 @@ First release.
 - `belaydb` command line: `list`, `show`, `stats`, `cancel`, `retry`.
 - Rust crates `belaydb-core` (the engine), `belaydb-storage`, and `belaydb` (the command line).
 
-[Unreleased]: https://github.com/rimRasen/belaydb/compare/v0.1.0...HEAD
+[0.2.0]: https://github.com/rimRasen/belaydb/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/rimRasen/belaydb/releases/tag/v0.1.0

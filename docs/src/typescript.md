@@ -1,6 +1,6 @@
 # TypeScript guide
 
-> **Status: in development.** Built and tested, not on npm yet. The contract is
+> **Status: alpha.** Built and tested, not on npm yet. The contract is
 > `sdk/typescript/API.md`; where they disagree, that file wins.
 
 For Node 22.13 or newer. Until the package is released, build it from a

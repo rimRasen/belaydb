@@ -7,8 +7,8 @@
 - **Metrics** are numbers over time, such as "failed steps per minute".
 
 belaydb can record both, so that your workflows appear next to your web requests
-and database calls in the tool you already use. It is off until you turn it on,
-and it is not in 0.1.0.
+and database calls in the tool you already use. It is off until you turn it on.
+New in 0.2.0.
 
 **belaydb itself sends nothing.** It hands its spans and metrics to the
 OpenTelemetry that *your application* has set up, and that decides where they

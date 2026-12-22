@@ -173,7 +173,7 @@ Crates are named `belaydb-*`.
 | `crates/belaydb-cli` | Operator command line, published as the crate `belaydb`, also built into the Python wheel | Done (M6) |
 | `crates/belaydb-crashtest` | Real-process kill loop and power-loss test: acknowledged calls survive | Done |
 | `sdk/python` | PyO3 bindings and Pythonic API | Done (M5) |
-| `sdk/typescript` | napi-rs bindings and TypeScript API | Done (M9), not released yet |
+| `sdk/typescript` | napi-rs bindings and TypeScript API | Done (M9), not on npm yet |
 | `spec/` | Guarantees spec (optionally a TLA+ model later) | Draft v1 |
 | `docs/` | This book | — |
 
