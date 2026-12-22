@@ -455,13 +455,13 @@ jobs:
         run: |
           rust=()
           if [[ "$IMAGE" == *manylinux* ]]; then
-            rust=(--volume "$(rustc --print sysroot):/rust:ro" --env "PATH=/rust/bin:/opt/rh/gcc-toolset-14/root/usr/bin:/usr/bin:/bin")
+            rust=(--volume "$(rustc --print sysroot):/rust:ro")
           else
             rust=(--env "RUSTFLAGS=-C target-feature=-crt-static")
           fi
           docker run --rm --volume "$PWD:/repo" --workdir /repo "${rust[@]}" \
             --env CARGO_TARGET_DIR --env CARGO_PROFILE_RELEASE_STRIP --env CARGO_HOME=/tmp/cargo \
-            "$IMAGE" cargo build --release --locked -p belaydb-node
+            "$IMAGE" sh -c 'PATH="/rust/bin:$PATH" cargo build --release --locked -p belaydb-node'
       - name: Name it as the loader expects
         env:
           NAME: ${{ matrix.name }}
