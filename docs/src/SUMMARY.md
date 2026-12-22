@@ -10,6 +10,7 @@
 - [Starting workflows on a schedule](schedules.md)
 - [Changing workflow code](changing-code.md)
 - [Deleting old runs](retention.md)
+- [Backups](backup.md)
 - [Traces and metrics](telemetry.md)
 - [Command line](cli.md)
 - [Concepts](concepts.md)

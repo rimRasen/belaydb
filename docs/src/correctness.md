@@ -260,6 +260,12 @@ the failed step, so an old run could have taken the new code and, say, paid with
 the new service after the old one. Of eleven bugs planted one at a time, nine
 were caught at once; two tests were extended until they caught the other two.
 
+**Backups (2026-12-22).** Not a guarantee, but measured: an application and
+Litestream 0.5.21 were killed at the same moment on Linux, 17 times, with a copy
+in a local folder. The restored file was always sound and at most 2.3 seconds
+behind. In the nine cases where this was compared run by run, only the newest
+runs were missing. After four orderly stops nothing was missing. `scripts/check_litestream.py` repeats this.
+
 **Schedules (G16, 2026-12-22).** The next planned time is compared with a search
 that looks at the local clock in every single minute (150 random expressions
 around clock changes in five zones), and with Python's own zone data (daily

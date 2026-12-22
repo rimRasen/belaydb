@@ -51,7 +51,7 @@ See the correctness report (`docs/src/correctness.md`). G1, G3 and the durabilit
 - Ordering between different runs.
 - Throughput or latency numbers; those are benchmarks, not guarantees.
 - Durability of the last transactions under `synchronous=NORMAL` and power loss.
-- Survival of the database file itself (disk failure). Backups and replication (planned, v0.3) address that with a documented recovery point.
+- Survival of the database file itself (disk failure). That needs a copy elsewhere, which is always a little behind: see `docs/src/backup.md`.
 
 ## Open questions
 
