@@ -2,7 +2,8 @@
 
 > **Status: alpha.** The Rust engine and the Python SDK work and are heavily
 > tested, but the project is young and unproven in production, and the API may
-> change before 1.0. There is no TypeScript package yet.
+> change before 1.0. The [TypeScript package](typescript.md) is built but not
+> released yet.
 
 The project is called **belaydb**: a belay is the rope system that catches a climber who falls.
 

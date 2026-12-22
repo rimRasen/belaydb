@@ -11,7 +11,7 @@ import * as belaydb from "belaydb";
 import { fixture, tempFile } from "./helpers.ts";
 
 const run = promisify(execFile);
-const cli = fileURLToPath(new URL("../dist/cli.js", import.meta.url));
+const cli = fileURLToPath(new URL("./cli.js", import.meta.resolve("belaydb")));
 
 test("require() gives the same module", () => {
   const required = createRequire(import.meta.url)("belaydb") as typeof belaydb;

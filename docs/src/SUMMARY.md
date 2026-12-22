@@ -3,6 +3,7 @@
 [Introduction](introduction.md)
 
 - [Python quickstart](python.md)
+- [TypeScript guide](typescript.md)
 - [Messages, child workflows, queues](messaging.md)
 - [Your own tables: transaction steps](transactions.md)
 - [Command line](cli.md)

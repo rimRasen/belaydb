@@ -18,7 +18,7 @@ plan uses exit criteria, not dates. Current state is tracked in
 | M7 | **v0.1 release** | Docs site, quickstart under 30 seconds, comparison page, correctness report draft, crates.io + PyPI | Done: 0.1.0 published on 2026-12-21 |
 | M8 | [Messaging, queues, child workflows](messaging.md) | G9 tested; queue limits | Done, not released yet |
 | – | [Transactional steps](transactions.md) (G5) | G5 tested under crashes and power loss | Done, not released yet |
-| M9 | TypeScript SDK | napi-rs prebuilt binaries, npm | Planned |
+| M9 | [TypeScript SDK](typescript.md) | napi-rs prebuilt binaries, npm | Built, not on npm yet |
 | M10 | Observability + GC | OpenTelemetry, retention | Planned |
 | M11 | v0.2 release + launch | Blog posts and launch announcements | Planned |
 | M12 | Versioning, cron, Litestream, report v1 | v0.3 | Planned |

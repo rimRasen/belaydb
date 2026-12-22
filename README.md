@@ -85,7 +85,7 @@ The [comparison](https://github.com/rimRasen/belaydb/blob/main/docs/src/comparis
 - [Concepts](https://github.com/rimRasen/belaydb/blob/main/docs/src/concepts.md), explained from the start
 - [Roadmap](https://github.com/rimRasen/belaydb/blob/main/docs/src/roadmap.md) and [changes](https://github.com/rimRasen/belaydb/blob/main/CHANGELOG.md)
 
-The engine is written in Rust and can be used directly through the crate `belaydb-core`. A TypeScript SDK is planned. To work on the project, see [CONTRIBUTING.md](https://github.com/rimRasen/belaydb/blob/main/CONTRIBUTING.md).
+The engine is written in Rust and can be used directly through the crate `belaydb-core`. A [TypeScript SDK](https://github.com/rimRasen/belaydb/blob/main/docs/src/typescript.md) is built, but not on npm yet. To work on the project, see [CONTRIBUTING.md](https://github.com/rimRasen/belaydb/blob/main/CONTRIBUTING.md).
 
 ## Licence
 

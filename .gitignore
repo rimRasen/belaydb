@@ -29,3 +29,4 @@ docs/book/
 
 # The owner's private notes
 /EXPLAINED.md
+/sdk/typescript/test/tmp-*/

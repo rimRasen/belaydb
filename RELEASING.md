@@ -1,8 +1,9 @@
 # Releasing belaydb
 
-A release puts the same version in two places:
+A release puts the same version in these places:
 
 - **PyPI**, where `pip` gets Python packages: `belaydb`.
+- **npm** (not set up yet, see [below](#npm)), where Node programs get packages: `belaydb`, and one package for each platform.
 - **crates.io**, where `cargo` gets Rust packages ("crates"): `belaydb-storage`, `belaydb-core` and `belaydb` (the command line).
 
 You push a **tag** (a permanent name for one commit) such as `v0.1.0`. GitHub then runs [`release.yml`](.github/workflows/release.yml), which builds and tests everything, waits for your approval, and publishes.
@@ -91,9 +92,28 @@ Settings → Pages → Build and deployment → Source: **GitHub Actions**. Then
 
 7. Continue with step 4 of [Every release](#every-release), tagging **the same commit**. The workflow sees that the crates are already there, skips them, and publishes to PyPI.
 
+## npm
+
+Until this is done, a release leaves npm out; everything else works as before. The files are still built and tested in every release and dry run.
+
+1. Create an account on <https://www.npmjs.com> and turn on two-factor login.
+2. Create the GitHub environment `npm`, protected like the [other two](#1-github-environments).
+3. The first version has to be published by hand. After a release went through, open its run, download the artifact `npm` and unpack it into an empty folder. There, in PowerShell:
+
+   ```powershell
+   npm login
+   Get-ChildItem belaydb-[a-z]*.tgz | ForEach-Object { npm publish $_.FullName --access public }
+   npm publish (Get-ChildItem belaydb-[0-9]*.tgz).FullName --access public
+   npm logout
+   ```
+
+   The seven packages for the platforms come first, because `belaydb` needs them. **This can't be undone**, like on the other sites.
+4. For **each** of the eight packages: npmjs.com → the package → Settings → Trusted publishing → GitHub Actions. Organization or user `rimRasen`, repository `belaydb`, workflow filename `release.yml`, environment name `npm`. Then, under Publishing access, disallow tokens.
+5. In the GitHub repository: Settings → Secrets and variables → Actions → Variables → New: `NPM_PUBLISH` = `true`. From now on `npm` is a third box to tick when you approve a release.
+
 ## Every release
 
-1. On `main`, set the new version in the root `Cargo.toml`: `version` under `[workspace.package]`, and the `version` of each `belaydb` crate under `[workspace.dependencies]`. Run `cargo check --workspace`, which updates `Cargo.lock`. The Python package takes its version from there.
+1. On `main`, set the new version in the root `Cargo.toml`: `version` under `[workspace.package]`, and the `version` of each `belaydb` crate under `[workspace.dependencies]`. Run `cargo check --workspace`, which updates `Cargo.lock`. The Python package takes its version from there. For the TypeScript package run `npm version 0.2.0 --no-git-tag-version` in `sdk/typescript`; a dry run fails if the two differ.
 2. Add a section `## [0.2.0] - 2027-01-31` to `CHANGELOG.md`. It becomes the text of the GitHub release. Commit, push, and wait until all checks on that commit are green.
 3. **Dry run:** Actions → Release → Run workflow, on `main`. It does everything except publishing. Continue only if every job is green (the publishing jobs show as skipped).
 4. Tag that commit and push the tag:

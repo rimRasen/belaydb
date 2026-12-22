@@ -9,7 +9,8 @@ What to do next. Finished work moves to `progress/` (M0 to M5 and the 2026-12-21
 ## Next (in order)
 The owner said on 2026-12-22: fix the "busy" error, keep working through the milestones, and fix any other bug on the way. Releases still need their word.
 0. **0.1.0 on PyPI can lose calls or damage the file when `sqlite3` opens it in the same process** (A7). Fixed on `main` for Linux, detected on macOS (D161). A release is the owner's decision; `main` also holds M8, so it would be 0.2.0, or a 0.1.1 with only this fix from a branch.
-1. **M9, TypeScript SDK** (in progress): design in D170 to D185. **State:** `native/` is complete and compiles (build in `sdk/typescript`: `npm install --ignore-scripts`, `npm run build:debug`). `src/` is written completely; 33 tests in `test/`, with a kill test (100 kills: 375 steps repeated, nothing lost). On this machine TypeScript 7 fails under a path over 260 characters: copy `sdk/typescript` to a short path. 18 bugs planted: 16 caught, the other 2 cost only time. Contract `API.md` and CI (`typescript.yml`) are written. Next: docs page, then npm in `release.yml`. Publishing to npm needs the owner (account, trusted publisher). Then M10 (OpenTelemetry, retention; "no network calls" limits what telemetry can mean).
+1. **M9, TypeScript SDK**: built, documented (`docs/src/typescript.md`), in CI. Open: a green dry run of `release.yml` with the npm jobs (D186) and macOS. Publishing to npm needs the owner (`RELEASING.md`, "npm"). On this machine TypeScript 7 fails under a path over 260 characters: copy `sdk/typescript` to a short path.
+   Then **M10** (OpenTelemetry, retention; "no network calls" limits what telemetry can mean).
 2. **M3 follow-ups:** torn-write faults; power cut during open.
 3. **`belaydb doctor`** (assumption A1, D120): hints about disks that lie about fsync. Decide first what it can honestly claim.
 4. **Small engine follow-ups (D124):** `Engine.close()`, name filter on `claim`.
@@ -22,4 +23,5 @@ The owner said on 2026-12-22: fix the "busy" error, keep working through the mil
 ## Needs the owner
 - Before the next release: a trusted publisher for each of the three crates on crates.io (`RELEASING.md`, "The first release", step 6), if not done yet. Optional: GitHub Pages for the docs site.
 - The go-ahead for every further release.
+- npm: account, environment `npm`, first version by hand (`RELEASING.md`, "npm").
 - A formal trademark search for the name, if wanted. Only registries and the web were searched.

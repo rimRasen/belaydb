@@ -11,6 +11,7 @@ All notable changes, by release. Versions follow [Semantic Versioning](https://s
 - Queues with a limit on running workflows and on starts per period: `app.queue`, `app.start(..., queue=...)`.
 - Transaction steps: `@app.transaction_step()` writes to your own tables in the same file, and those writes and the step's result are saved together, exactly once. Also `app.transaction()`, `app.query()`, `SqlError`. See [Your own tables](docs/src/transactions.md). Table names of belaydb and names that start with `belaydb_` are reserved.
 - Sleeps in parallel branches overlap: two parallel sleeps of an hour take one hour, not two. A sleeping branch no longer interrupts steps in other branches.
+- TypeScript SDK for Node 22.13 and newer, with the same features. Not on npm yet. See [the guide](docs/src/typescript.md).
 - `belaydb.current_workflow_id()`, `WaitTimeoutError`; the command `belaydb queues`; `show` lists waiting steps and unread messages.
 - **Fixed: lost calls and damaged files when Python's `sqlite3` opens the same file in the same process** (Linux). On macOS belaydb now notices that its log was deleted and raises the new `DatabaseReplacedError`. It is still not allowed, see [the Python guide](docs/src/python.md#durability-settings).
 - **Fixed: `sys.exit()` in a workflow or step made the worker run it again without end**, hundreds of times a second; in a parallel branch it froze all async runs of the worker. The run now fails with `SystemExit`. The log event `run_interrupted` is gone.
