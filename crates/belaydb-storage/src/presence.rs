@@ -25,13 +25,13 @@
 //! only [`crate::wal_guard`] remains, which notices a deleted log afterwards.
 
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use rusqlite::Connection;
 
 use crate::error::StoreResult;
-use crate::wal_guard::{FileId, identity};
+use crate::wal_guard::{FileId, WalGuard, identity};
 
 /// One database that this process has open.
 struct InUse {
@@ -43,7 +43,7 @@ struct InUse {
     /// So there is one pair for all stores, closed only after the last
     /// connection.
     #[cfg(target_os = "linux")]
-    files: std::sync::Arc<linux::Files>,
+    files: Arc<linux::Files>,
 }
 
 static IN_USE: Mutex<Vec<InUse>> = Mutex::new(Vec::new());
@@ -69,6 +69,7 @@ impl Opening {
         mut self,
         conn: Connection,
         db: &Path,
+        guard: &Arc<WalGuard>,
         timeout: Duration,
     ) -> StoreResult<Attached> {
         let id = identity(db);
@@ -83,7 +84,9 @@ impl Opening {
                         pid: std::process::id(),
                         stores: 0,
                         #[cfg(target_os = "linux")]
-                        files: std::sync::Arc::new(linux::Files::lock(db, timeout)?),
+                        files: Arc::new(
+                            linux::Files::lock(db, timeout).inspect_err(|_| guard.close())?,
+                        ),
                     });
                     self.0.len() - 1
                 }
@@ -91,11 +94,12 @@ impl Opening {
             self.0[i].stores += 1;
             #[cfg(target_os = "linux")]
             {
-                files = Some(std::sync::Arc::clone(&self.0[i].files));
+                files = Some(Arc::clone(&self.0[i].files));
             }
         }
         Ok(Attached {
             conn: Some(conn),
+            guard: Arc::clone(guard),
             id,
             timeout,
             #[cfg(target_os = "linux")]
@@ -108,11 +112,12 @@ impl Opening {
 pub(crate) struct Attached {
     /// `None` only while being dropped.
     conn: Option<Connection>,
+    guard: Arc<WalGuard>,
     id: Option<FileId>,
     timeout: Duration,
     /// Dropped after `conn`, see `InUse::files`.
     #[cfg(target_os = "linux")]
-    files: Option<std::sync::Arc<linux::Files>>,
+    files: Option<Arc<linux::Files>>,
 }
 
 /// While it lives, no other belaydb process writes to the database.
@@ -142,6 +147,7 @@ impl Attached {
 impl Drop for Attached {
     fn drop(&mut self) {
         let Opening(mut in_use) = begin();
+        self.guard.close();
         let position = self
             .id
             .and_then(|id| in_use.iter().position(|e| same(e, id)));

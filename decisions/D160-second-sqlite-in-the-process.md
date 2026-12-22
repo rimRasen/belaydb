@@ -10,6 +10,8 @@ Index and rules: [`DECISIONS.md`](../DECISIONS.md).
 2. *Write lock* (same file). The other copy's close also drops SQLite's write lock in the middle of a transaction, and another process then writes at the same time. So belaydb's processes also exclude each other with a lock of this kind around each batch, on a byte SQLite doesn't use. SQLite's own locks are still taken. If it can't be had within the busy timeout, SQLite's lock alone decides: a forked child can keep the lock of a parent that died while writing, and that must not stop everyone.
 3. *Guard* (`wal_guard.rs`, all Unix). `Store::open` remembers device and inode of the `-wal`. While our writer connection is open they can't change in normal use. They are compared before `BEGIN`, after `COMMIT` before anyone gets an answer, and around every read. After a mismatch every call fails with `StoreError::WalReplaced` (Python: `DatabaseReplacedError`; a worker ends with it), the orphaned log is never copied into the database, and the file can't be opened again in this process until the old store is closed.
 
+A store that closes marks its guard as closed, under the lock that opening takes too. Without that, a store opened in the same moment took the regular deletion of the log for damage (found by CI on Linux, 2026-12-22; test `g11_no_false_alarm_while_another_store_closes`).
+
 The guard alone was the first plan, and measuring showed that it isn't enough: the other copy spends milliseconds copying the log before it deletes it, and it empties the index long before that. Linux, four threads writing without a pause, one foreign open and close, then `kill -9`, 400 trials each:
 
 | | trials with lost calls | damaged files |

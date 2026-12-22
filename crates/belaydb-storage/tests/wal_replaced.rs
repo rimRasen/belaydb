@@ -262,3 +262,20 @@ fn g11_no_false_alarm() {
     assert_eq!(count(&store).unwrap(), 123);
     add(&store, "last").unwrap();
 }
+
+/// Closing the last store deletes the log, as it should. A store that another
+/// thread opens at that moment must not take this for damage.
+#[test]
+fn g11_no_false_alarm_while_another_store_closes() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("engine.db");
+    let open = || Store::open(StoreConfig::new(&db)).map(drop);
+    std::thread::scope(|s| {
+        let threads: Vec<_> = (0..4)
+            .map(|_| s.spawn(|| (0..100).try_for_each(|_| open())))
+            .collect();
+        for t in threads {
+            t.join().unwrap().unwrap();
+        }
+    });
+}

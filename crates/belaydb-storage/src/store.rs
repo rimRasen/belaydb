@@ -234,7 +234,7 @@ fn connect(path: &Path, config: &StoreConfig) -> StoreResult<(Attached, Arc<WalG
     conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
         .map_err(StoreError::from_sqlite)?;
     let guard = WalGuard::new(path)?;
-    let attached = opening.attach(conn, path, config.busy_timeout)?;
+    let attached = opening.attach(conn, path, &guard, config.busy_timeout)?;
     // The log could have been deleted until the locks were in place.
     guard.check()?;
     if let Some(conn) = attached.conn()

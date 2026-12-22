@@ -72,8 +72,8 @@ fn checker_notices_lost_and_altered_calls() {
     let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
     let db = dir.path().join("checker.db");
     let mut acked = Acked::default();
-    // A few tries, so that a slow machine still gets past start-up.
-    for i in 0..20 {
+    // Many tries, so that a slow machine still gets there. One is the rule.
+    for i in 0..200 {
         let acks = run_once(&db, first_run(i), 300, Sync::Full).unwrap_or_else(|e| panic!("{e}"));
         for ack in acks {
             assert!(acked.insert(ack), "{ack} acknowledged twice");

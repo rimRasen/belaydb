@@ -58,6 +58,8 @@ pub(crate) struct WalGuard {
     /// Once true, true for ever: the file coming back would not bring back
     /// what was written in between.
     replaced: AtomicBool,
+    /// See [`WalGuard::close`].
+    closed: AtomicBool,
     /// A forked child inherits the list of guards, but not the stores.
     pid: u32,
 }
@@ -74,7 +76,10 @@ impl WalGuard {
         let others: Vec<_> = {
             let mut open = open_guards();
             open.retain(|g| g.strong_count() > 0);
-            open.iter().filter_map(Weak::upgrade).collect()
+            open.iter()
+                .filter_map(Weak::upgrade)
+                .filter(|g| !g.closed.load(Ordering::Acquire))
+                .collect()
         };
         others
             .iter()
@@ -92,6 +97,7 @@ impl WalGuard {
             wal_id: identity(&wal),
             wal,
             replaced: AtomicBool::new(false),
+            closed: AtomicBool::new(false),
             pid: std::process::id(),
         });
         if cfg!(unix) && guard.wal_id.is_none() {
@@ -100,6 +106,14 @@ impl WalGuard {
         }
         open_guards().push(Arc::downgrade(&guard));
         Ok(guard)
+    }
+
+    /// The store closes its writer connection, and SQLite may now delete the
+    /// file itself. To be called under the lock of [`crate::presence::begin`],
+    /// which whoever opens a store holds too: otherwise a store that is just
+    /// being opened would take that for damage.
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::Release);
     }
 
     /// Fails if the file is no longer the one that was opened.
