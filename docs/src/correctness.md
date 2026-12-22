@@ -32,8 +32,8 @@ they exist.
 | G12 | Queue limits hold | The second simulator, as G6; `g12_max_running_holds_across_workers` | Kills of real processes |
 | G13 | A child starts once | Kills and power cuts, as G1; `g13_child_and_checkpoint_are_one` | |
 | G14 | Only what may go is deleted | The second simulator, as G6; `g14_families_go_together` | A kill or power cut during a deletion |
-| G15 | A run keeps its code | Random programs through two changes: `g15_random_runs_keep_their_code_through_two_changes` | One kill test only; not in the nightly runs |
-| G16 | One run per planned time | Random schedules against simple arithmetic: `g16_random_schedules_match_simple_arithmetic`; kills: `test_g16_killed_again_and_again` | Power cuts; not in the nightly runs |
+| G15 | A run keeps its code | Random programs through two changes: `g15_random_runs_keep_their_code_through_two_changes` | One kill test only; power cuts |
+| G16 | One run per planned time | Random schedules against simple arithmetic: `g16_random_schedules_match_simple_arithmetic`; kills: `test_g16_killed_again_and_again` | Power cuts |
 
 "Not shown" doesn't mean that we expect a problem. Most of these calls are saved
 by the same code as G1, in one SQLite transaction. But that is an argument, not a
@@ -48,11 +48,12 @@ test.
 | Second simulator, the later night | 60,000 random worlds, 303,401 children, 502,642 messages taken | 0 |
 | Damaged files, same nights | 80,000 files, no panic and no hang | 0 |
 | Power cuts, 0.2.0 ([run 51104629151](https://github.com/rimRasen/belaydb/actions/runs/51104629151)) | 100 cuts, 23,914 confirmed calls checked | 0 |
-| The newest code, on Windows, all with new seeds | 3,200 random worlds in each simulator, 300 kills, 3,000 random call sequences, 4,000 damaged files, 10,000 programs with changed code, 200 random schedules | 0 |
+| The newest code, on our own machine, all with new seeds | 3,200 random worlds in each simulator, 300 kills, 3,000 random call sequences, 4,000 damaged files, 60,000 programs with changed code, 3,200 random schedules | 0 |
 
 Both nightly runs are from before deletion, transaction steps, changed code and
 schedules were built, and the first of them also from before messages, children and
-queues. Each night uses other seeds.
+queues. From now on they also run random programs with changed code (G15) and random
+schedules (G16). Each night uses other seeds.
 
 **Can these tests fail?** With `synchronous=NORMAL`, which is known to lose data in a
 power cut, the same test lost calls in 28 of 30 cuts. And we planted well over a

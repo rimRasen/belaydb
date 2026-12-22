@@ -22,6 +22,12 @@ on:
       crash_iterations:
         description: Process kills in the crash loop
         default: "4500"
+      patch_runs:
+        description: Random programs whose code changes twice (G15)
+        default: "50000"
+      schedule_runs:
+        description: Random schedules (G16)
+        default: "3000"
 
 permissions:
   contents: read
@@ -82,6 +88,44 @@ jobs:
           export PROPTEST_RNG_SEED="$GITHUB_RUN_NUMBER"
           echo "PROPTEST_RNG_SEED=$PROPTEST_RNG_SEED PROPTEST_CASES=$PROPTEST_CASES"
           cargo test --release -p belaydb-core --test engine engine_matches_reference_model -- --nocapture
+
+  random-programs:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: changed code
+            file: patches
+            test: g15_random_runs_keep_their_code_through_two_changes
+          - name: schedules
+            file: schedules
+            test: g16_random_schedules_match_simple_arithmetic
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      FILE: ${{ matrix.file }}
+      TEST: ${{ matrix.test }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # A filter that matches nothing passes, so make sure the test exists.
+      - name: Build
+        run: |
+          cargo test --release -p belaydb-core --test "$FILE" -- --list | grep -x "$TEST: test"
+      # A failure prints the seed to repeat. Each night has its own million of
+      # seeds; re-running a job repeats the same ones.
+      - name: Compare with the expected results
+        env:
+          BELAYDB_PATCH_RUNS: ${{ inputs.patch_runs || '50000' }}
+          BELAYDB_SCHEDULE_RUNS: ${{ inputs.schedule_runs || '3000' }}
+          TMPDIR: /dev/shm
+        run: |
+          export BELAYDB_PATCH_SEED=$(( GITHUB_RUN_NUMBER * 1000000 ))
+          export BELAYDB_SCHEDULE_SEED=$BELAYDB_PATCH_SEED
+          echo "first seed $BELAYDB_PATCH_SEED, $BELAYDB_PATCH_RUNS programs or $BELAYDB_SCHEDULE_RUNS schedules"
+          cargo test --release -p belaydb-core --test "$FILE" -- --exact "$TEST"
 
   corruption:
     name: damaged databases

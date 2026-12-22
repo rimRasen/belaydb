@@ -88,8 +88,8 @@ until the generator also looked steps up again with other arguments. The simulat
 1,200 new seeds after the change, found no violation in 559,000 engine calls.
 
 **Nightly.** A scheduled workflow (`nightly.yml`) runs the simulator, the model
-test, the damaged-file test and the crash loop with many more cases, on seeds
-that change every night.
+test, the damaged-file test, the crash loop, and the random programs for changed
+code and schedules (below) with many more cases, on seeds that change every night.
 
 **Starting a run twice (G2, 2026-12-22).** Four engines, each with its own
 connection to one file, start the same 100 IDs at the same moment. Each time
