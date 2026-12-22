@@ -16,6 +16,7 @@ The owner said on 2026-12-22: fix the "busy" error, keep working through the mil
 5. **Small engine follow-up (D124):** name filter on `claim`.
 
 ## To investigate
+- **macOS jobs on GitHub (measured 2026-12-22, 10:55 to 15:06 UTC):** Apple-chip Macs (`macos-15`, `macos-latest`) are scarce: 19 jobs dropped by GitHub, mostly after 15 minutes without a machine, 26 got one. Intel Macs (`macos-15-intel`): 11 of 11 ran. No macOS job that got a machine failed its tests. Ideas for after 0.2.0: build the Apple-chip wheel on an Intel Mac (cross-compile), so that one missing machine no longer blocks all Python package tests in `release.yml`; push less often while a release waits.
 - Crash-loop throughput falls as restarts accumulate; check `Store::open` time and WAL size across restarts (ties to WAL checkpointing, PLAN §5.7).
 - Group commit batches are about half the thread count (D63). Consider a bounded wait once latency targets exist.
 - FULL commit cost on this machine varies 0.6-2 ms between runs (D63).
