@@ -227,10 +227,14 @@ results back, whichever finished first. Two rules:
   between branches). That order can change on a replay. The engine then fails
   the run if a step's name or arguments don't match the history, but it can't
   notice every such change.
-- If one branch sleeps or waits for a retry, the whole run is suspended. Steps
+- If one branch waits for a retry, the whole run is suspended at once. Steps
   still executing in the other branches run again on resume, so give them
-  idempotency keys. Sleeps in several branches run one after the other: two
-  parallel sleeps of an hour take two hours.
+  idempotency keys.
+
+Sleeps in several branches overlap, and a sleeping branch doesn't stop the
+others: the run is suspended once none of them can go on. **In 0.1.0** a sleep
+suspends the run at once, so there two parallel sleeps of an hour take two
+hours.
 
 Async workflows await async steps and may call sync steps directly (keep
 those short: they run on the event loop's thread). Use `belaydb.sleep_async`

@@ -38,14 +38,14 @@ belaydb.current_workflow_id() -> str              # in a workflow or a step
 - `timeout` (seconds) counts from the first call, not from a replay. When it
   has passed without a message, `recv` raises `WaitTimeoutError`. `0` only
   looks. A message that is there wins over a timeout that has passed.
-- A message that arrives while the run sleeps or waits for a retry doesn't
-  wake it; `recv` finds it later.
+- A message that arrives while the run only sleeps, or waits for a retry,
+  doesn't wake it; `recv` finds it later.
 - Messages that a run never takes stay in the database.
 
 **Waiting in parallel branches.** An async run is suspended only when none of
 its branches can go on; until then the waiting ones look for their message
 again, at least once a second. A branch counts as unable to go on if it waits
-in `recv_async` or `result_async`, or if tasks it created are unfinished and
+in `recv_async`, `result_async` or `sleep_async`, or if tasks it created are unfinished and
 it isn't executing a step. So in a branch that has created tasks, don't await
 anything but steps, those tasks, and the functions of this file: during an
 `asyncio.sleep`, for example, the run may be suspended, and the branch then

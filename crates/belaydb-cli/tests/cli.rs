@@ -249,6 +249,27 @@ fn sleeps_and_given_up_runs_are_explained() {
     assert!(out.contains("given up: it lost its worker"), "{out}");
 }
 
+/// A sleep that is still going on in a branch.
+#[test]
+fn sleeping_branch_is_explained() {
+    let f = Fixture::new();
+    let lease = f.begin("naps", "order");
+    let hour = Duration::from_secs(3600);
+    f.engine
+        .begin_sleep(&lease, 0, "belaydb.sleep", hour)
+        .unwrap();
+    f.engine.park(&lease, &[StepPos::from(0)]).unwrap();
+    let ran = f.run("show {db} naps").out;
+    let line = "0     belaydb.sleep  sleeping             until 2026-01-01 01:00:01Z\n";
+    assert!(ran.contains(line), "{ran}");
+    assert!(
+        ran.contains("state     sleeping until 2026-01-01 01:00:01Z\n"),
+        "{ran}"
+    );
+    let shown = f.json("--json show {db} naps");
+    assert_eq!(shown["waiting"][0]["is_sleep"], true);
+}
+
 /// G7: a finished run stays finished, and the others are still handled.
 #[test]
 fn waits_messages_and_children_are_explained() {

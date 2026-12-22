@@ -192,6 +192,16 @@ class Engine:
         branch: str = "",
         fingerprint: bytes | None = None,
     ) -> tuple[Literal["ok", "err"], bytes, str]: ...
+    def begin_sleep(
+        self,
+        lease: Lease,
+        index: int,
+        name: str,
+        duration_ms: int,
+        branch: str = "",
+    ) -> tuple[Literal["ok", "err"], bytes, str] | None:
+        """None until the sleep is over. Keeps the lease."""
+        ...
     def recv(
         self,
         lease: Lease,

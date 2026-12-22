@@ -431,11 +431,16 @@ fn write_details(out: &mut dyn Write, run: &RunDetails, payloads: bool) -> io::R
         ]
     });
     let waiting = run.waiting.iter().map(|s| {
-        let until = s.deadline_ms.map(|at| format!("at most until {}", utc(at)));
+        let (state, until) = if s.is_sleep {
+            ("sleeping", "until")
+        } else {
+            ("waiting", "at most until")
+        };
+        let until = s.deadline_ms.map(|at| format!("{until} {}", utc(at)));
         vec![
             s.pos.to_string(),
             s.name.clone(),
-            "waiting".to_owned(),
+            state.to_owned(),
             String::new(),
             String::new(),
             until.unwrap_or_default(),
@@ -577,6 +582,7 @@ fn details_json(run: &RunDetails, payloads: bool) -> Value {
                 "index": s.pos.index(),
                 "name": s.name,
                 "deadline_ms": s.deadline_ms,
+                "is_sleep": s.is_sleep,
             })
         })
         .collect();

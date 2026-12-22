@@ -1,4 +1,5 @@
-"""Messages and child workflows inside workflow code (API.md sections 12, 13).
+"""Messages, child workflows and parallel sleeps inside workflow code (API.md
+sections 7, 12, 13).
 
 Every function here is a step. Those that may have to wait ask the engine
 first; if there is nothing yet, the run is suspended (`park`) as soon as none
@@ -10,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -30,11 +32,13 @@ from belaydb._runtime import (
     JSON,
     NOT_FOUND,
     SEND,
+    SLEEP_STEP_NAME,
     TIMEOUT,
     UNDELIVERABLE,
     Branch,
     StepPos,
     _branch_var,
+    _sleep_branch,
     _step_var,
     decode_payload,
     encode_json,
@@ -51,6 +55,9 @@ _MAX_NAME = 255
 # long it waits at most before it asks the engine again.
 _LOOK_SECONDS = 0.01
 _ASK_SECONDS = 1.0
+# A sleep suspends the run after this time without progress, even if a branch
+# is blocked by something belaydb does not know, like an asyncio.Semaphore.
+_IDLE_SECONDS = 1.0
 
 
 def _enter(function: str, *, want_async: bool) -> Branch:
@@ -140,13 +147,23 @@ def _wait(branch: Branch, pos: StepPos, name: str, ask: Callable[[], Outcome | N
 
 
 async def _wait_async(
-    branch: Branch, pos: StepPos, name: str, ask: Callable[[], Outcome | None]
+    branch: Branch,
+    pos: StepPos,
+    name: str,
+    ask: Callable[[], Outcome | None],
+    *,
+    is_sleep: bool = False,
 ) -> Any:
     ctx, loop, task = branch.run, asyncio.get_running_loop(), asyncio.current_task()
     pause = _LOOK_SECONDS
     while True:
-        found = await asyncio.to_thread(_once, branch, pos, name, None, ask)
+        # Until the engine has answered, the wait may not be stored yet. If the
+        # run were parked now, this branch would be missing from the list, and
+        # what it waits for would wake nobody (D157).
+        with branch.working(asking=True):
+            found = await asyncio.to_thread(_once, branch, pos, name, None, ask)
         if found is not None:
+            ctx.last_progress = time.monotonic()
             return found
         ctx.waiting[task] = pos
         try:
@@ -159,7 +176,9 @@ async def _wait_async(
                     ctx.suspend()
                 if ctx.should_stop():
                     ctx.abandon_for_stop()
-                if not ctx.parking and ctx.nothing_can_go_on():
+                if not ctx.parking and (
+                    ctx.nothing_can_go_on() or (is_sleep and ctx.idle_for() >= _IDLE_SECONDS)
+                ):
                     ctx.parking = True
                     try:
                         steps = [(p.branch, p.index) for p in ctx.waiting.values()]
@@ -176,6 +195,17 @@ async def _wait_async(
                 await asyncio.sleep(_LOOK_SECONDS)
         finally:
             del ctx.waiting[task]
+
+
+async def sleep_async(seconds: float) -> None:
+    """Durable sleep in an async workflow: ``await belaydb.sleep_async(s)``."""
+    branch = _sleep_branch(seconds, want_async=True)
+    ctx, pos, ms = branch.run, branch.next_pos(), seconds_to_ms(seconds)
+
+    def ask() -> Any:
+        return ctx.call("begin_sleep", ctx.lease, pos.index, SLEEP_STEP_NAME, ms, pos.branch)
+
+    await _wait_async(branch, pos, SLEEP_STEP_NAME, ask, is_sleep=True)
 
 
 # --------------------------------------------------------------------------

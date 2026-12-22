@@ -1177,7 +1177,7 @@ impl Engine {
             Option<String>,
             i64,
         );
-        type WaitRow = (String, i64, String, Option<i64>);
+        type WaitRow = (String, i64, String, Option<i64>, bool);
         let now = to_i64(self.clock.now_unix_ms());
         // One read, so that the parts belong together even while a worker is
         // executing the run.
@@ -1208,9 +1208,12 @@ impl Engine {
                 })?
                 .collect::<Result<Vec<FailureRow>, _>>()?;
             let waits = c
-                .prepare("SELECT branch, idx, name, deadline_ms FROM waits WHERE workflow_id = ?1")?
+                .prepare(
+                    "SELECT branch, idx, name, deadline_ms, topic IS NULL AND target_id IS NULL
+                     FROM waits WHERE workflow_id = ?1",
+                )?
                 .query_map(params![id.as_str()], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
                 })?
                 .collect::<Result<Vec<WaitRow>, _>>()?;
             let unread = c
@@ -1234,11 +1237,12 @@ impl Engine {
         };
         let mut waiting = waits
             .into_iter()
-            .map(|(branch, idx, name, deadline)| {
+            .map(|(branch, idx, name, deadline, is_sleep)| {
                 Ok(WaitingStep {
                     pos: stored_pos(&branch, idx)?,
                     name,
                     deadline_ms: deadline.map(to_u64),
+                    is_sleep,
                 })
             })
             .collect::<EngineResult<Vec<_>>>()?;

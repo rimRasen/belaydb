@@ -4,14 +4,13 @@ What to do next. Finished work moves to `progress/` (M0 to M5 and the 2026-12-21
 
 ## State
 - M0 to M8 are done; M8 (messages, child workflows, queues) is not released yet. **0.1.0 is published** (2026-12-21, tag `v0.1.0`, commit `61f44ad`): PyPI (7 wheels, sdist), crates.io (3 crates), GitHub release.
-- Workspace: 123 Rust tests (plus 2 power-loss tests that run in CI) and 247 Python tests (the fork test runs on Linux and macOS only); a nightly workflow runs the randomized tests with many more cases; fmt and clippy `-D warnings` clean.
+- Workspace: 127 Rust tests (plus 2 power-loss tests that run in CI) and 254 Python tests (the fork test runs on Linux and macOS only); a nightly workflow runs the randomized tests with many more cases; fmt and clippy `-D warnings` clean.
 
 ## Next (in order)
-1. **Parallel sleeps** (D155): two parallel sleeps of an hour take two hours, also in 0.1.0. Give a sleep the same treatment as a wait: store it, and suspend only when no branch can go on.
-2. **G5**, transactional steps (D127), and the other v0.2 parts (PLAN §10).
-3. **M3 follow-ups:** torn-write faults; power cut during open.
-4. **`belaydb doctor`** (assumption A1, D120): hints about disks that lie about fsync. Decide first what it can honestly claim.
-5. **Small engine follow-ups (D124):** `Engine.close()`, name filter on `claim`.
+1. **G5**, transactional steps (D127), and the other v0.2 parts (PLAN §10).
+2. **M3 follow-ups:** torn-write faults; power cut during open.
+3. **`belaydb doctor`** (assumption A1, D120): hints about disks that lie about fsync. Decide first what it can honestly claim.
+4. **Small engine follow-ups (D124):** `Engine.close()`, name filter on `claim`.
 
 ## To investigate
 - Crash-loop throughput falls as restarts accumulate; check `Store::open` time and WAL size across restarts (ties to WAL checkpointing, PLAN §5.7).

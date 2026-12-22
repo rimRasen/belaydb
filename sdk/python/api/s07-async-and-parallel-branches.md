@@ -22,10 +22,17 @@ Part of the contract in [`API.md`](../API.md); section numbers are global.
   Do not use `asyncio.as_completed`, `asyncio.wait(..., FIRST_COMPLETED)` or
   queues between branches to decide which steps to call. If two calls of the
   same step swap places, the engine cannot detect it.
-- When one branch suspends the run (a sleep or a scheduled retry), steps still
+- **Sleeps in several branches overlap.** Two parallel sleeps of an hour take
+  one hour. Each deadline is stored at the first call and doesn't move,
+  whatever else suspends the run. (In 0.1.0 parallel sleeps ran one after the
+  other.) If the run fails while a branch sleeps, `retry` starts that sleep
+  again from the beginning.
+- While one branch sleeps, the others go on. The run is suspended when no
+  branch can go on, by the rule of section 12, or when for one second no step
+  was running and no step or wait has ended. The second case is for branches blocked by something
+  belaydb doesn't know, such as an `asyncio.Semaphore`. Code outside steps
+  that takes longer than that beside a sleep starts again on resume.
+- A scheduled retry in one branch suspends the run at once. Steps still
   executing in other branches are not recorded and run again on resume (G4).
-  Sleeps in several branches therefore run one after the other: two parallel
-  sleeps of an hour take two hours. Waits for messages and child workflows
-  don't have this limit (section 12).
 - Calling an async step outside a workflow returns the coroutine of the
   plain function, which the caller awaits (no durability), like section 3.

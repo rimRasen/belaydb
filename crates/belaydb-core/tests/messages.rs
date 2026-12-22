@@ -6,8 +6,8 @@ mod common;
 use std::time::Duration;
 
 use belaydb_core::{
-    EngineError, Lease, Outcome, ParkOutcome, RunState, SEND_ENCODING, SendOutcome, SleepOutcome,
-    TIMEOUT_ENCODING, UNDELIVERABLE_ENCODING, WaitOutcome, WorkflowStatus,
+    EngineError, Lease, Outcome, ParkOutcome, RunState, SEND_ENCODING, SLEEP_ENCODING, SendOutcome,
+    SleepOutcome, TIMEOUT_ENCODING, UNDELIVERABLE_ENCODING, WaitOutcome, WorkflowStatus,
 };
 use common::{Fixture, T0, at, fixture, json, marker, wid};
 
@@ -244,6 +244,89 @@ fn g8_message_does_not_wake_a_sleeping_run() {
     assert_eq!(recv(&f, &lease, 0, "t", None), got("1"));
 }
 
+fn nap(f: &Fixture, lease: &Lease, step: u32, seconds: u64) -> WaitOutcome {
+    f.engine
+        .begin_sleep(lease, step, "nap", Duration::from_secs(seconds))
+        .unwrap()
+}
+
+fn until(seconds: u64) -> WaitOutcome {
+    WaitOutcome::Waiting {
+        deadline_ms: Some(T0 + seconds * 1000),
+    }
+}
+
+fn slept(seconds: u64) -> WaitOutcome {
+    let end = (T0 + seconds * 1000).to_string();
+    WaitOutcome::Done(Outcome::Ok(marker(SLEEP_ENCODING, &end)))
+}
+
+/// G8 (D156): parallel sleeps overlap. Each ends at its own deadline, counted
+/// from its first call, also after a restart.
+#[test]
+fn g8_parallel_sleeps_overlap() {
+    let f = fixture();
+    let lease = f.running("a");
+    assert_eq!(nap(&f, &lease, 0, 10), until(10));
+    assert_eq!(nap(&f, &lease, 1, 30), until(30));
+    let parked = f.engine.park(&lease, &[at(0), at(1)]).unwrap();
+    let wake_at_ms = Some(T0 + 10_000);
+    assert_eq!(parked, ParkOutcome::Parked { wake_at_ms });
+    let info = f.engine.get(&wid("a")).unwrap().unwrap();
+    assert_eq!(info.state, RunState::Sleeping);
+
+    let f = f.reopen();
+    f.advance(9);
+    send(&f, "a", "t", "1"); // nothing waits for it
+    assert_eq!(f.claim(), []);
+    f.advance(1);
+    let lease = f.claim_only("a");
+    assert_eq!(nap(&f, &lease, 0, 10), slept(10));
+    assert_eq!(nap(&f, &lease, 1, 30), until(30));
+    f.engine.park(&lease, &[at(1)]).unwrap();
+    f.advance(19);
+    assert_eq!(f.claim(), []);
+    f.advance(1);
+    let lease = f.claim_only("a");
+    assert_eq!(nap(&f, &lease, 1, 30), slept(30));
+    assert_eq!(nap(&f, &lease, 2, 0), slept(30)); // zero: over at once
+}
+
+/// G8, G9: a message wakes a run that also waits for it, and the sleep beside
+/// the wait goes on until its first deadline.
+#[test]
+fn g8_message_does_not_move_a_sleep_beside_it() {
+    let f = fixture();
+    let lease = f.running("a");
+    assert_eq!(nap(&f, &lease, 0, 60), until(60));
+    assert_eq!(recv(&f, &lease, 1, "t", None), FOREVER);
+    f.engine.park(&lease, &[at(0), at(1)]).unwrap();
+    f.clock.advance(Duration::from_millis(59_999));
+    send(&f, "a", "t", "1");
+    let lease = f.claim_only("a");
+    assert_eq!(recv(&f, &lease, 1, "t", None), got("1"));
+    assert_eq!(nap(&f, &lease, 0, 60), until(60)); // one millisecond is left
+    f.clock.advance(Duration::from_millis(1));
+    assert_eq!(nap(&f, &lease, 0, 60), slept(60));
+}
+
+/// G10: a sleep in place of a waiting step with another name is a divergence.
+/// G8: with the same name it is a new wait with the sleep's own deadline, not
+/// the "never" of the `recv` before it.
+#[test]
+fn g8_g10_sleep_in_place_of_a_wait() {
+    let f = fixture();
+    let lease = f.running("a");
+    assert_eq!(recv(&f, &lease, 0, "t", None), FOREVER);
+    let ten = Duration::from_secs(10);
+    let other = f.engine.begin_sleep(&lease, 0, "nap", ten);
+    assert!(matches!(other, Err(EngineError::Divergence { .. })));
+    let same = f.engine.begin_sleep(&lease, 0, "recv", ten).unwrap();
+    assert_eq!(same, until(10));
+    let details = f.engine.inspect(&wid("a")).unwrap().unwrap();
+    assert!(details.waiting[0].is_sleep);
+}
+
 /// G6: a worker that lost its lease can't take a message or send one.
 #[test]
 fn g6_stale_worker_cannot_touch_messages() {
@@ -256,6 +339,8 @@ fn g6_stale_worker_cannot_touch_messages() {
     assert!(lost(
         f.engine.recv(&stale, 0, "recv", "t", None).unwrap_err()
     ));
+    let nap = f.engine.begin_sleep(&stale, 0, "nap", Duration::ZERO);
+    assert!(lost(nap.unwrap_err()));
     let to = wid("a");
     let sent = f
         .engine

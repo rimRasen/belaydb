@@ -494,6 +494,28 @@ impl Engine {
         })
     }
 
+    /// The recorded outcome once the sleep is over, or None before. The run
+    /// keeps its lease; `park` suspends it.
+    #[pyo3(signature = (lease, index, name, duration_ms, branch = ""))]
+    fn begin_sleep(
+        &self,
+        py: Python<'_>,
+        lease: &Lease,
+        index: u32,
+        name: &str,
+        duration_ms: u64,
+        branch: &str,
+    ) -> PyResult<Option<(String, Py<PyBytes>, String)>> {
+        let at = pos(branch, index)?;
+        let out = py
+            .detach(|| {
+                self.engine
+                    .begin_sleep(&lease.inner, at, name, ms(duration_ms))
+            })
+            .map_err(|e| engine_err(py, e))?;
+        Ok(wait_tuple(py, out))
+    }
+
     /// ('retry', failures, wake_at_ms) — lease given back, stop the run — or
     /// ('gave_up', attempts, None) — the error is now the step's outcome.
     #[allow(clippy::too_many_arguments)] // mirrors the Python call signature

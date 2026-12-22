@@ -132,7 +132,9 @@ leases. Nine bugs planted in the
 engine one at a time were all caught. At first two were not: a rate window one
 millisecond short, and a message that wakes a sleeping run. The programs then got a
 step that waits and sleeps at once, and a scenario test now looks one
-millisecond before the window ends.
+millisecond before the window ends. Since parallel sleeps overlap, the programs
+also sleep in two branches at once: 400 new seeds with 2,750 such sleeps, no
+disagreement.
 
 ## 3. Model-based test of the engine API
 
@@ -228,6 +230,15 @@ whose arguments look alike: objects count only by their class.
 **Messages, children and queues (2026-12-22).** 37 tests of the public API. Eleven
 bugs planted in the SDK one at a time are caught. At first three slipped through: one was no bug
 as planted, and two were races that the tests didn't hit; those tests now force the timing.
+
+**Parallel sleeps (2026-12-22).** Until then, and in 0.1.0, the first branch that
+slept suspended the run before the others had stored their sleeps, so they ran
+one after the other. No sleep was too short (G8), but two parallel hours took
+two hours. While fixing it we found a possible lost wake-up in the new code for
+messages, never released: a run could be parked while its main line was still
+asking for a message. Both have tests that failed before the fix. Of twelve
+bugs then planted in the engine and the SDK, eleven were caught at once; the twelfth, a
+sleep one millisecond short after an early wake-up, needed a sharper test.
 
 **Upgrade from 0.1.0.** `test_upgrade.py` opens a database that the published
 0.1.0 wrote, with runs that are finished, sleeping, waiting for a retry, in

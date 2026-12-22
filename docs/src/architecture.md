@@ -63,6 +63,7 @@ complete(lease, outcome)              final Ok or Err outcome                   
 cancel(workflow_id)                   no lease needed; idempotent
 retry_failed(workflow_id)             failed -> pending, keeping recorded steps      (G7)
 recorded_from(workflow_id, index)     first step the code no longer calls            (G10)
+begin_sleep(lease, step, duration)    -> Done | Waiting; the run keeps its lease      (G8)
 send(to, topic, payload, key)         store a message; Duplicate if the key is known  (G9)
 send_step(lease, step, to, ...)       the same as a recorded step                     (G9)
 recv(lease, step, topic, timeout)     -> Done(message or timeout) | Waiting           (G9)
@@ -73,11 +74,11 @@ set_queue(name, limits)               create a queue or change its limits       
 get / list / history / queues         operator reads
 ```
 
-**Waiting.** `recv` and `wait_run` never suspend a run themselves: only the SDK knows whether other branches still have work. When none has, it calls `park` with the steps that wait. `park` looks again in the same transaction that gives the lease back. Without that, a message arriving between the last `recv` and the suspension would wake nobody. A stored message and a finished run wake the parked runs that wait for them, in the transaction that stores them.
+**Waiting.** `recv`, `wait_run` and `begin_sleep` never suspend a run themselves: only the SDK knows whether other branches still have work. When none has, it calls `park` with the steps that wait. `park` looks again in the same transaction that gives the lease back. Without that, a message arriving between the last `recv` and the suspension would wake nobody. A stored message and a finished run wake the parked runs that wait for them, in the transaction that stores them.
 
 **Queues** are enforced inside `claim`, in one transaction with handing out the lease, so they hold over all processes. A run counts as running while it has a lease, even an expired one: its worker may still be alive.
 
-**Sleeps and retries are suspensions.** Both store a deadline on the run (`wake_at_ms`) and give the lease back; `claim` skips a run whose deadline is still ahead and clears it when it hands the run out. So waking up is just becoming claimable again, and no deadline can fire early, whatever happens to the worker that set it. A sleep is recorded as the step's checkpoint at once (its payload is the deadline), so a replay passes straight through it. A failed step has no checkpoint until it succeeds or its retry budget is spent; its failure count is stored in `step_failures`, so a crash can't reset the budget.
+**Sleeps and retries are suspensions.** Both store a deadline on the run (`wake_at_ms`) and give the lease back; `claim` skips a run whose deadline is still ahead and clears it when it hands the run out. So waking up is just becoming claimable again, and no deadline can fire early, whatever happens to the worker that set it. A sleep is recorded as the step's checkpoint at once (its payload is the deadline), so a replay passes straight through it. A failed step has no checkpoint until it succeeds or its retry budget is spent; its failure count is stored in `step_failures`, so a crash can't reset the budget. That is `sleep`, for code with a single line of steps. Parallel branches use `begin_sleep`, a wait with nothing but a deadline: its checkpoint is written when the deadline has passed (see *Waiting*).
 
 A typical run, from the SDK's point of view: `claim` a run, call the user's
 function, and for every step call ask the core for a checkpoint

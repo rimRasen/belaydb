@@ -9,6 +9,7 @@ All notable changes, by release. Versions follow [Semantic Versioning](https://s
 - Messages: `belaydb.send` and `belaydb.recv` in workflows, `app.send` and `handle.send` outside. A run that waits uses no worker. See [Messages, child workflows, queues](docs/src/messaging.md).
 - Child workflows: `belaydb.start_child`, `child.result()`. Cancelling a run now also cancels its unfinished children.
 - Queues with a limit on running workflows and on starts per period: `app.queue`, `app.start(..., queue=...)`.
+- Sleeps in parallel branches overlap: two parallel sleeps of an hour take one hour, not two. A sleeping branch no longer interrupts steps in other branches.
 - `belaydb.current_workflow_id()`, `WaitTimeoutError`; the command `belaydb queues`; `show` lists waiting steps and unread messages.
 - **When you upgrade from 0.1.0:** stop every process that uses the database first. The file is upgraded when the new version opens it, and 0.1.0 can't read it afterwards. Runs continue where they were. `queue` is now a parameter of `app.start` itself, so a workflow function with a parameter of that name can no longer get it by keyword.
 

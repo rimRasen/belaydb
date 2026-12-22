@@ -51,6 +51,8 @@ pub struct Report {
     pub undeliverable: u64,
     /// Waits that ended at their deadline.
     pub timeouts: u64,
+    /// Sleeps in branches that ended.
+    pub naps: u64,
     /// Runs suspended by a wait.
     pub parked: u64,
     /// Calls of `park` that found something had arrived.
@@ -73,12 +75,13 @@ pub struct Report {
 
 impl Report {
     /// The counters, by name.
-    pub fn counters(&self) -> [(&'static str, u64); 12] {
+    pub fn counters(&self) -> [(&'static str, u64); 13] {
         [
             ("taken", self.taken),
             ("duplicates", self.duplicates),
             ("undeliverable", self.undeliverable),
             ("timeouts", self.timeouts),
+            ("naps", self.naps),
             ("parked", self.parked),
             ("not_parked", self.not_parked),
             ("children", self.children),
@@ -108,8 +111,13 @@ enum Step {
     Recv(&'static str, Option<u64>),
     /// Two branches that wait at the same time.
     RecvTwice([(&'static str, Option<u64>); 2]),
-    /// One branch waits while another one sleeps.
+    /// One branch waits when another one suspends the run until a fixed time,
+    /// as the delay before a retry does.
     RecvAndSleep(&'static str, u64),
+    /// Two branches that sleep at the same time.
+    NapTwice([u64; 2]),
+    /// One branch waits while another one sleeps.
+    RecvAndNap(&'static str, Option<u64>, u64),
 }
 
 fn root(n: usize) -> String {
@@ -125,7 +133,8 @@ fn program(seed: u64, id: &str) -> Vec<Step> {
     let mut steps = Vec::new();
     for i in 0..1 + pick(5) {
         let timeout = |n: usize| (n > 0).then_some(n as u64 * 4_000);
-        steps.push(match pick(13) {
+        let nap = |n: usize| 1 + n as u64;
+        steps.push(match pick(16) {
             0 => Step::Work,
             1 | 2 => Step::Sleep(1 + pick(15_000) as u64),
             3 | 4 => Step::Send {
@@ -139,6 +148,8 @@ fn program(seed: u64, id: &str) -> Vec<Step> {
             },
             8 | 9 => Step::Recv(TOPICS[pick(2)], timeout(pick(5))),
             12 => Step::RecvAndSleep(TOPICS[pick(2)], 1 + pick(15_000) as u64),
+            13 => Step::NapTwice([nap(pick(15_000)), nap(pick(15_000))]),
+            14 | 15 => Step::RecvAndNap(TOPICS[pick(2)], timeout(pick(5)), nap(pick(15_000))),
             10 => Step::RecvTwice([
                 (TOPICS[pick(2)], timeout(pick(5))),
                 (TOPICS[pick(2)], timeout(pick(5))),
@@ -362,6 +373,14 @@ impl Sim {
                 nap = Some((in_branch(1), d));
                 vec![(in_branch(0), Want::Topic(topic), None)]
             }
+            Step::NapTwice(both) => (0u32..)
+                .zip(both)
+                .map(|(i, d)| (in_branch(i), Want::Time, Some(d)))
+                .collect(),
+            Step::RecvAndNap(topic, t, d) => vec![
+                (in_branch(0), Want::Topic(topic), t),
+                (in_branch(1), Want::Time, Some(d)),
+            ],
             _ => Vec::new(),
         };
         if !waits.is_empty() {
@@ -473,6 +492,11 @@ impl Sim {
                     self.engine
                         .wait_run(&lease, pos.clone(), "s", &wid(target), limit),
                 ),
+                Want::Time => (
+                    "G8",
+                    self.engine
+                        .begin_sleep(&lease, pos.clone(), "s", limit.unwrap_or_default()),
+                ),
             };
             let what = format!("w{w} {id} at {pos} waits for {want:?}");
             match (self.expect(guarantee, what, got, expected)?, want) {
@@ -482,6 +506,7 @@ impl Sim {
                 }
                 (_, Want::Topic(_)) => self.report.taken += 1,
                 (_, Want::Run(_)) => self.report.joined += 1,
+                (_, Want::Time) => self.report.naps += 1,
             }
             // The world moves on between two calls of a worker.
             if !self.draining && self.pick(4) == 0 {
@@ -529,7 +554,7 @@ impl Sim {
     }
 
     fn refused(&mut self, lease: &Lease, pos: StepPos) -> SimResult<()> {
-        let kind = self.pick(7);
+        let kind = self.pick(8);
         let to = wid(&root(0));
         let got = match kind {
             0 => self.engine.recv(lease, pos, "s", "a", None).map(|_| ()),
@@ -552,6 +577,10 @@ impl Sim {
                 .map(|_| ()),
             4 => self.engine.park(lease, &[pos]).map(|_| ()),
             5 => self.engine.renew(lease).map(|_| ()),
+            6 => self
+                .engine
+                .begin_sleep(lease, pos, "s", Duration::from_secs(1))
+                .map(|_| ()),
             _ => self
                 .engine
                 .complete(lease, Outcome::Ok(text("json", "stale"))),

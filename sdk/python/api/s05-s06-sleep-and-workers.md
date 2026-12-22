@@ -18,7 +18,9 @@ await belaydb.sleep_async(seconds: float) -> None # in an async workflow
   an internal `BaseException`, so `except Exception` in workflow code does not
   swallow it) and moves on. After the deadline any worker resumes the run by
   replaying it from the start; the replayed `sleep` returns immediately.
-- A scheduled retry suspends the run in the same way.
+- In an async workflow, a sleep suspends the run only when no other branch can
+  go on (section 7).
+- A scheduled retry suspends the run in the same way, but at once.
 - Workflow code must not catch `BaseException` broadly (bare `except:`);
   doing so breaks suspension. This is documented, not enforced.
 

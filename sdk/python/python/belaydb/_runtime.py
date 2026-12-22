@@ -22,6 +22,7 @@ import json
 import logging
 import math
 import threading
+import time
 import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -261,12 +262,15 @@ class Branch:
         self.busy = 0
 
     @contextlib.contextmanager
-    def working(self) -> Iterator[None]:
+    def working(self, *, asking: bool = False) -> Iterator[None]:
+        """`asking`: only asks whether a wait is over, which is no progress."""
         self.busy += 1
         try:
             yield
         finally:
             self.busy -= 1
+            if not asking:
+                self.run.last_progress = time.monotonic()
 
     def next_pos(self) -> StepPos:
         with self._lock:
@@ -344,9 +348,16 @@ class RunContext:
         self.waiting: dict[Any, StepPos] = {}
         self.ask_now: set[Any] = set()
         self.parking = False
+        self.last_progress = time.monotonic()
+
+    def idle_for(self) -> float:
+        """Seconds since a step or wait ended; 0 while a branch is busy."""
+        if any(b.busy for task, b in self.tasks.items() if not task.done()):
+            return 0.0
+        return time.monotonic() - self.last_progress
 
     def nothing_can_go_on(self) -> bool:
-        """True if every task of the run waits for a message, for a run, or
+        """True if every task of the run waits for a message, a run or a time, or
         for tasks it created (API.md section 12, DECISIONS D151)."""
         self.tasks = {task: b for task, b in self.tasks.items() if not task.done()}
         parents = {b.parent for b in self.tasks.values()}
@@ -682,13 +693,6 @@ def sleep(seconds: float) -> None:
     """Durable sleep in a sync workflow (API.md section 5)."""
     branch = _sleep_branch(seconds, want_async=False)
     branch.run.sleep_ms(branch.next_pos(), seconds_to_ms(seconds))
-
-
-async def sleep_async(seconds: float) -> None:
-    """Durable sleep in an async workflow: ``await belaydb.sleep_async(s)``."""
-    branch = _sleep_branch(seconds, want_async=True)
-    with branch.working():
-        await asyncio.to_thread(branch.run.sleep_ms, branch.next_pos(), seconds_to_ms(seconds))
 
 
 def idempotency_key() -> str:

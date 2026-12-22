@@ -18,6 +18,8 @@ pub(super) fn text(encoding: &str, body: &str) -> Payload {
 pub(super) enum Want {
     Topic(&'static str),
     Run(String),
+    /// Only the deadline: a sleep.
+    Time,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -295,6 +297,7 @@ impl Model {
                 }
                 Some(run) => run.output.clone(),
             },
+            Want::Time => None,
         }
     }
 
@@ -317,6 +320,9 @@ impl Model {
                     run.inbox.remove(first.unwrap_or(0));
                 }
                 outcome
+            }
+            (None, Some(d)) if d <= now && *want == Want::Time => {
+                Outcome::Ok(text(SLEEP_ENCODING, &d.to_string()))
             }
             (None, Some(d)) if d <= now => Outcome::Err(text(TIMEOUT_ENCODING, &d.to_string())),
             (None, deadline_ms) => {

@@ -34,7 +34,7 @@ nothing. A file written by a newer engine is refused (`SchemaTooNew`), never
 | `output`, `output_encoding` | Opaque result and its encoding tag |
 | `attempt` | Non-negative counter |
 | `wake_at_ms` | Deadline of a suspended run (durable sleep or retry delay), else null; not claimable before it (v4) |
-| `waiting` | 1 while the run is parked until a message or the end of another run (v6). Only such a run is woken by one; its `wake_at_ms` is then the earliest timeout |
+| `waiting` | 1 while the run is parked until a message or the end of another run, 0 if it only sleeps (v6). Only such a run is woken by one; its `wake_at_ms` is then the earliest timeout |
 | `parent_id` | The run that started it as a child, else null (v7) |
 | `queue` | Its queue, else null (v8) |
 | `first_claimed_at_ms` | When it first started, for the rate limit; only set in queues (v8) |
@@ -99,7 +99,7 @@ Taking a message deletes its row, unless it has a key. Then the row stays
 without its content, so that the key is still recognised.
 
 `waits` (schema v6): one row per step that waits. `topic` or `target_id` (v7)
-says for what; `deadline_ms` is fixed by the first call, so a replay doesn't
+says for what; a row with neither is a sleep in a parallel branch. `deadline_ms` is fixed by the first call, so a replay doesn't
 start the timeout again. The row goes when the step is finished.
 
 `queues` (schema v8): `name`, `max_running`, `rate_limit` and `rate_period_ms`;

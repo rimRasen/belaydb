@@ -26,13 +26,14 @@ from belaydb._errors import (
 )
 from belaydb._log import JsonLogFormatter
 from belaydb._native import ManualClock, sqlite_version, version
-from belaydb._runtime import Retry, current_workflow_id, idempotency_key, sleep, sleep_async
+from belaydb._runtime import Retry, current_workflow_id, idempotency_key, sleep
 from belaydb._waits import (
     ChildHandle,
     recv,
     recv_async,
     send,
     send_async,
+    sleep_async,
     start_child,
     start_child_async,
 )

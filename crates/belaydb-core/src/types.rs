@@ -392,8 +392,10 @@ pub struct WaitingStep {
     pub pos: StepPos,
     /// Step name.
     pub name: String,
-    /// When it gives up, ms since epoch. `None`: never.
+    /// When it gives up, or when a sleep is over, ms since epoch. `None`: never.
     pub deadline_ms: Option<u64>,
+    /// It sleeps: it waits for nothing but the deadline.
+    pub is_sleep: bool,
 }
 
 /// Everything stored about one run, read in one snapshot.

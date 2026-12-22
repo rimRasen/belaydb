@@ -455,9 +455,32 @@ def test_sleep_beside_a_waiting_task_is_recorded(app, clock):
         await belaydb.send_async(belaydb.current_workflow_id(), "after the sleep")
         return await task
 
-    app._engine_obj = Hooked(app._engine, "sleep", lambda *_: time.sleep(0.1))
+    app._engine_obj = Hooked(app._engine, "begin_sleep", lambda *_: time.sleep(0.1))
     h = app.start(wf)
     drain(app)
     clock.advance(10)
     drain(app)
     assert h.result(timeout=0) == "after the sleep"
+
+
+def test_two_waits_of_one_task_and_its_child(app):
+    """The main line is still asking for its message when its task parks."""
+
+    @app.workflow()
+    async def wf():
+        task = asyncio.create_task(belaydb.recv_async("a"))
+        await asyncio.sleep(0)
+        got = await belaydb.recv_async("b")
+        await belaydb.send_async(belaydb.current_workflow_id(), "A", topic="a")
+        return [got, await task]
+
+    def slow_b(_lease, _index, _name, topic, *_):
+        if topic == "b":
+            time.sleep(0.1)
+
+    app._engine_obj = Hooked(app._engine, "recv", slow_b)
+    h = app.start(wf)
+    drain(app)
+    h.send("B", topic="b")
+    drain(app)
+    assert h.result(timeout=0) == ["B", "A"]
