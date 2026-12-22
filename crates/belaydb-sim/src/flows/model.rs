@@ -380,11 +380,7 @@ impl Model {
         run.output = None;
         let branches: BTreeSet<String> = run.steps.keys().map(StepPos::branch).collect();
         for branch in branches {
-            let last = run
-                .steps
-                .iter()
-                .filter(|(p, _)| p.branch() == branch)
-                .next_back();
+            let last = run.steps.iter().rfind(|(p, _)| p.branch() == branch);
             if let Some((pos, Outcome::Err(_))) = last {
                 let pos = pos.clone();
                 run.steps.remove(&pos);

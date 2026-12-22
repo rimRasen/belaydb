@@ -4,9 +4,10 @@ Facts about other projects were checked on **2026-12-21** against their own
 docs and repositories, linked below. There are no performance numbers here.
 
 **Read this first.** belaydb is new and unproven in production. It runs on one
-machine only, has only a Python SDK, and has no messages or signals, child
-workflows, queues or cron yet (see the [Roadmap](roadmap.md)). If you need any
-of those today, pick another engine from this page.
+machine only, has only a Python SDK, and has no cron yet. Messages, child
+workflows and queues are built but not in the released 0.1.0 (see the
+[Roadmap](roadmap.md)). If you need any of those today, pick another engine from
+this page.
 
 ## At a glance
 

@@ -8,6 +8,10 @@
 //! behind each other and the store groups them into shared transactions: the
 //! crash then lands in the middle of real group commits.
 //!
+//! Every second run number also starts a family (see [`Event`]): a parent that
+//! starts a child, takes a message from outside and one from the child, and
+//! waits for the child's result. While it waits, the run is parked.
+//!
 //! `claim` hands out the oldest runnable run, so a thread often executes
 //! another thread's run, or one that an earlier, killed process left behind.
 //! It then replays: steps already recorded are looked up, compared with the
@@ -34,11 +38,12 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use belaydb_core::{
-    Engine, EngineConfig, EngineError, EngineResult, Lease, Outcome, SplitMix64, StartOutcome,
-    SystemClock, WorkerId,
+    ChildStart, Engine, EngineConfig, EngineError, EngineResult, Lease, Outcome, ParkOutcome,
+    SplitMix64, StartOutcome, StepCall, StepPos, SystemClock, WaitOutcome, WorkerId,
 };
 use belaydb_crashtest::{
-    Ack, Slot, WORKFLOW_NAME, expected_payload, run_id, run_number, step_count, step_name,
+    Ack, CHILD_NAME, Event, OUTSIDE, PARENT_NAME, REPLY, Slot, WORKFLOW_NAME, child_id,
+    expected_payload, family_member, parent_id, run_id, run_number, step_count, step_name,
 };
 use belaydb_storage::{Store, StoreConfig, Synchronous};
 
@@ -107,13 +112,24 @@ fn work_forever(engine: &Engine, next_run: &AtomicU64) -> ! {
         if let Err(e) = start(engine, run) {
             fail(&format!("start of w{run} failed: {e}"));
         }
-        // Nothing to claim is fine: another thread took this run already.
-        let leases = match engine.claim(&worker, 1) {
-            Ok(leases) => leases,
-            Err(e) => fail(&format!("claim failed: {e}")),
-        };
-        for lease in leases {
-            match execute(engine, &lease) {
+        if run.is_multiple_of(2)
+            && let Err(e) = start_family(engine, run)
+        {
+            fail(&format!("start of family {run} failed: {e}"));
+        }
+        // Until nothing is left: a parked parent becomes claimable again.
+        loop {
+            let leases = match engine.claim(&worker, 1) {
+                Ok(leases) => leases,
+                Err(e) => fail(&format!("claim failed: {e}")),
+            };
+            let Some(lease) = leases.first() else { break };
+            let done = match family_member(lease.workflow_id.as_str()) {
+                Some((n, false)) => execute_parent(engine, lease, n),
+                Some((n, true)) => execute_child(engine, lease, n),
+                None => execute(engine, lease),
+            };
+            match done {
                 Ok(()) | Err(EngineError::LeaseLost { .. }) => {}
                 Err(e) => fail(&format!("run {} failed: {e}", lease.workflow_id)),
             }
@@ -154,6 +170,83 @@ fn execute(engine: &Engine, lease: &Lease) -> EngineResult<()> {
     }
     engine.complete(lease, Outcome::Ok(expected_payload(run, Slot::Output)?))?;
     acknowledge(Ack::Completed(run));
+    Ok(())
+}
+
+/// Start a parent and send it the message from outside. If the kill lands in
+/// between, the parent waits for ever, which is right.
+fn start_family(engine: &Engine, n: u64) -> EngineResult<()> {
+    let input = expected_payload(n, Slot::ParentInput)?;
+    engine.start_workflow(&parent_id(n)?, PARENT_NAME, Some(input))?;
+    acknowledge(Ack::Family(n, Event::ParentStarted));
+    let message = expected_payload(n, Slot::Message)?;
+    engine.send(&parent_id(n)?, OUTSIDE, message, Some("key"))?;
+    acknowledge(Ack::Family(n, Event::Sent));
+    Ok(())
+}
+
+fn execute_parent(engine: &Engine, lease: &Lease, n: u64) -> EngineResult<()> {
+    let id = &lease.workflow_id;
+    if engine.lookup_step(id, 0, "child")?.is_none() {
+        let child = ChildStart {
+            id: None,
+            name: CHILD_NAME.into(),
+            input: Some(expected_payload(n, Slot::ChildInput)?),
+            queue: None,
+        };
+        engine.start_child(lease, 0, StepCall::new("child", None), child)?;
+        acknowledge(Ack::Family(n, Event::ChildStarted));
+    }
+    let child = child_id(n)?;
+    let waits = [
+        (1, "outside", Slot::Message, Event::Taken),
+        (2, "reply", Slot::Reply, Event::ReplyTaken),
+        (3, "join", Slot::ChildOutput, Event::Joined),
+    ];
+    for (idx, name, slot, event) in waits {
+        let expected = Outcome::Ok(expected_payload(n, slot)?);
+        let recorded = engine.lookup_step(id, idx, name)?;
+        let is_new = recorded.is_none();
+        let got = match recorded {
+            Some(outcome) => outcome,
+            None => loop {
+                let asked = match event {
+                    Event::Taken => engine.recv(lease, idx, name, OUTSIDE, None)?,
+                    Event::ReplyTaken => engine.recv(lease, idx, name, REPLY, None)?,
+                    _ => engine.wait_run(lease, idx, name, &child, None)?,
+                };
+                match asked {
+                    WaitOutcome::Done(outcome) => break outcome,
+                    WaitOutcome::Waiting { .. } => {}
+                }
+                if let ParkOutcome::Parked { .. } = engine.park(lease, &[StepPos::from(idx)])? {
+                    return Ok(());
+                }
+            },
+        };
+        if got != expected {
+            fail(&format!("step {idx} of {id} got something nobody sent"));
+        }
+        if is_new {
+            acknowledge(Ack::Family(n, event));
+        }
+    }
+    let output = expected_payload(n, Slot::ParentOutput)?;
+    engine.complete(lease, Outcome::Ok(output))?;
+    acknowledge(Ack::Family(n, Event::ParentDone));
+    Ok(())
+}
+
+fn execute_child(engine: &Engine, lease: &Lease, n: u64) -> EngineResult<()> {
+    if engine.lookup_step(&lease.workflow_id, 0, "send")?.is_none() {
+        let reply = expected_payload(n, Slot::Reply)?;
+        let call = StepCall::new("send", None);
+        engine.send_step(lease, 0, call, &parent_id(n)?, REPLY, reply, None)?;
+        acknowledge(Ack::Family(n, Event::Replied));
+    }
+    let output = expected_payload(n, Slot::ChildOutput)?;
+    engine.complete(lease, Outcome::Ok(output))?;
+    acknowledge(Ack::Family(n, Event::ChildDone));
     Ok(())
 }
 

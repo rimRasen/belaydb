@@ -38,7 +38,7 @@ This is the contract the engine makes. Every guarantee gets at least one test th
 
 ## How each is tested
 
-See the correctness report (`docs/src/correctness.md`). G1, G3 and the durability of G7 are tested through the engine under process crash on three OSes and under simulated power loss (LazyFS, Linux) with a negative control; G3, G6, G7 and G10 by the seeded simulator and the model-based test; G2 and G11 by unit tests.
+See the correctness report (`docs/src/correctness.md`). G1, G3 and the durability of G7 are tested through the engine under process crash on three OSes and under simulated power loss (LazyFS, Linux) with a negative control; G3, G6, G7 and G10 by the seeded simulator and the model-based test; G2 and G11 by unit tests. G9, G12 and G13 are tested by scenario tests and by a second seeded simulator that compares every answer with an exact reference; G9 and G13 also under process crash and simulated power loss, G12 not.
 
 ## Not guaranteed (stated so nobody assumes otherwise)
 

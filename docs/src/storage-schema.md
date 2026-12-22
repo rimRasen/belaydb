@@ -21,7 +21,7 @@ file cannot both run it: the second waits, then sees the new version and does
 nothing. A file written by a newer engine is refused (`SchemaTooNew`), never
 "downgraded". Released migrations are never edited; changes are appended.
 
-**Current schema, v4** (all tables `STRICT`, so SQLite enforces column types):
+**Current schema, v8** (all tables `STRICT`, so SQLite enforces column types):
 
 `workflows`: one row per run.
 
@@ -34,6 +34,10 @@ nothing. A file written by a newer engine is refused (`SchemaTooNew`), never
 | `output`, `output_encoding` | Opaque result and its encoding tag |
 | `attempt` | Non-negative counter |
 | `wake_at_ms` | Deadline of a suspended run (durable sleep or retry delay), else null; not claimable before it (v4) |
+| `waiting` | 1 while the run is parked until a message or the end of another run (v6). Only such a run is woken by one; its `wake_at_ms` is then the earliest timeout |
+| `parent_id` | The run that started it as a child, else null (v7) |
+| `queue` | Its queue, else null (v8) |
+| `first_claimed_at_ms` | When it first started, for the rate limit; only set in queues (v8) |
 | `recoveries` | Takeovers of an expired lease since the run last made progress (v4) |
 | `lease_owner`, `lease_expires_at_ms` | Both set or both null (CHECK constraint) |
 | `created_at_ms`, `updated_at_ms` | Wall-clock milliseconds |
@@ -81,7 +85,32 @@ A row exists only between a step's first failure and its final outcome (success 
 
 `steps` is a `WITHOUT ROWID` table, stored directly in primary-key order.
 
+`messages` (schema v6): one row per message.
+
+| Column | Meaning |
+|---|---|
+| `seq` | Primary key; the order in which messages are taken |
+| `workflow_id`, `topic` | Who gets it |
+| `payload`, `encoding` | Its content; empty once taken |
+| `idempotency_key` | Unique per receiving run, else null |
+| `sent_at_ms`, `taken_at_ms` | Wall-clock milliseconds |
+
+Taking a message deletes its row, unless it has a key. Then the row stays
+without its content, so that the key is still recognised.
+
+`waits` (schema v6): one row per step that waits. `topic` or `target_id` (v7)
+says for what; `deadline_ms` is fixed by the first call, so a replay doesn't
+start the timeout again. The row goes when the step is finished.
+
+`queues` (schema v8): `name`, `max_running`, `rate_limit` and `rate_period_ms`;
+an empty limit means none. Runs in a queue have five partial indexes of their
+own (`workflows_queue_…`: not started, resumed, with a deadline, leased, and by
+first start), so that a poll reads a few rows per queue, however many runs wait
+in it. The indexes `workflows_free` and `workflows_waking` hold only runs
+outside queues.
+
 **History of versions.** v2 added `step_failures`; v3 added `branch`; v4 moved
 deadlines from a separate `timers` table to `workflows.wake_at_ms`, added
 `recoveries`, and replaced one general index by the three above; v5 added
-`steps.fingerprint`.
+`steps.fingerprint`; v6 added `messages`, `waits` and `waiting`; v7 children;
+v8 queues. 0.1.0 has v5.

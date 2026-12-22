@@ -8,15 +8,14 @@
 //! Each iteration: start `crash-writer` on a database inside the LazyFS
 //! mount, let it run workflows through `Engine` for a seeded random time, kill
 //! it, drop LazyFS's unsynced data, reopen the database and make the same
-//! checks as `crash_loop.rs`: every acknowledged `start_workflow`,
-//! `record_step` and `complete` is still there with exactly the right bytes,
-//! and `PRAGMA integrity_check` passes. Later iterations resume the runs that
+//! checks as `crash_loop.rs`: every acknowledged call is still there with
+//! exactly the right bytes, families of runs are consistent (G9, G13), and `PRAGMA integrity_check` passes. Later iterations resume the runs that
 //! earlier ones left unfinished.
 //!
-//! - `g1_g3_g7_acknowledged_calls_survive_power_loss`: default
-//!   `synchronous=FULL`. Checks G1 (durable start), G3 (checkpoint durability)
-//!   and the durability of G7 (a completed run stays completed) under power
-//!   loss: any missing acknowledged call fails it.
+//! - `g1_g3_g7_g9_g13_acknowledged_calls_survive_power_loss`: default
+//!   `synchronous=FULL`. Checks G1 (durable start), G3 (checkpoint durability),
+//!   the durability of G7 (a completed run stays completed), messages (G9) and
+//!   children (G13) under power loss: any missing acknowledged call fails it.
 //! - `negative_control_synchronous_normal_loses_writes`: the same loop with
 //!   `synchronous=NORMAL`, which does not fsync each commit. It must find lost
 //!   calls. If it finds none, the harness cannot detect power loss and the
@@ -59,11 +58,11 @@ const MAX_RUN_MS: u64 = 400;
 /// How long LazyFS may take to report that it cleared its cache.
 const CLEAR_CACHE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// G1, G3, G7 under power loss: with `synchronous=FULL`, every acknowledged
+/// G1, G3, G7, G9, G13 under power loss: with `synchronous=FULL`, every acknowledged
 /// call survives LazyFS dropping all unsynced data.
 #[test]
 #[ignore = "needs a LazyFS mount; run by the power-loss CI workflow"]
-fn g1_g3_g7_acknowledged_calls_survive_power_loss() {
+fn g1_g3_g7_g9_g13_acknowledged_calls_survive_power_loss() {
     let env = LazyFs::from_env();
     let seed = seed("POWERLOSS_SEED");
     let iterations = env_u64("POWERLOSS_ITERATIONS").unwrap_or(DEFAULT_ITERATIONS);
@@ -76,7 +75,7 @@ fn g1_g3_g7_acknowledged_calls_survive_power_loss() {
     };
     if let Some(loss) = report.losses.first() {
         panic!(
-            "G1/G3/G7 violated under power loss: {loss}\n\
+            "G1/G3/G7/G9/G13 violated under power loss: {loss}\n\
              {} of {} iterations lost acknowledged calls\n\
              replay with POWERLOSS_SEED={seed} POWERLOSS_ITERATIONS={iterations}",
             report.losses.len(),

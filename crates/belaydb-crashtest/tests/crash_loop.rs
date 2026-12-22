@@ -10,6 +10,8 @@
 //! - `start_workflow`: the run exists, with its name and input;
 //! - `record_step`: the history holds exactly the recorded bytes there;
 //! - `complete`: the run is completed with exactly that output;
+//! - `send`, `recv`, `start_child`, `wait_run`: their effects are all there,
+//!   once, and no run waits for something that has arrived (G9, G13);
 //!
 //! and `PRAGMA integrity_check` passes. Runs left behind by a killed process
 //! are taken over by a later one once their lease expires, so replay from
@@ -21,9 +23,8 @@
 //!   Unix, `TerminateProcess` on Windows), so this does not show that data
 //!   reaches the disk. That needs a fault-injecting file system and is tested
 //!   in `power_loss.rs`.
-//! - `sleep`, `fail_step`, `cancel`, `retry_failed`, parallel branches and
-//!   several processes at once. The simulator covers sleeps, retries and
-//!   cancellation, but with simulated crashes (`belaydb-sim`).
+//! - `sleep`, `fail_step`, `cancel`, `retry_failed`, parallel branches,
+//!   queues, timeouts of waits and several processes at once. The simulator covers most of this, but with simulated crashes (`belaydb-sim`).
 //!
 //! Environment:
 //! - `CRASHTEST_SEED`: seed to replay a run (printed at the start and on
@@ -36,7 +37,7 @@
 mod common;
 
 use belaydb_core::{RandomSource, SplitMix64};
-use belaydb_crashtest::Ack;
+use belaydb_crashtest::{Ack, Event};
 use belaydb_storage::{Store, StoreConfig};
 use common::{
     Acked, Counts, Sync, env_u64, first_run, is_resumed, run_once, seed, summarize, verify,
@@ -50,10 +51,10 @@ const MAX_RUN_MS: u64 = 300;
 /// lets kills land in the creation of the database again and again.
 const KILLS_PER_DATABASE: u64 = 50;
 
-/// G1, G3, G7: every start, step and completion acknowledged before a process
-/// kill is intact after reopening.
+/// G1, G3, G7, G9, G13: every call acknowledged before a process kill is
+/// intact after reopening.
 #[test]
-fn g1_g3_g7_acknowledged_calls_survive_process_kill() {
+fn g1_g3_g7_g9_g13_acknowledged_calls_survive_process_kill() {
     let seed = seed("CRASHTEST_SEED");
     let iterations = env_u64("CRASHTEST_ITERATIONS").unwrap_or(DEFAULT_ITERATIONS);
     // Printed up front too, so a hang (e.g. a stuck child) can be replayed.
@@ -77,7 +78,7 @@ fn checker_notices_lost_and_altered_calls() {
         for ack in acks {
             assert!(acked.insert(ack), "{ack} acknowledged twice");
         }
-        if acked.newest_completed().is_some() {
+        if acked.newest_completed().is_some() && acked.newest_family().is_some() {
             break;
         }
     }
@@ -108,6 +109,43 @@ fn checker_notices_lost_and_altered_calls() {
     acked.forget(Ack::Step(run, 0));
     acked.forget(Ack::Completed(run));
     assert_eq!(verify(&db, &acked), Ok(vec![]));
+
+    // The families. Each statement stands for one kind of damage.
+    let n = acked
+        .newest_family()
+        .unwrap_or_else(|| panic!("no family was completed"));
+    let family = |statement: &str| {
+        let store = Store::open(StoreConfig::new(&db)).unwrap_or_else(|e| panic!("{e}"));
+        let (statement, id) = (statement.to_owned(), format!("p{n}"));
+        let changed = store.write(move |c| Ok(c.execute(&statement, [id])?));
+        assert_eq!(changed.unwrap_or_else(|e| panic!("{e}")), 1, "{n}");
+    };
+    // The message is gone without a trace.
+    family("DELETE FROM steps WHERE workflow_id = ?1 AND idx = 1");
+    let gone = [Event::Sent, Event::Taken].map(|e| Ack::Family(n, e));
+    assert_eq!(verify(&db, &acked), Ok(gone.to_vec()));
+    gone.into_iter().for_each(|ack| acked.forget(ack));
+    // It is there, and the run waits for it all the same.
+    family(
+        "INSERT INTO messages (workflow_id, topic, payload, encoding, sent_at_ms)
+         SELECT ?1, 'outside', payload, encoding, 0 FROM (SELECT x'00' AS payload, 'raw' AS encoding)",
+    );
+    assert!(verify(&db, &acked).is_err_and(|e| e.contains("wrong content")));
+    family("DELETE FROM messages WHERE workflow_id = ?1 AND taken_at_ms IS NULL");
+    // The parent forgot that it started its child, or took the reply.
+    family("UPDATE steps SET idx = 9 WHERE workflow_id = ?1 AND idx = 2");
+    assert!(verify(&db, &acked).is_err());
+    family("DELETE FROM steps WHERE workflow_id = ?1 AND idx = 9");
+    assert!(verify(&db, &acked).is_err_and(|e| e.contains("reply")));
+    family("DELETE FROM steps WHERE workflow_id = ?1 || '/0' AND idx = 0");
+    family("DELETE FROM steps WHERE workflow_id = ?1 AND idx = 0");
+    assert!(verify(&db, &acked).is_err_and(|e| e.contains("child of")));
+    family("DELETE FROM workflows WHERE id = ?1 || '/0'");
+    let lost = verify(&db, &acked).unwrap_or_else(|e| panic!("{e}"));
+    assert!(
+        lost.contains(&Ack::Family(n, Event::ChildStarted)),
+        "{lost:?}"
+    );
 
     sql("UPDATE workflows SET input = x'00' WHERE id = ?1");
     assert!(verify(&db, &acked).is_err_and(|e| e.contains(&id)));

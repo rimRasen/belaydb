@@ -229,7 +229,8 @@ results back, whichever finished first. Two rules:
   notice every such change.
 - If one branch sleeps or waits for a retry, the whole run is suspended. Steps
   still executing in the other branches run again on resume, so give them
-  idempotency keys.
+  idempotency keys. Sleeps in several branches run one after the other: two
+  parallel sleeps of an hour take two hours.
 
 Async workflows await async steps and may call sync steps directly (keep
 those short: they run on the event loop's thread). Use `belaydb.sleep_async`
@@ -300,12 +301,13 @@ Every public error derives from `belaydb.BelayError`: `StorageError`,
 (`retry()` of a run that has not failed), `PayloadTooLargeError` and
 `LeaseLostError`.
 
-## Current limitations (v0.1)
+## Current limitations
 
-- No messages or signals, child workflows, queues, workflow versioning, cron
-  schedules or custom serializers: arguments and results are JSON.
+- 0.1.0 has no messages, child workflows or queues. They are
+  [built](messaging.md) and come with 0.2.
+- No workflow versioning, cron schedules or custom serializers: arguments and results are JSON.
 - Calling one workflow function directly from another runs it inline as plain
-  code; it is not a child workflow.
+  code; it is not a child workflow (`belaydb.start_child` starts one).
 - Timeouts only on `async def` steps.
 - Exactly-once effects in external systems are not something any engine can
   promise; use `belaydb.idempotency_key()`.

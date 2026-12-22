@@ -12,13 +12,14 @@ All public errors derive from `belaydb.BelayError(Exception)`.
 | `NotFoundError` | Unknown workflow id |
 | `AlreadyFinishedError` | Changing a run in a terminal state |
 | `WorkflowConflictError` | `start` with an existing id of another workflow |
+| `WaitTimeoutError` | `recv` or `child.result` got nothing in time; also a `TimeoutError` (sections 12, 13) |
 | `WorkflowFailedError` | `handle.result()` of a failed run; `.error_type`, `.message` |
 | `WorkflowCancelledError` | `handle.result()` of a cancelled run |
 | `NotFailedError` | `handle.retry()` of a run that is not failed |
 | `PayloadTooLargeError` | Input, step result or workflow result over `max_payload_bytes` |
 | `StepError` | Inside a workflow: a step failed for good; `.step_name`, `.error_type`, `.message`, `.attempts` |
 | `DivergenceError` | Replay called a different step than the history has, or fewer |
-| `NotInWorkflowError` | `sleep` outside a workflow |
+| `NotInWorkflowError` | `sleep`, or a function of sections 12 and 13, outside a workflow |
 | `NotInStepError` | `idempotency_key()` outside a step |
 | `LeaseLostError` | Internal; only visible when using `_native` directly |
 
@@ -53,12 +54,11 @@ moves it. Real-time behaviour (lease renewal thread, `poll_interval`,
   the event (section 6), and `exception` with the traceback if there is one.
   Works for records of other loggers too.
 - The command `belaydb`, also `python -m belaydb`: list, show, cancel and
-  retry runs. Described in `docs/src/cli.md`.
+  retry runs, show queues. Described in `docs/src/cli.md`.
 - `belaydb.version()`, `belaydb.sqlite_version()`: as today.
 
-## 11. Not in v0.1
+## 11. Not supported
 
-Messages and signals, child workflows, queues, workflow versioning, cron,
-custom serializers. Calling a workflow function directly (not via
-`app.start`) inside another workflow is not supported in v0.1: it runs the
-function inline as plain code.
+Workflow versioning, cron, custom serializers. Calling a workflow function
+directly inside another workflow runs it inline as plain code; use
+`belaydb.start_child` (section 13).

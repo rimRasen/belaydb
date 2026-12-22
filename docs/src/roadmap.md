@@ -16,7 +16,7 @@ plan uses exit criteria, not dates. Current state is tracked in
 | M5 | Python SDK | Decorator API, asyncio support, wheels for 3 OSes, examples, docs | Done |
 | M6 | Operator tooling | CLI inspect/cancel/retry, structured logs | Done |
 | M7 | **v0.1 release** | Docs site, quickstart under 30 seconds, comparison page, correctness report draft, crates.io + PyPI | Done: 0.1.0 published on 2026-12-21 |
-| M8 | Messaging, queues, child workflows | G9 tested; queue limits | Planned |
+| M8 | [Messaging, queues, child workflows](messaging.md) | G9 tested; queue limits | Done, not released yet |
 | M9 | TypeScript SDK | napi-rs prebuilt binaries, npm | Planned |
 | M10 | Observability + GC | OpenTelemetry, retention | Planned |
 | M11 | v0.2 release + launch | Blog posts and launch announcements | Planned |

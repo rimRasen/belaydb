@@ -24,5 +24,8 @@ Part of the contract in [`API.md`](../API.md); section numbers are global.
   same step swap places, the engine cannot detect it.
 - When one branch suspends the run (a sleep or a scheduled retry), steps still
   executing in other branches are not recorded and run again on resume (G4).
+  Sleeps in several branches therefore run one after the other: two parallel
+  sleeps of an hour take two hours. Waits for messages and child workflows
+  don't have this limit (section 12).
 - Calling an async step outside a workflow returns the coroutine of the
   plain function, which the caller awaits (no durability), like section 3.

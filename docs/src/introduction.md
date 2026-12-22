@@ -61,6 +61,6 @@ This engine is the wrong choice if:
   it to ignore duplicates.
 - **You want a hosted service or a web dashboard.** Neither is planned before
   v1.0. There is a [command line](cli.md) instead.
-- **You need messages between workflows, child workflows, queues or cron.** Not
-  built yet; see the [roadmap](roadmap.md).
+- **You need cron schedules.** Not built yet; see the [roadmap](roadmap.md).
+  [Messages, child workflows and queues](messaging.md) come with 0.2.
 - **You need something proven in production.** This is a first release.

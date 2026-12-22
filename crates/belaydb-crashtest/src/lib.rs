@@ -23,6 +23,76 @@ pub enum Ack {
     Step(u64, u32),
     /// `complete` returned for this run (G7).
     Completed(u64),
+    /// Something happened in this family of runs (G9, G13).
+    Family(u64, Event),
+}
+
+/// Registered name of a family's parent, run `p{n}`.
+pub const PARENT_NAME: &str = "parent";
+/// Registered name of a family's child, run `p{n}/0`.
+pub const CHILD_NAME: &str = "child";
+/// Topic of the message that a parent gets from outside.
+pub const OUTSIDE: &str = "outside";
+/// Topic of the message that a parent gets from its child.
+pub const REPLY: &str = "reply";
+
+/// What happens in a family, in the order of the parent's steps. The child
+/// starts at step 0, the parent takes the message from outside at 1 and the
+/// child's at 2, and waits for the child's result at 3. The child sends its
+/// message at its step 0.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Event {
+    /// The parent was started (G1).
+    ParentStarted,
+    /// The message from outside was stored (G9).
+    Sent,
+    /// The parent started its child (G13).
+    ChildStarted,
+    /// The parent took the message from outside (G9).
+    Taken,
+    /// The child sent its message (G9).
+    Replied,
+    /// The child completed (G7).
+    ChildDone,
+    /// The parent took the child's message (G9).
+    ReplyTaken,
+    /// The parent got the child's result (G13).
+    Joined,
+    /// The parent completed (G7).
+    ParentDone,
+}
+
+impl Event {
+    /// All of them; the position is the event's number.
+    pub const ALL: [Event; 9] = [
+        Event::ParentStarted,
+        Event::Sent,
+        Event::ChildStarted,
+        Event::Taken,
+        Event::Replied,
+        Event::ChildDone,
+        Event::ReplyTaken,
+        Event::Joined,
+        Event::ParentDone,
+    ];
+}
+
+/// Workflow ID of the parent of family `n`.
+pub fn parent_id(n: u64) -> EngineResult<WorkflowId> {
+    WorkflowId::new(format!("p{n}"))
+}
+
+/// Workflow ID that the engine gives the child of family `n`.
+pub fn child_id(n: u64) -> EngineResult<WorkflowId> {
+    WorkflowId::new(format!("p{n}/0"))
+}
+
+/// Family number and whether it is the child. `None` for any other run.
+pub fn family_member(id: &str) -> Option<(u64, bool)> {
+    let id = id.strip_prefix('p')?;
+    let parent = id.strip_suffix("/0");
+    let n = parent.unwrap_or(id).parse().ok()?;
+    Some((n, parent.is_some()))
 }
 
 impl std::fmt::Display for Ack {
@@ -31,6 +101,7 @@ impl std::fmt::Display for Ack {
             Ack::Started(run) => write!(f, "started w{run}"),
             Ack::Step(run, idx) => write!(f, "step w{run} {idx}"),
             Ack::Completed(run) => write!(f, "completed w{run}"),
+            Ack::Family(n, event) => write!(f, "family {n} {event:?}"),
         }
     }
 }
@@ -47,6 +118,13 @@ impl std::str::FromStr for Ack {
                 Err(e) => Err(format!("bad step index in {line:?}: {e}")),
             },
             ["completed", id] => Ok(Ack::Completed(run(id)?)),
+            ["family", n, name] => {
+                let event = Event::ALL.into_iter().find(|e| format!("{e:?}") == name);
+                match (n.parse(), event) {
+                    (Ok(n), Some(event)) => Ok(Ack::Family(n, event)),
+                    _ => Err(format!("bad family event: {line:?}")),
+                }
+            }
             _ => Err(format!("not an acknowledgement: {line:?}")),
         }
     }
@@ -81,6 +159,30 @@ pub enum Slot {
     Step(u32),
     /// The run's output.
     Output,
+    /// Input of a family's parent.
+    ParentInput,
+    /// Output of a family's parent.
+    ParentOutput,
+    /// Input of a family's child.
+    ChildInput,
+    /// Output of a family's child.
+    ChildOutput,
+    /// The message a parent gets from outside.
+    Message,
+    /// The message a parent gets from its child.
+    Reply,
+}
+
+impl Slot {
+    /// The slots of a family; `run` is then the family's number.
+    pub const FAMILY: [Slot; 6] = [
+        Slot::ParentInput,
+        Slot::ParentOutput,
+        Slot::ChildInput,
+        Slot::ChildOutput,
+        Slot::Message,
+        Slot::Reply,
+    ];
 }
 
 /// The only correct bytes for `slot` of run `run`.
@@ -94,6 +196,7 @@ pub fn expected_bytes(run: u64, slot: Slot) -> Vec<u8> {
         Slot::Input => format!("w{run}/input:"),
         Slot::Step(idx) => format!("w{run}/{idx}:"),
         Slot::Output => format!("w{run}/output:"),
+        family => format!("p{run}/{family:?}:"),
     };
     // FNV-1a, only to turn the label into a seed.
     let seed = label.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
@@ -125,10 +228,22 @@ mod tests {
 
     #[test]
     fn acknowledgements_round_trip() {
-        for ack in [Ack::Started(7), Ack::Step(7, 3), Ack::Completed(7)] {
+        let family = Event::ALL.map(|e| Ack::Family(7, e));
+        for ack in [Ack::Started(7), Ack::Step(7, 3), Ack::Completed(7)]
+            .into_iter()
+            .chain(family)
+        {
             assert_eq!(ack.to_string().parse(), Ok(ack));
         }
-        for bad in ["", "w7", "started 7", "step w7", "step w7 x", "completed w"] {
+        for bad in [
+            "",
+            "w7",
+            "started 7",
+            "step w7",
+            "step w7 x",
+            "completed w",
+            "family 7 X",
+        ] {
             assert!(bad.parse::<Ack>().is_err(), "{bad:?}");
         }
     }
@@ -139,7 +254,7 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         for run in 0..200 {
             let steps = (0..step_count(run)).map(Slot::Step);
-            for slot in steps.chain([Slot::Input, Slot::Output]) {
+            for slot in steps.chain([Slot::Input, Slot::Output]).chain(Slot::FAMILY) {
                 let bytes = expected_bytes(run, slot);
                 assert_eq!(bytes, expected_bytes(run, slot));
                 assert!(seen.insert(bytes), "run {run} {slot:?}");

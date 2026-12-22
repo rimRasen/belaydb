@@ -3,6 +3,7 @@
 [Introduction](introduction.md)
 
 - [Python quickstart](python.md)
+- [Messages, child workflows, queues](messaging.md)
 - [Command line](cli.md)
 - [Concepts](concepts.md)
 - [Guarantees](guarantees.md)

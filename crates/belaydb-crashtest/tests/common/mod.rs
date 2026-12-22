@@ -13,10 +13,12 @@ use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+mod families;
+
 use belaydb_core::{Engine, EngineConfig, Outcome, SystemClock, WorkflowStatus};
 use belaydb_crashtest::{
-    Ack, ENCODING, Slot, WORKFLOW_NAME, expected_bytes, expected_payload, run_id, run_number,
-    step_name,
+    Ack, ENCODING, Event, Slot, WORKFLOW_NAME, expected_bytes, expected_payload, run_id,
+    run_number, step_name,
 };
 use belaydb_storage::{Store, StoreConfig, StoreResult};
 
@@ -50,6 +52,7 @@ impl Sync {
 #[derive(Debug, Default)]
 pub struct Acked {
     runs: BTreeMap<u64, RunAcks>,
+    families: BTreeSet<(u64, Event)>,
 }
 
 #[derive(Debug, Default)]
@@ -69,6 +72,7 @@ impl Acked {
             Ack::Started(run) => !std::mem::replace(&mut self.run(run).started, true),
             Ack::Step(run, idx) => self.run(run).steps.insert(idx),
             Ack::Completed(run) => !std::mem::replace(&mut self.run(run).completed, true),
+            Ack::Family(n, event) => self.families.insert((n, event)),
         }
     }
 
@@ -80,7 +84,20 @@ impl Acked {
                 self.run(run).steps.remove(&idx);
             }
             Ack::Completed(run) => self.run(run).completed = false,
+            Ack::Family(n, event) => {
+                self.families.remove(&(n, event));
+            }
         }
+    }
+
+    /// The newest family of which everything was acknowledged.
+    pub fn newest_family(&self) -> Option<u64> {
+        let all = |n| Event::ALL.iter().all(|&e| self.families.contains(&(n, e)));
+        self.families
+            .iter()
+            .rev()
+            .map(|&(n, _)| n)
+            .find(|&n| all(n))
     }
 
     /// The newest run whose start, steps and completion were acknowledged.
@@ -104,6 +121,8 @@ pub struct Counts {
     pub started: u64,
     pub steps: u64,
     pub completed: u64,
+    /// By the event's number.
+    pub family: [u64; Event::ALL.len()],
 }
 
 impl Counts {
@@ -118,12 +137,13 @@ impl Counts {
             Ack::Started(_) => self.started += 1,
             Ack::Step(..) => self.steps += 1,
             Ack::Completed(_) => self.completed += 1,
+            Ack::Family(_, event) => self.family[event as usize] += 1,
         }
     }
 
     /// Whether every kind occurred. If not, some guarantee went untested.
     pub fn all_kinds(&self) -> bool {
-        self.started > 0 && self.steps > 0 && self.completed > 0
+        self.started > 0 && self.steps > 0 && self.completed > 0 && !self.family.contains(&0)
     }
 }
 
@@ -133,7 +153,13 @@ impl std::fmt::Display for Counts {
             f,
             "{} started, {} steps, {} completed",
             self.started, self.steps, self.completed
-        )
+        )?;
+        for (event, n) in Event::ALL.iter().zip(self.family) {
+            if n > 0 {
+                write!(f, ", {n} {event:?}")?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -148,7 +174,7 @@ pub fn summarize(acks: &[Ack]) -> String {
 pub fn is_resumed(ack: Ack, first_run: u64) -> bool {
     match ack {
         Ack::Started(_) => false,
-        Ack::Step(run, _) | Ack::Completed(run) => run < first_run,
+        Ack::Step(run, _) | Ack::Completed(run) | Ack::Family(run, _) => run < first_run,
     }
 }
 
@@ -242,9 +268,10 @@ const API_SAMPLE: usize = 50;
 /// how a user would see them.
 pub fn verify(db: &Path, acked: &Acked) -> Result<Vec<Ack>, String> {
     let store = Store::open(StoreConfig::new(db)).map_err(|e| format!("reopen failed: {e}"))?;
-    let stored = store
-        .read(read_all)
-        .map_err(|e| format!("verification read failed: {e}"))??;
+    let (stored, families) = store
+        .read(|c| Ok((read_all(c)?, families::read_all(c)?)))
+        .map_err(|e| format!("verification read failed: {e}"))?;
+    let (stored, families) = (stored?, families?);
 
     let mut missing = Vec::new();
     for (&run, acks) in &acked.runs {
@@ -261,6 +288,8 @@ pub fn verify(db: &Path, acked: &Acked) -> Result<Vec<Ack>, String> {
             missing.push(Ack::Completed(run));
         }
     }
+    let lost = acked.families.difference(&families);
+    missing.extend(lost.map(|&(n, event)| Ack::Family(n, event)));
 
     let engine = Engine::new(
         Arc::new(store),
@@ -294,7 +323,8 @@ fn read_all(
 
     let mut stored: BTreeMap<u64, Found> = BTreeMap::new();
     let mut st = c.prepare(
-        "SELECT id, name, input, input_encoding, status, output, output_encoding FROM workflows",
+        "SELECT id, name, input, input_encoding, status, output, output_encoding FROM workflows
+         WHERE id NOT LIKE 'p%'",
     )?;
     let mut rows = st.query([])?;
     while let Some(r) = rows.next()? {
@@ -316,8 +346,10 @@ fn read_all(
         stored.insert(run, found);
     }
 
-    let mut st =
-        c.prepare("SELECT workflow_id, branch, idx, name, outcome, payload, encoding FROM steps")?;
+    let mut st = c.prepare(
+        "SELECT workflow_id, branch, idx, name, outcome, payload, encoding FROM steps
+         WHERE workflow_id NOT LIKE 'p%'",
+    )?;
     let mut rows = st.query([])?;
     while let Some(r) = rows.next()? {
         let (id, branch, idx): (String, String, u32) = (r.get(0)?, r.get(1)?, r.get(2)?);

@@ -34,6 +34,19 @@ result is evidence, not an artefact of a test that cannot fail. Five bugs
 planted in the writer (acknowledging too early, or storing wrong bytes) were
 each caught as well.
 
+**Messages and children (since 2026-12-22, G9 and G13).** Each writer also starts
+families of runs: a parent starts a child, takes one message from outside and
+one from the child, and waits for the child's result. After every crash, the
+test checks more than the acknowledged calls. A step that starts a child, or
+sends or takes a message, must be there together with its effect or not at
+all; no message may be there twice; and no parked run may wait for something
+that has already arrived. 300 process kills on Windows: 26,046 acknowledged
+calls intact, among them 1,460 messages sent from outside and 1,485 children.
+Three bugs planted in the engine (taking a message and recording it in two
+transactions, no second look while parking, a message that wakes nobody) were
+each caught. The power-loss row above is from before this addition; the same
+checks now run in every power-loss run.
+
 **Before 2026-12-21** these tests inserted rows through the storage layer and
 never called the engine. That version had 93,169 acknowledged writes survive
 100 power cuts (CI run 50515570410, 2026-12-19).
@@ -55,8 +68,8 @@ never called the engine. That version had 93,169 acknowledged writes survive
   first acknowledged write, so a power cut during open or the first migration
   was not exercised (the process-crash test does cover it).
 - **macOS and Windows** power loss. LazyFS is Linux only.
-- **Other engine calls.** Sleeps, retries, cancellation and parallel branches
-  are not part of the crash workload. They commit through the same writer, and
+- **Other engine calls.** Sleeps, retries, cancellation, parallel branches,
+  queues and timeouts of waits are not part of the crash workload. They commit through the same writer, and
   the simulator covers their logic, but it does not simulate power loss.
 
 **Rerun it.** Locally on Linux with LazyFS mounted (see the
@@ -103,6 +116,22 @@ planted in the checker one at a time (a deadline recorded 1 ms late, a
 claim at exactly the deadline treated as early, the wrong outcome for a
 given-up step); each failed at the first seed.
 
+**Messages, children and queues (M8: G6, G8, G9, G12, G13).** A second
+simulator (`belaydb-sim`, module `flows`) runs random programs that send,
+receive, wait with timeouts, sleep, start children, use queues with both kinds
+of limits, and get cancelled, on workers that crash or keep a lost lease. Beside
+the engine runs a small reference in memory that says what each call must
+return: which runs a `claim` hands out, when the next deadline is, which
+message a `recv` gets. Every answer must be equal, not just plausible.
+
+**Result (2026-12-22):** 1,000 seeds, no disagreement: 6,717 children, 8,144 messages taken,
+4,032 timeouts, 8,488 parked runs, 16,345 refused writes from lost
+leases. Nine bugs planted in the
+engine one at a time were all caught. At first two were not: a rate window one
+millisecond short, and a message that wakes a sleeping run. The programs then got a
+step that waits and sleeps at once, and a scenario test now looks one
+millisecond before the window ends.
+
 ## 3. Model-based test of the engine API
 
 **Method.** A small in-memory reference model of the guarantees runs the
@@ -141,7 +170,7 @@ test, the damaged-file test and the crash loop with many more cases, on seeds
 that change every night.
 
 **Not covered yet (sections 2 and 3):** power loss inside the simulator
-(planned: a fault-injecting SQLite file layer), messages (not built yet),
+(planned: a fault-injecting SQLite file layer),
 wake-up latency after a deadline (depends on the SDK's polling, M5).
 
 ## 4. Python SDK
@@ -193,6 +222,15 @@ that failed before the fix; the reasons are in decisions D104 to D112.
 swapped places on replay got each other's results unnoticed. The engine now
 compares a fingerprint of the arguments (D121). It still can't tell calls apart
 whose arguments look alike: objects count only by their class.
+
+**Messages, children and queues (2026-12-22).** 37 tests of the public API. Eleven
+bugs planted in the SDK one at a time are caught. At first three slipped through: one was no bug
+as planted, and two were races that the tests didn't hit; those tests now force the timing.
+
+**Upgrade from 0.1.0.** `test_upgrade.py` opens a database that the published
+0.1.0 wrote, with runs that are finished, sleeping, waiting for a retry, in
+parallel branches, and held by a process that died. All of them continue with
+the right results. 0.1.0 refuses the upgraded file.
 
 **Not covered yet:** power loss through the Python layer (the
 power-loss test drives the Rust engine); lease loss to another
