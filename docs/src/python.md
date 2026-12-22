@@ -243,6 +243,28 @@ those short: they run on the event loop's thread). Use `belaydb.sleep_async`
 in async workflows and `belaydb.sleep` in sync ones; mixing them, or calling
 an async step from a sync workflow, raises `TypeError`.
 
+## Waiting for something outside
+
+To wait until a build is over or a file arrives, don't write a loop of a step and
+a sleep. Every round would be saved, and all of them are read again whenever the
+run goes on. Let **one step** fail until it's time, and let belaydb retry it:
+
+```python
+class NotYet(Exception):
+    pass
+
+@app.step(retry=belaydb.Retry(3 * 24 * 60, initial_backoff=60, max_backoff=60))
+def wait_for_build(build: str) -> str:
+    state = ask_the_server(build)
+    if state == "running":
+        raise NotYet  # asked again in a minute, for up to three days
+    return state
+```
+
+Only a counter is saved meanwhile, and the run uses no worker between two attempts.
+[`job_watcher.py`](https://github.com/rimRasen/belaydb/blob/main/sdk/python/examples/job_watcher.py)
+is a complete program that works like this: it watches the GitHub jobs of a commit.
+
 ## Testing with a manual clock
 
 Pass a `ManualClock` to make all engine time (sleep deadlines, retry delays,

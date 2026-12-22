@@ -1,4 +1,4 @@
-# Decisions: the backup command, a parking race
+# Decisions: the backup command, a parking race, the job watcher
 
 Index: [`DECISIONS.md`](../DECISIONS.md).
 
@@ -14,3 +14,9 @@ Index: [`DECISIONS.md`](../DECISIONS.md).
 - Rejected: looking at asyncio's private `_ready` queue, which would be exact but can change with any Python version; waiting for some milliseconds, which proves nothing on a slow machine.
 - The limit is a wait nested in more than about 50 futures. TypeScript has neither window: it looks from `setImmediate`, after everything that was ready has run, and its `drain` waits for open operations.
 - 0.2.0 was held back for this, although a new round of checks means waiting for GitHub's Macs again: a published version can't be replaced.
+
+**D208. A tool we use ourselves: `job_watcher.py` (2026-12-22, owner's choice).** It watches the GitHub jobs of a commit for days, restarts those that never got a machine, and notifies. It lives in `sdk/python/examples`, as a single file, and is tested like the others: killed at each of its calls to GitHub.
+- It never pushes, tags or publishes. A job that had a machine and was cancelled was stopped by a person, and is reported, not restarted.
+- Waiting is one step that raises "still running" and is retried every minute, for three days. A loop of `look` and `sleep` would save about 8,600 steps in that time and read all of them again on each resume.
+- **What this showed about belaydb:** nothing in the guide said so, and the loop is what everybody writes first. The guide now has a section. Open: a way to go on in a fresh run with a short history (Temporal calls it "continue as new"), and a step's own way to say "not yet" that isn't an error in the log.
+- Rejected: its own repository (one more thing to release), and starting it with Windows by itself, which is the owner's setting to change.
