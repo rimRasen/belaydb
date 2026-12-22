@@ -102,7 +102,9 @@ fn engine_err(py: Python<'_>, e: EngineError) -> PyErr {
         EngineError::AlreadyFinished { .. } => AlreadyFinishedError::new_err(msg),
         EngineError::NotFailed { .. } => NotFailedError::new_err(msg),
         EngineError::PayloadTooLarge { .. } => PayloadTooLargeError::new_err(msg),
-        EngineError::InvalidArgument(_) | EngineError::QueueNotFound(_) => PyValueError::new_err(msg),
+        EngineError::InvalidArgument(_) | EngineError::QueueNotFound(_) => {
+            PyValueError::new_err(msg)
+        }
         EngineError::Corrupt(_) => storage_error(py, msg, false),
         _ => BelayError::new_err(msg),
     }
@@ -845,10 +847,16 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<ManualClock>()?;
     m.add("SLEEP_ENCODING", belaydb_core::SLEEP_ENCODING)?;
     m.add("SEND_ENCODING", belaydb_core::SEND_ENCODING)?;
-    m.add("UNDELIVERABLE_ENCODING", belaydb_core::UNDELIVERABLE_ENCODING)?;
+    m.add(
+        "UNDELIVERABLE_ENCODING",
+        belaydb_core::UNDELIVERABLE_ENCODING,
+    )?;
     m.add("TIMEOUT_ENCODING", belaydb_core::TIMEOUT_ENCODING)?;
     m.add("CHILD_ENCODING", belaydb_core::CHILD_ENCODING)?;
-    m.add("CHILD_CONFLICT_ENCODING", belaydb_core::CHILD_CONFLICT_ENCODING)?;
+    m.add(
+        "CHILD_CONFLICT_ENCODING",
+        belaydb_core::CHILD_CONFLICT_ENCODING,
+    )?;
     m.add("CANCELLED_ENCODING", belaydb_core::CANCELLED_ENCODING)?;
     m.add("NOT_FOUND_ENCODING", belaydb_core::NOT_FOUND_ENCODING)?;
     m.add(

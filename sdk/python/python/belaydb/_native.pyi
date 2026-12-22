@@ -14,6 +14,15 @@ RECOVERY_LIMIT_ENCODING: str
 """Encoding tag of the error the engine records when it gives up on a run that
 keeps losing its worker; its bytes are the number of recoveries as text."""
 
+# Outcomes of messages, waits and children (API.md sections 12, 13).
+SEND_ENCODING: str
+UNDELIVERABLE_ENCODING: str
+TIMEOUT_ENCODING: str
+CHILD_ENCODING: str
+CHILD_CONFLICT_ENCODING: str
+CANCELLED_ENCODING: str
+NOT_FOUND_ENCODING: str
+
 class BelayError(Exception): ...
 
 class StorageError(BelayError):
@@ -97,6 +106,7 @@ class Engine:
         name: str,
         input: bytes | None = None,
         encoding: str | None = None,
+        queue: str | None = None,
     ) -> tuple[bool, str, str, bool]:
         """(started, name, status, same_input); started=False when the id already existed."""
         ...
@@ -164,3 +174,67 @@ class Engine:
     def list(self, status: str | None = None, limit: int = 100) -> list[dict]: ...
     def history(self, workflow_id: str) -> list[tuple[int, str, str, bytes, str, str]]: ...
     def next_wake_at(self) -> int | None: ...
+    def send(
+        self, to: str, topic: str, data: bytes, encoding: str, key: str | None = None
+    ) -> bool:
+        """False if the key was known already."""
+        ...
+    def send_step(
+        self,
+        lease: Lease,
+        index: int,
+        name: str,
+        to: str,
+        topic: str,
+        data: bytes,
+        encoding: str,
+        key: str | None = None,
+        branch: str = "",
+        fingerprint: bytes | None = None,
+    ) -> tuple[Literal["ok", "err"], bytes, str]: ...
+    def recv(
+        self,
+        lease: Lease,
+        index: int,
+        name: str,
+        topic: str,
+        timeout_ms: int | None = None,
+        branch: str = "",
+    ) -> tuple[Literal["ok", "err"], bytes, str] | None:
+        """None while there is no message."""
+        ...
+    def start_child(
+        self,
+        lease: Lease,
+        index: int,
+        name: str,
+        child_id: str | None,
+        workflow: str,
+        data: bytes,
+        encoding: str,
+        queue: str | None = None,
+        branch: str = "",
+        fingerprint: bytes | None = None,
+    ) -> tuple[Literal["ok", "err"], bytes, str]: ...
+    def wait_run(
+        self,
+        lease: Lease,
+        index: int,
+        name: str,
+        target: str,
+        timeout_ms: int | None = None,
+        branch: str = "",
+    ) -> tuple[Literal["ok", "err"], bytes, str] | None:
+        """None while the run is unfinished."""
+        ...
+    def park(self, lease: Lease, steps: list[tuple[str, int]]) -> bool:
+        """Suspend a run that waits at these (branch, index); False if one is over."""
+        ...
+    def set_queue(
+        self,
+        name: str,
+        max_running: int | None = None,
+        rate: tuple[int, int] | None = None,
+    ) -> None:
+        """``rate`` is (limit, period in ms)."""
+        ...

@@ -25,21 +25,24 @@ from belaydb._errors import (
     WorkflowFailedError,
 )
 from belaydb._runtime import (
+    _WORKFLOW_ATTR,
     JSON,
     NO_RETRY,
     Retry,
     StepDef,
     call_async_step,
     call_sync_step,
+    current_branch,
     decode_payload,
     encode_json,
+    seconds_to_ms,
     split_failure,
     validate_name,
+    workflow_def,
 )
 
 F = TypeVar("F", bound=Callable[..., Any])
 
-_WORKFLOW_ATTR = "__belaydb_workflow__"
 _STEP_ATTR = "__belaydb_step__"
 
 
@@ -60,6 +63,14 @@ class StepRecord(NamedTuple):
     value: Any
     # Parallel branch the step ran in; "" is the run's main line.
     branch: str = ""
+
+
+def _check_count(what: str, value: Any) -> int:
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise TypeError(f"{what} must be an int")
+    if not 1 <= value < 2**32:
+        raise ValueError(f"{what} must be at least 1")
+    return value
 
 
 def _check_seconds(name: str, value: float) -> float:
@@ -251,18 +262,24 @@ class App:
     # --- starting and observing
 
     def start(
-        self, workflow_fn: Callable[..., Any], /, *args: Any, workflow_id: str | None = None, **kwargs: Any
+        self,
+        workflow_fn: Callable[..., Any],
+        /,
+        *args: Any,
+        workflow_id: str | None = None,
+        queue: str | None = None,
+        **kwargs: Any,
     ) -> WorkflowHandle:
-        definition = getattr(workflow_fn, _WORKFLOW_ATTR, None)
-        if not isinstance(definition, WorkflowDef):
-            raise TypeError("app.start() needs a function decorated with @app.workflow()")
+        definition: WorkflowDef = workflow_def(workflow_fn, "app.start")
+        if queue is not None and not isinstance(queue, str):
+            raise TypeError("queue must be a str")
         if workflow_id is None:
             workflow_id = str(uuid.uuid4())
         elif not isinstance(workflow_id, str):
             raise TypeError("workflow_id must be a str")
         data = encode_json({"args": list(args), "kwargs": kwargs})
         started, name, _status, same_input = self._engine.start_workflow(
-            workflow_id, definition.name, data, JSON
+            workflow_id, definition.name, data, JSON, queue
         )
         if not started and name != definition.name:
             raise WorkflowConflictError(workflow_id, name, definition.name)
@@ -279,6 +296,46 @@ class App:
         if not isinstance(workflow_id, str):
             raise TypeError("workflow_id must be a str")
         return WorkflowHandle(self, workflow_id)
+
+    def send(
+        self,
+        workflow_id: str,
+        value: Any,
+        *,
+        topic: str = "default",
+        idempotency_key: str | None = None,
+    ) -> bool:
+        """Send a message to a run from outside workflows (API.md section 12)."""
+        if current_branch() is not None:
+            raise RuntimeError(
+                "use belaydb.send in workflow code: app.send would send again on every replay"
+            )
+        for what, text in (("workflow_id", workflow_id), ("topic", topic)):
+            if not isinstance(text, str):
+                raise TypeError(f"{what} must be a str")
+        return bool(
+            self._engine.send(workflow_id, topic, encode_json(value), JSON, idempotency_key)
+        )
+
+    def queue(
+        self,
+        name: str,
+        *,
+        max_running: int | None = None,
+        rate: tuple[int, float] | None = None,
+    ) -> None:
+        """Create a queue or replace its limits (API.md section 14)."""
+        validate_name("queue", name)
+        if max_running is not None:
+            max_running = _check_count("max_running", max_running)
+        limit = None
+        if rate is not None:
+            count, seconds = rate
+            limit = (
+                _check_count("rate", count),
+                max(1, seconds_to_ms(_check_seconds("rate period", seconds))),
+            )
+        self._engine.set_queue(name, max_running, limit)
 
     # --- workers
 
@@ -358,6 +415,14 @@ class WorkflowHandle:
                 time.sleep(min(poll_interval, remaining))
             else:
                 time.sleep(poll_interval)
+
+    def send(
+        self, value: Any, *, topic: str = "default", idempotency_key: str | None = None
+    ) -> bool:
+        """Send the run a message (API.md section 12)."""
+        return self._app.send(
+            self.workflow_id, value, topic=topic, idempotency_key=idempotency_key
+        )
 
     def cancel(self) -> None:
         self._app._engine.cancel(self.workflow_id)

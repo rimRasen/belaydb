@@ -16,9 +16,10 @@ order-1   order     sleeping  2026-12-21 21:19:05Z  until 2026-12-21 21:19:55Z
 | Command | What it does |
 |---|---|
 | `belaydb list DB` | Runs, newest first. `--state`, `--name` and `--limit` (default 50) narrow it |
-| `belaydb show DB RUN` | One run: state, input, result, every finished step, and steps waiting for a retry |
+| `belaydb show DB RUN` | One run: state, input, result, every finished step, steps that wait or will be retried, and messages it has not taken |
 | `belaydb stats DB` | Number of runs by workflow and state |
-| `belaydb cancel DB RUN...` | Cancels runs that have not finished. A worker executing one stops at its next step |
+| `belaydb queues DB` | Queues: their limits, how many of their runs execute now, and how many have not started |
+| `belaydb cancel DB RUN...` | Cancels runs that have not finished, and their unfinished children. A worker executing one stops at its next step |
 | `belaydb retry DB RUN...` | Puts failed runs back in the queue |
 | `belaydb retry DB --all` | The same for every run that is failed now; `--name` limits it to one workflow |
 
@@ -31,9 +32,11 @@ Every command takes `--json`.
 | `ready` | Waiting for a worker |
 | `running` | A worker holds a valid lease on it |
 | `sleeping` | Waiting for a deadline: a durable sleep or the delay before a retry |
+| `waiting` | Waiting for a message or for another run, possibly with a deadline |
 | `completed`, `failed`, `cancelled` | Finished |
 
-If a run stays `ready`, no worker that knows its workflow is running. If a
+If a run stays `ready`, no worker that knows its workflow is running, or its
+queue is full (`belaydb queues`). If a
 worker dies, its runs show as `running` until their lease ends.
 
 ## Contents are hidden by default

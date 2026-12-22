@@ -425,6 +425,7 @@ class Worker:
 
     async def _run_async(self, ctx: RunContext, definition: WorkflowDef) -> None:
         _branch_var.set(ctx.main)
+        ctx.tasks[asyncio.current_task()] = ctx.main
         exc: BaseException | None = None
         result: Any = None
         try:

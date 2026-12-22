@@ -19,18 +19,29 @@ from belaydb._errors import (
     PayloadTooLargeError,
     StepError,
     StorageError,
+    WaitTimeoutError,
     WorkflowCancelledError,
     WorkflowConflictError,
     WorkflowFailedError,
 )
 from belaydb._log import JsonLogFormatter
 from belaydb._native import ManualClock, sqlite_version, version
-from belaydb._runtime import Retry, idempotency_key, sleep, sleep_async
+from belaydb._runtime import Retry, current_workflow_id, idempotency_key, sleep, sleep_async
+from belaydb._waits import (
+    ChildHandle,
+    recv,
+    recv_async,
+    send,
+    send_async,
+    start_child,
+    start_child_async,
+)
 
 __all__ = [
     "AlreadyFinishedError",
     "App",
     "BelayError",
+    "ChildHandle",
     "DivergenceError",
     "DurabilityWarning",
     "InputMismatchWarning",
@@ -46,13 +57,21 @@ __all__ = [
     "StepError",
     "StepRecord",
     "StorageError",
+    "WaitTimeoutError",
     "WorkflowCancelledError",
     "WorkflowConflictError",
     "WorkflowFailedError",
     "WorkflowHandle",
+    "current_workflow_id",
     "idempotency_key",
+    "recv",
+    "recv_async",
+    "send",
+    "send_async",
     "sleep",
     "sleep_async",
     "sqlite_version",
+    "start_child",
+    "start_child_async",
     "version",
 ]

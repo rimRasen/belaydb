@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use belaydb_cli::{EXIT_FAILED, EXIT_OK, EXIT_USAGE};
 use belaydb_core::{
-    Engine, EngineConfig, Lease, ManualClock, Outcome, Payload, RetryPolicy, WorkerId, WorkflowId,
+    ChildStart, Engine, EngineConfig, Lease, ManualClock, Outcome, Payload, QueueLimits, RateLimit,
+    RetryPolicy, StepCall, StepPos, WorkerId, WorkflowId,
 };
 use belaydb_storage::{Store, StoreConfig};
 use serde_json::{Value, json};
@@ -249,6 +250,75 @@ fn sleeps_and_given_up_runs_are_explained() {
 }
 
 /// G7: a finished run stays finished, and the others are still handled.
+#[test]
+fn waits_messages_and_children_are_explained() {
+    let f = Fixture::new();
+    let limits = QueueLimits {
+        max_running: Some(2),
+        rate: Some(RateLimit {
+            limit: 10,
+            period: Duration::from_secs(60),
+        }),
+    };
+    f.engine.set_queue("mail", limits).unwrap();
+    let lease = f.begin("top", "order");
+    let child = ChildStart {
+        id: None,
+        name: "ship".into(),
+        input: None,
+        queue: Some("mail".into()),
+    };
+    let call = StepCall::new("child:ship", None);
+    f.engine.start_child(&lease, 0, call, child).unwrap();
+    let hour = Some(Duration::from_secs(3600));
+    f.engine.recv(&lease, 1, "recv:go", "go", hour).unwrap();
+    f.engine.park(&lease, &[StepPos::from(1)]).unwrap();
+    let secret = json_payload(&json!(SECRET));
+    f.engine.send(&wid("top"), "other", secret, None).unwrap();
+
+    let ran = f.run("show {db} top");
+    assert_eq!(
+        ran.out,
+        "\
+run       top
+workflow  order
+state     waiting at most until 2026-01-01 01:00:01Z
+created   2026-01-01 00:00:01Z
+updated   2026-01-01 00:00:01Z
+claims    1
+unread    1 of topic other
+input     11 bytes, json
+
+STEP  NAME        RESULT   TRIES  AT                    CONTENT
+0     child:ship  ok       1      2026-01-01 00:00:01Z  run top/0
+1     recv:go     waiting                               at most until 2026-01-01 01:00:01Z
+"
+    );
+    let shown = f.json("--json show {db} top");
+    assert_eq!(shown["waiting"][0]["name"], "recv:go");
+    assert_eq!(shown["unread"], json!([{"topic": "other", "messages": 1}]));
+    assert_eq!(shown["steps"][0]["outcome"]["payload"]["text"], "top/0");
+
+    let child = f.run("show {db} top/0").out;
+    assert!(child.contains("queue     mail\nparent    top\n"), "{child}");
+
+    let ran = f.run("queues {db}");
+    assert_eq!(
+        ran.out,
+        "\
+QUEUE  RUNNING  AT MOST  NOT STARTED  STARTS
+mail   0        2        1            10 per 60s
+"
+    );
+    let queues = f.json("--json queues {db}");
+    let rate = json!({"limit": 10, "period_ms": 60000});
+    assert_eq!(queues[0]["rate"], rate);
+
+    // Cancelling reaches the child.
+    f.run("cancel {db} top");
+    assert_eq!(f.state("top/0"), "cancelled");
+}
+
 #[test]
 fn cancel_reports_each_run() {
     let f = Fixture::new();

@@ -94,6 +94,10 @@ class StepError(BelayError):
         self.attempts = attempts
 
 
+class WaitTimeoutError(BelayError, TimeoutError):
+    """``belaydb.recv`` or a child's ``result`` got nothing within its timeout."""
+
+
 class NotInWorkflowError(BelayError):
     """``belaydb.sleep`` called outside a running workflow (or inside a step)."""
 

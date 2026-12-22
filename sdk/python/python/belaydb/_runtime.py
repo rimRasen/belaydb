@@ -15,6 +15,7 @@ executing without a lease.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import contextvars
 import inspect
 import json
@@ -22,6 +23,7 @@ import logging
 import math
 import threading
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any, Callable, NamedTuple
 
@@ -44,6 +46,15 @@ from belaydb._log import emit, run_fields
 JSON = "json"
 SLEEP_ENCODING: str = _native.SLEEP_ENCODING
 RECOVERY_LIMIT_ENCODING: str = _native.RECOVERY_LIMIT_ENCODING
+SEND: str = _native.SEND_ENCODING
+UNDELIVERABLE: str = _native.UNDELIVERABLE_ENCODING
+TIMEOUT: str = _native.TIMEOUT_ENCODING
+CHILD: str = _native.CHILD_ENCODING
+CHILD_CONFLICT: str = _native.CHILD_CONFLICT_ENCODING
+CANCELLED: str = _native.CANCELLED_ENCODING
+NOT_FOUND: str = _native.NOT_FOUND_ENCODING
+
+_WORKFLOW_ATTR = "__belaydb_workflow__"
 # Step name recorded for `belaydb.sleep` / `belaydb.sleep_async` calls.
 SLEEP_STEP_NAME = "belaydb.sleep"
 MAX_NAME_BYTES = 255
@@ -98,7 +109,34 @@ def decode_payload(data: bytes, encoding: str) -> Any:
             "message": f"given up after {data.decode('ascii')} recoveries in a row without "
             "finishing a step: its worker process keeps dying or stalling while it runs",
         }
+    # What the engine records for sends, waits and children (sections 12, 13),
+    # for `history()`. Workflow code gets a value or an exception instead.
+    text = data.decode("utf-8")
+    if encoding == SEND:
+        return text
+    if encoding == CHILD:
+        return {"workflow_id": text}
+    failures = {
+        UNDELIVERABLE: ("NotFoundError", "unknown workflow id")
+        if text == "not_found"
+        else ("AlreadyFinishedError", f"the workflow is already {text}"),
+        TIMEOUT: ("WaitTimeoutError", "nothing arrived in time"),
+        CHILD_CONFLICT: ("WorkflowConflictError", f"{text!r} is another workflow or has other input"),
+        CANCELLED: ("WorkflowCancelledError", f"workflow {text!r} was cancelled"),
+        NOT_FOUND: ("NotFoundError", f"unknown workflow id {text!r}"),
+    }
+    if encoding in failures:
+        etype, message = failures[encoding]
+        return {"type": etype, "message": message}
     raise BelayError(f"cannot decode a payload with encoding {encoding!r}")
+
+
+def workflow_def(fn: Any, caller: str) -> Any:
+    """The definition behind a function decorated with ``@app.workflow()``."""
+    definition = getattr(fn, _WORKFLOW_ATTR, None)
+    if definition is None:
+        raise TypeError(f"{caller}() needs a function decorated with @app.workflow()")
+    return definition
 
 
 def failure_payload(exc: BaseException) -> dict[str, Any]:
@@ -218,6 +256,17 @@ class Branch:
         self._lock = threading.Lock()  # threads started by the branch share it
         self._steps = 0
         self._children = 0
+        self.parent: Branch | None = None
+        #: Steps that the branch's own task is executing (event loop only).
+        self.busy = 0
+
+    @contextlib.contextmanager
+    def working(self) -> Iterator[None]:
+        self.busy += 1
+        try:
+            yield
+        finally:
+            self.busy -= 1
 
     def next_pos(self) -> StepPos:
         with self._lock:
@@ -233,7 +282,9 @@ class Branch:
         with self._lock:
             n = self._children
             self._children += 1
-        return Branch(self.run, f"{self.path}.{n}" if self.path else str(n))
+        branch = Branch(self.run, f"{self.path}.{n}" if self.path else str(n))
+        branch.parent = self
+        return branch
 
 
 def branch_task_factory(loop: asyncio.AbstractEventLoop, coro: Any, **kwargs: Any) -> Any:
@@ -249,8 +300,12 @@ def branch_task_factory(loop: asyncio.AbstractEventLoop, coro: Any, **kwargs: An
         # An explicitly passed context is copied, not used directly: two tasks
         # may be given the same one, and they must not share a branch.
         context = contextvars.copy_context() if given is None else given.copy()
-        context.run(_branch_var.set, parent.child())
+        branch = parent.child()
+        context.run(_branch_var.set, branch)
         kwargs["context"] = context
+        task = asyncio.Task(coro, loop=loop, **kwargs)
+        parent.run.tasks[task] = branch
+        return task
     return asyncio.Task(coro, loop=loop, **kwargs)
 
 
@@ -283,6 +338,22 @@ class RunContext:
         self.stop_event: threading.Event | None = None
         self.interrupt: _RunInterrupt | None = None
         self.main = Branch(self)
+        # Async runs only, and touched only on the event loop: the tasks of
+        # the run, and which of them wait at which step (see _waits.py).
+        self.tasks: dict[Any, Branch] = {}
+        self.waiting: dict[Any, StepPos] = {}
+        self.ask_now: set[Any] = set()
+        self.parking = False
+
+    def nothing_can_go_on(self) -> bool:
+        """True if every task of the run waits for a message, for a run, or
+        for tasks it created (API.md section 12, DECISIONS D151)."""
+        self.tasks = {task: b for task, b in self.tasks.items() if not task.done()}
+        parents = {b.parent for b in self.tasks.values()}
+        return all(
+            task in self.waiting or (b.busy == 0 and b in parents)
+            for task, b in self.tasks.items()
+        )
 
     @property
     def lease(self) -> Any:
@@ -511,6 +582,21 @@ async def _run_async_step(
     kwargs: dict,
     args_print: bytes | None,
 ) -> Any:
+    # The branch of the task that executes the step: with `gather(a(), b())`
+    # that is not the branch that called it.
+    branch = _branch_var.get() or ctx.main
+    with branch.working():
+        return await _execute_async_step(ctx, pos, step, args, kwargs, args_print)
+
+
+async def _execute_async_step(
+    ctx: RunContext,
+    pos: StepPos,
+    step: StepDef,
+    args: tuple,
+    kwargs: dict,
+    args_print: bytes | None,
+) -> Any:
     found = await asyncio.to_thread(ctx.lookup, pos, step.name, args_print)
     if found is not None:
         return recorded_value(found, step.name)
@@ -560,6 +646,16 @@ def call_async_step(step: StepDef, args: tuple, kwargs: dict) -> Any:
     return _run_async_step(ctx, pos, step, args, kwargs, step.fingerprint(args, kwargs))
 
 
+def current_workflow_id() -> str:
+    """ID of the current run, in workflow code or in a step (API.md section 12)."""
+    step, branch = _step_var.get(), _branch_var.get()
+    if step is not None:
+        return step[0]
+    if branch is None:
+        raise NotInWorkflowError("current_workflow_id() can only be called in a running workflow")
+    return branch.run.workflow_id
+
+
 # --------------------------------------------------------------------------
 # Sleep and helpers
 
@@ -591,7 +687,8 @@ def sleep(seconds: float) -> None:
 async def sleep_async(seconds: float) -> None:
     """Durable sleep in an async workflow: ``await belaydb.sleep_async(s)``."""
     branch = _sleep_branch(seconds, want_async=True)
-    await asyncio.to_thread(branch.run.sleep_ms, branch.next_pos(), seconds_to_ms(seconds))
+    with branch.working():
+        await asyncio.to_thread(branch.run.sleep_ms, branch.next_pos(), seconds_to_ms(seconds))
 
 
 def idempotency_key() -> str:

@@ -16,9 +16,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use belaydb_core::{
-    Clock, Engine, EngineConfig, EngineError, EngineResult, Outcome, Payload,
-    RECOVERY_LIMIT_ENCODING, RunDetails, RunFilter, RunState, SLEEP_ENCODING, SystemClock,
-    WorkflowId, WorkflowInfo,
+    CANCELLED_ENCODING, CHILD_CONFLICT_ENCODING, CHILD_ENCODING, Clock, Engine, EngineConfig,
+    EngineError, EngineResult, NOT_FOUND_ENCODING, Outcome, Payload, QueueInfo,
+    RECOVERY_LIMIT_ENCODING, RunDetails, RunFilter, RunState, SEND_ENCODING, SLEEP_ENCODING,
+    SystemClock, TIMEOUT_ENCODING, UNDELIVERABLE_ENCODING, WorkflowId, WorkflowInfo,
 };
 use belaydb_storage::{Store, StoreConfig};
 use clap::builder::{PossibleValuesParser, TypedValueParser};
@@ -76,7 +77,12 @@ enum Command {
         /// Database file
         db: PathBuf,
     },
-    /// Cancel runs that have not finished
+    /// Show the queues, their limits and how full they are
+    Queues {
+        /// Database file
+        db: PathBuf,
+    },
+    /// Cancel runs that have not finished, and their children
     Cancel {
         /// Database file
         db: PathBuf,
@@ -239,6 +245,14 @@ fn execute(
                 table(out, &["WORKFLOW", "STATE", "RUNS"], rows.collect())?;
             }
         }
+        Command::Queues { db } => {
+            let queues = open(db, clock)?.queues()?;
+            if cli.json {
+                write_json(out, &queues.iter().map(queue_json).collect())?;
+            } else {
+                write_queues(out, &queues)?;
+            }
+        }
         Command::Cancel { db, ids } => {
             let engine = open(db, clock)?;
             let results = each(ids, |id| engine.cancel(id));
@@ -328,6 +342,25 @@ fn write_list(out: &mut dyn Write, runs: &[WorkflowInfo]) -> io::Result<()> {
     table(out, &header, rows.collect())
 }
 
+fn write_queues(out: &mut dyn Write, queues: &[QueueInfo]) -> io::Result<()> {
+    let rows = queues.iter().map(|q| {
+        let max = q.limits.max_running;
+        let rate = q.limits.rate.as_ref();
+        vec![
+            q.name.clone(),
+            q.running.to_string(),
+            max.map_or_else(|| "-".to_owned(), |n| n.to_string()),
+            q.not_started.to_string(),
+            rate.map_or_else(
+                || "-".to_owned(),
+                |r| format!("{} per {:?}", r.limit, r.period),
+            ),
+        ]
+    });
+    let header = ["QUEUE", "RUNNING", "AT MOST", "NOT STARTED", "STARTS"];
+    table(out, &header, rows.collect())
+}
+
 /// What a run is waiting for or held by, if anything.
 fn situation(run: &WorkflowInfo) -> String {
     match (run.state, run.wake_at_ms, &run.lease_owner) {
@@ -352,6 +385,15 @@ fn write_details(out: &mut dyn Write, run: &RunDetails, payloads: bool) -> io::R
         ("updated", utc(info.updated_at_ms)),
         ("claims", info.attempt.to_string()),
     ];
+    if let Some(queue) = &info.queue {
+        fields.push(("queue", queue.clone()));
+    }
+    if let Some(parent) = &info.parent_id {
+        fields.push(("parent", parent.to_string()));
+    }
+    for (topic, n) in &run.unread {
+        fields.push(("unread", format!("{n} of topic {topic}")));
+    }
     if let Some(input) = &run.input {
         fields.push(("input", payload_text(input, payloads)));
     }
@@ -388,7 +430,18 @@ fn write_details(out: &mut dyn Write, run: &RunDetails, payloads: bool) -> io::R
             payload_text(&s.last_error, payloads),
         ]
     });
-    let rows: Vec<_> = done.chain(retrying).collect();
+    let waiting = run.waiting.iter().map(|s| {
+        let until = s.deadline_ms.map(|at| format!("at most until {}", utc(at)));
+        vec![
+            s.pos.to_string(),
+            s.name.clone(),
+            "waiting".to_owned(),
+            String::new(),
+            String::new(),
+            until.unwrap_or_default(),
+        ]
+    });
+    let rows: Vec<_> = done.chain(retrying).chain(waiting).collect();
     if rows.is_empty() {
         return writeln!(out, "\nno steps recorded");
     }
@@ -396,6 +449,19 @@ fn write_details(out: &mut dyn Write, run: &RunDetails, payloads: bool) -> io::R
     let header = ["STEP", "NAME", "RESULT", "TRIES", "AT", "CONTENT"];
     table(out, &header, rows)
 }
+
+/// Encodings that only the engine writes.
+const ENGINE_MADE: [&str; 9] = [
+    SLEEP_ENCODING,
+    RECOVERY_LIMIT_ENCODING,
+    SEND_ENCODING,
+    UNDELIVERABLE_ENCODING,
+    TIMEOUT_ENCODING,
+    CHILD_ENCODING,
+    CHILD_CONFLICT_ENCODING,
+    CANCELLED_ENCODING,
+    NOT_FOUND_ENCODING,
+];
 
 /// Payloads that the engine wrote itself hold no user data and are always
 /// explained. Of the others, only size and encoding unless `show`.
@@ -408,6 +474,19 @@ fn payload_text(p: &Payload, show: bool) -> String {
         (RECOVERY_LIMIT_ENCODING, Ok(n)) if n.parse::<u64>().is_ok() => {
             format!("given up: it lost its worker {n} times in a row")
         }
+        (SEND_ENCODING, Ok("sent")) => "sent".to_owned(),
+        (SEND_ENCODING, Ok(_)) => "not sent again: its key was known".to_owned(),
+        (UNDELIVERABLE_ENCODING, Ok("not_found")) => "not sent: no such run".to_owned(),
+        (UNDELIVERABLE_ENCODING, Ok(status)) => format!("not sent: the run is {status}"),
+        (TIMEOUT_ENCODING, Ok(t)) if t.parse::<u64>().is_ok() => {
+            format!("nothing until {}", utc(t.parse().unwrap_or(0)))
+        }
+        (CHILD_ENCODING, Ok(id)) => format!("run {id}"),
+        (CHILD_CONFLICT_ENCODING, Ok(id)) => {
+            format!("run {id} is another workflow or has other input")
+        }
+        (CANCELLED_ENCODING, Ok(id)) => format!("run {id} was cancelled"),
+        (NOT_FOUND_ENCODING, Ok(id)) => format!("no run {id}"),
         (_, Ok(t)) if show => t.to_owned(),
         (encoding, Err(_)) if show => format!("{encoding}, hex {}", text::hex(&p.bytes)),
         (encoding, _) => format!("{} bytes, {encoding}", p.bytes.len()),
@@ -432,6 +511,22 @@ fn run_json(run: &WorkflowInfo) -> Value {
         "wake_at_ms": run.wake_at_ms,
         "lease_owner": run.lease_owner,
         "lease_expires_at_ms": run.lease_expires_at_ms,
+        "queue": run.queue,
+        "parent_id": run.parent_id.as_ref().map(WorkflowId::as_str),
+    })
+}
+
+fn queue_json(q: &QueueInfo) -> Value {
+    let rate = q.limits.rate.as_ref();
+    json!({
+        "name": q.name,
+        "running": q.running,
+        "not_started": q.not_started,
+        "max_running": q.limits.max_running,
+        "rate": rate.map(|r| {
+            let period = u64::try_from(r.period.as_millis()).unwrap_or(u64::MAX);
+            json!({"limit": r.limit, "period_ms": period})
+        }),
     })
 }
 
@@ -473,6 +568,23 @@ fn details_json(run: &RunDetails, payloads: bool) -> Value {
             })
         })
         .collect();
+    value["waiting"] = run
+        .waiting
+        .iter()
+        .map(|s| {
+            json!({
+                "branch": s.pos.branch(),
+                "index": s.pos.index(),
+                "name": s.name,
+                "deadline_ms": s.deadline_ms,
+            })
+        })
+        .collect();
+    value["unread"] = run
+        .unread
+        .iter()
+        .map(|(topic, n)| json!({"topic": topic, "messages": n}))
+        .collect();
     value
 }
 
@@ -487,8 +599,7 @@ fn outcome_json(outcome: &Outcome, payloads: bool) -> Value {
 /// Exactly one of `json`, `text` and `hex` is present when contents are shown.
 fn payload_json(p: &Payload, show: bool) -> Value {
     let mut value = json!({"encoding": p.encoding, "bytes": p.bytes.len()});
-    let engine_made = [SLEEP_ENCODING, RECOVERY_LIMIT_ENCODING].contains(&p.encoding.as_str());
-    if show || engine_made {
+    if show || ENGINE_MADE.contains(&p.encoding.as_str()) {
         if p.encoding == "json"
             && let Ok(parsed) = serde_json::from_slice::<Value>(&p.bytes)
         {
