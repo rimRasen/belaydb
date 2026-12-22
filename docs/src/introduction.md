@@ -40,6 +40,10 @@ If the vocabulary above is new to you, read [Concepts](concepts.md) first.
 | M5 Python SDK | Done |
 | M6 Operator command line, structured logs | Done |
 | M7 v0.1 release | Done: 0.1.0 published on 2026-12-21 |
+| M8 Messages, child workflows, queues | Done, not released yet |
+| Transaction steps | Done, not released yet |
+| M9 TypeScript SDK | Built, not on npm yet |
+| M10 Deleting old runs, traces and metrics | Done, not released yet |
 
 See the [Roadmap](roadmap.md) for what comes next.
 
