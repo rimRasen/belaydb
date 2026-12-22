@@ -282,3 +282,16 @@ class Engine:
     ) -> None:
         """``rate`` is (limit, period in ms)."""
         ...
+    def set_schedule(
+        self,
+        name: str,
+        cron: str,
+        workflow: str,
+        input: bytes,
+        encoding: str,
+        timezone: str,
+        queue: str | None,
+        max_delay_ms: int | None,
+    ) -> None: ...
+    def remove_schedule(self, name: str) -> bool: ...
+    def schedules(self) -> list[dict[str, Any]]: ...

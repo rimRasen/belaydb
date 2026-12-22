@@ -7,6 +7,8 @@ export type {
   PruneOptions,
   QueueOptions,
   ResultOptions,
+  ScheduleInfo,
+  ScheduleOptions,
   StartOptions,
   Step,
   StepRecord,

@@ -20,7 +20,7 @@ use std::time::Duration;
 use belaydb_core::{
     ChildStart, Clock, Engine as CoreEngine, EngineConfig, EngineError, EngineResult, FailOutcome,
     ManualClock as CoreClock, Outcome, ParkOutcome, Payload, PruneFilter, QueueLimits, RateLimit,
-    RetryPolicy, SendOutcome, SplitMix64, StartOutcome, StepCall, StepPos, StepTransaction,
+    RetryPolicy, Schedule, SendOutcome, SplitMix64, StartOutcome, StepCall, StepPos, StepTransaction,
     SystemClock, WaitOutcome, WorkerId, WorkflowId, WorkflowStatus, step_idempotency_key,
 };
 use belaydb_storage::rusqlite::types::Value;
@@ -477,6 +477,18 @@ pub struct ChildRequest {
     pub workflow: String,
     pub input: String,
     pub queue: Option<String>,
+}
+
+#[napi(object)]
+pub struct ScheduleRow {
+    pub name: String,
+    pub workflow: String,
+    pub cron: String,
+    pub timezone: String,
+    pub queue: Option<String>,
+    pub max_delay_ms: Option<f64>,
+    pub next_at_ms: f64,
+    pub last_at_ms: Option<f64>,
 }
 
 /// The engine over one database file.
@@ -1012,6 +1024,53 @@ impl Engine {
             }),
         };
         self.call(env, move |engine| engine.set_queue(&name, limits))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn set_schedule<'e>(
+        &self,
+        env: &'e Env,
+        name: String,
+        cron: String,
+        workflow: String,
+        input: String,
+        timezone: String,
+        queue: Option<String>,
+        max_delay_ms: Option<f64>,
+    ) -> Result<Object<'e>> {
+        let schedule = Schedule {
+            workflow,
+            cron,
+            timezone,
+            input: Some(json(input)?),
+            queue,
+            max_delay: max_delay_ms.map(ms),
+        };
+        self.call(env, move |engine| engine.set_schedule(&name, schedule))
+    }
+
+    #[napi(ts_return_type = "Promise<boolean>")]
+    pub fn remove_schedule<'e>(&self, env: &'e Env, name: String) -> Result<Object<'e>> {
+        self.call(env, move |engine| engine.remove_schedule(&name))
+    }
+
+    #[allow(clippy::cast_precision_loss)] // times in ms are far below 2^53
+    #[napi(ts_return_type = "Promise<Array<ScheduleRow>>")]
+    pub fn schedules<'e>(&self, env: &'e Env) -> Result<Object<'e>> {
+        self.call(env, |engine| {
+            let rows = engine.schedules()?.into_iter().map(|s| ScheduleRow {
+                name: s.name,
+                workflow: s.workflow,
+                cron: s.cron,
+                timezone: s.timezone,
+                queue: s.queue,
+                max_delay_ms: s.max_delay.map(|d| d.as_millis() as f64),
+                next_at_ms: s.next_at_ms as f64,
+                last_at_ms: s.last_at_ms.map(|t| t as f64),
+            });
+            Ok(rows.collect::<Vec<_>>())
+        })
     }
 }
 

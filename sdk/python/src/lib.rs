@@ -17,7 +17,7 @@ use belaydb_core::{
     ChildStart, Clock, Engine as CoreEngine, EngineConfig, EngineError, FailOutcome,
     Lease as CoreLease, ManualClock as CoreManualClock, Outcome, ParkOutcome, Payload, PruneFilter,
     QueueLimits, RateLimit, RetryPolicy, SendOutcome, SleepOutcome, SplitMix64, StartOutcome,
-    StepCall, StepPos, StepTransaction, SystemClock, WaitOutcome, WorkerId, WorkflowId,
+    Schedule, StepCall, StepPos, StepTransaction, SystemClock, WaitOutcome, WorkerId, WorkflowId,
     WorkflowInfo, WorkflowStatus, step_idempotency_key,
 };
 use belaydb_storage::rusqlite::types::Value;
@@ -1080,6 +1080,61 @@ impl Engine {
         };
         py.detach(|| engine.set_queue(name, limits))
             .map_err(|e| engine_err(py, e))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn set_schedule(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        cron: String,
+        workflow: String,
+        input: &[u8],
+        encoding: &str,
+        timezone: String,
+        queue: Option<String>,
+        max_delay_ms: Option<u64>,
+    ) -> PyResult<()> {
+        let engine = self.open()?;
+        let schedule = Schedule {
+            workflow,
+            cron,
+            timezone,
+            input: Some(payload(input, encoding)?),
+            queue,
+            max_delay: max_delay_ms.map(ms),
+        };
+        py.detach(|| engine.set_schedule(name, schedule))
+            .map_err(|e| engine_err(py, e))
+    }
+
+    fn remove_schedule(&self, py: Python<'_>, name: &str) -> PyResult<bool> {
+        let engine = self.open()?;
+        py.detach(|| engine.remove_schedule(name))
+            .map_err(|e| engine_err(py, e))
+    }
+
+    /// Dicts with the fields of `ScheduleInfo`, times in ms.
+    fn schedules<'py>(&self, py: Python<'py>) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let engine = self.open()?;
+        let found = py
+            .detach(|| engine.schedules())
+            .map_err(|e| engine_err(py, e))?;
+        found
+            .into_iter()
+            .map(|s| {
+                let d = PyDict::new(py);
+                d.set_item("name", s.name)?;
+                d.set_item("workflow", s.workflow)?;
+                d.set_item("cron", s.cron)?;
+                d.set_item("timezone", s.timezone)?;
+                d.set_item("queue", s.queue)?;
+                d.set_item("max_delay_ms", s.max_delay.map(|t| t.as_millis()))?;
+                d.set_item("next_at_ms", s.next_at_ms)?;
+                d.set_item("last_at_ms", s.last_at_ms)?;
+                Ok(d)
+            })
+            .collect()
     }
 }
 

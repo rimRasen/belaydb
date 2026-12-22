@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import datetime
 import functools
 import inspect
 import math
@@ -70,6 +71,27 @@ class StepRecord(NamedTuple):
     value: Any
     # Parallel branch the step ran in; "" is the run's main line.
     branch: str = ""
+
+
+class ScheduleInfo(NamedTuple):
+    """A stored schedule (API.md section 19). Times are in UTC."""
+
+    name: str
+    workflow: str
+    cron: str
+    timezone: str
+    queue: str | None
+    max_delay: float | None
+    next_at: datetime.datetime
+    last_at: datetime.datetime | None
+
+
+_EPOCH = datetime.datetime(1970, 1, 1, tzinfo=datetime.timezone.utc)
+
+
+def _utc(ms: int) -> datetime.datetime:
+    # `fromtimestamp` goes through a float and, on Windows, a narrower range.
+    return _EPOCH + datetime.timedelta(milliseconds=ms)
 
 
 def _check_count(what: str, value: Any) -> int:
@@ -456,6 +478,60 @@ class App:
                 max(1, seconds_to_ms(_check_seconds("rate period", seconds))),
             )
         self._engine.set_queue(name, max_running, limit)
+
+    def schedule(
+        self,
+        name: str,
+        cron: str,
+        workflow_fn: Callable[..., Any],
+        /,
+        *args: Any,
+        timezone: str = "UTC",
+        queue: str | None = None,
+        max_delay: float | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Start a workflow at the times of a cron expression (API.md section 19).
+
+        Creates the schedule `name` or replaces it. It is stored in the
+        database: leaving out this call later does not end it, `unschedule` does.
+        """
+        _refuse_in_workflow("app.schedule", "it would be defined again on every replay")
+        validate_name("schedule", name)
+        definition: WorkflowDef = workflow_def(workflow_fn, "app.schedule")
+        for what, value in (("cron", cron), ("timezone", timezone), ("queue", queue)):
+            if not isinstance(value, str) and not (what == "queue" and value is None):
+                raise TypeError(f"{what} must be a str")
+        delay = None
+        if max_delay is not None:
+            delay = max(1, seconds_to_ms(_check_seconds("max_delay", max_delay)))
+        data = encode_json({"args": list(args), "kwargs": kwargs})
+        self._engine.set_schedule(
+            name, cron, definition.name, data, JSON, timezone, queue, delay
+        )
+
+    def unschedule(self, name: str) -> bool:
+        """Delete a schedule. Its runs stay. False if there is none of this name."""
+        _refuse_in_workflow("app.unschedule", "a replay would do it again")
+        validate_name("schedule", name)
+        return self._engine.remove_schedule(name)
+
+    def schedules(self) -> list[ScheduleInfo]:
+        """All schedules in the database, by name."""
+        _refuse_in_workflow("app.schedules", "a replay could read something else")
+        return [
+            ScheduleInfo(
+                name=s["name"],
+                workflow=s["workflow"],
+                cron=s["cron"],
+                timezone=s["timezone"],
+                queue=s["queue"],
+                max_delay=None if s["max_delay_ms"] is None else s["max_delay_ms"] / 1000,
+                next_at=_utc(s["next_at_ms"]),
+                last_at=None if s["last_at_ms"] is None else _utc(s["last_at_ms"]),
+            )
+            for s in self._engine.schedules()
+        ]
 
     def prune(self, *, older_than: float, failed: bool = False) -> int:
         """Delete runs that finished at least `older_than` seconds ago.

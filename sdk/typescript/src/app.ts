@@ -73,6 +73,28 @@ export interface QueueOptions {
   rate?: { limit: number; periodMs: number };
 }
 
+export interface ScheduleOptions {
+  /** IANA name of the time zone whose clocks count. Default "UTC". */
+  timezone?: string;
+  queue?: string;
+  /** Leave a time out if it could not be started for so long. Default: start
+   * it however late it is. */
+  maxDelayMs?: number;
+}
+
+export interface ScheduleInfo {
+  name: string;
+  workflow: string;
+  cron: string;
+  timezone: string;
+  queue?: string;
+  maxDelayMs?: number;
+  /** The next planned time. */
+  nextAt: Date;
+  /** The planned time of the last run it started. */
+  lastAt?: Date;
+}
+
 export interface PruneOptions {
   /** Only runs that finished at least this long ago. */
   olderThanMs: number;
@@ -271,6 +293,48 @@ export class App {
       periodMs: checkMs("rate.periodMs", rate.periodMs, 1),
     };
     await this.#core.call((engine) => engine.setQueue(name, maxRunning, limits));
+  }
+
+  /** Start a workflow at the times of a cron expression. Creates the schedule
+   * `name` or replaces it. It is stored in the database: leaving out this call
+   * later does not end it, `unschedule` does. */
+  async schedule<A extends unknown[], R>(
+    name: string,
+    cron: string,
+    workflow: Workflow<A, R>,
+    args: NoInfer<A>,
+    options: ScheduleOptions = {},
+  ): Promise<void> {
+    refuseInWorkflow("app.schedule", "it would be defined again on every replay");
+    checkName("schedule", name);
+    checkString("cron", cron);
+    const target = checkString("the workflow's name", workflow?.workflowName);
+    const { timezone = "UTC", queue, maxDelayMs } = options;
+    checkString("timezone", timezone);
+    if (queue !== undefined) checkString("queue", queue);
+    if (maxDelayMs !== undefined) checkMs("maxDelayMs", maxDelayMs, 1);
+    const input = payloadOf(args);
+    await this.#core.call((engine) =>
+      engine.setSchedule(name, cron, target, input, timezone, queue, maxDelayMs),
+    );
+  }
+
+  /** Delete a schedule. Its runs stay. False if there is none of this name. */
+  async unschedule(name: string): Promise<boolean> {
+    refuseInWorkflow("app.unschedule", "a replay would do it again");
+    checkName("schedule", name);
+    return this.#core.call((engine) => engine.removeSchedule(name));
+  }
+
+  /** All schedules in the database, by name. */
+  async schedules(): Promise<ScheduleInfo[]> {
+    refuseInWorkflow("app.schedules", "a replay could read something else");
+    const rows = await this.#core.call((engine) => engine.schedules());
+    return rows.map(({ nextAtMs, lastAtMs, ...rest }) => ({
+      ...rest,
+      nextAt: new Date(nextAtMs),
+      ...(lastAtMs === undefined ? {} : { lastAt: new Date(lastAtMs) }),
+    }));
   }
 
   /** Delete runs that finished at least so long ago. Returns how many. This

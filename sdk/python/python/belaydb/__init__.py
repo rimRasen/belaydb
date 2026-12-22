@@ -4,7 +4,7 @@ The contract is ``sdk/python/API.md``. ``belaydb._native`` holds the Rust
 engine bindings and is not public API.
 """
 
-from belaydb._app import App, StepRecord, WorkflowHandle
+from belaydb._app import App, ScheduleInfo, StepRecord, WorkflowHandle
 from belaydb._errors import (
     AlreadyFinishedError,
     BelayError,
@@ -60,6 +60,7 @@ __all__ = [
     "NotInWorkflowError",
     "PayloadTooLargeError",
     "Retry",
+    "ScheduleInfo",
     "SqlError",
     "SqlResult",
     "StepError",
