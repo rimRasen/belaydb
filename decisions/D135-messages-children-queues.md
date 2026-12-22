@@ -1,0 +1,35 @@
+# Decisions D135 onward: messages, child workflows, queues (M8, 2026-12-22)
+
+Index and rules: [`DECISIONS.md`](../DECISIONS.md).
+
+**D135. Three migrations, one per feature: v6 messages, v7 child workflows, v8 queues.** Each feature is committed when its tests pass, and a migration on `main` is never edited. Rejected: one migration for all (the parts could only land together).
+
+## Messages (G9, schema v6)
+
+**D136. A message goes to one run, under a topic, and a `recv` takes the oldest one.** `send` fails if the run doesn't exist or has finished: storing it would look like success for something nobody can ever read. A repeated idempotency key is checked first, so repeating a `send` that worked reports "duplicate" even after the run has finished. Keys are per destination run. Rejected: mailboxes for runs that don't exist yet (a typo in an ID would be silent).
+
+**D137. Taking a message and recording the `recv` step are one transaction.** The step holds the content; the message row stays, emptied, so that its key still catches repeats. Inside a workflow, `send` is a step whose checkpoint commits together with the message, so a crash can't send it twice. If the destination is missing or finished, that result is recorded, so a replay sees the same thing.
+
+**D138. `recv` doesn't suspend; `park` does.** `recv` returns the message, a timeout, or "waiting", and in the last case stores the wait (with the deadline fixed at the first call) but keeps the lease. The SDK calls `park` when no branch can go on. In one transaction `park` looks again for anything that arrived in between, and only suspends if there is nothing; `send` wakes the run in the transaction that stores the message. So no wake-up can get lost between looking and suspending. Rejected: suspending inside `recv` as `sleep` does. A wait can last forever, and a parallel branch that was about to send the request being answered would be stopped with it: the run would wait for ever.
+
+**D139. A run suspended by `sleep` or a retry delay is never woken by a message.** Their checkpoint says "over" from the start, so an early wake-up would cut the sleep short (G8). Column `waiting` is 1 only after `park`, and only such runs are woken. The message is found when the run wakes.
+
+**D140. A message that is there wins over a deadline that has passed.** Otherwise a message sent in time could be reported as a timeout just because no worker was running.
+
+## Child workflows (G13, schema v7)
+
+**D141. Starting a child is a step whose checkpoint commits together with the child run.** So there is exactly one child per call, whatever crashes. Its ID is the parent's ID plus the step position unless the caller gives one. If that ID exists already, the same rule as for `start` applies: same workflow and input attaches to it, anything else is an error (recorded).
+
+**D142. Waiting for a run's result uses the same wait as `recv`.** Finishing a run (complete, fail, cancel, given up) wakes its waiters in the same transaction. A failed or cancelled child is recorded as an *error* of the waiting step, so retrying the parent waits for the child again.
+
+**D143. Cancelling a run cancels its unfinished children, and theirs, in the same transaction. Failing or completing doesn't.** A cancel means "stop this work". A completed parent may have started children on purpose to go on alone, and a failed one can be retried and still needs them.
+
+## Queues (G12, schema v8)
+
+**D144. A queue's limits are stored in the database and enforced inside `claim`.** All workers of all processes share them. Declaring a queue again replaces its limits. Rejected: limits per worker (two processes would double them).
+
+**D145. The concurrency limit counts runs that hold a lease, expired ones included.** A run that sleeps or waits gives its slot back, so a parent waiting for children in the same queue can't block them. A run left behind by a vanished worker keeps its slot until it is taken over; its worker may still be busy.
+
+**D146. The rate limit counts first starts in a sliding window** (at most N runs of the queue claimed for the first time within any period P). Resuming a run isn't a new start. A clock that jumps back can only delay starts.
+
+**D147. Not in M8:** events (values published by a run), priorities, workers bound to one queue. None is needed for G9, G12 or G13.
