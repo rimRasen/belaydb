@@ -15,9 +15,10 @@ use belaydb_storage::{Store, StoreConfig};
 const LEASE: Duration = Duration::from_secs(30);
 
 struct Fixture {
-    _dir: tempfile::TempDir,
     clock: Arc<ManualClock>,
     engine: Engine,
+    // Last, so that the database is closed before its folder is deleted.
+    _dir: tempfile::TempDir,
 }
 
 fn fixture_with(config: EngineConfig) -> Fixture {

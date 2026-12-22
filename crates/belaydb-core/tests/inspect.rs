@@ -24,9 +24,10 @@ fn json(s: &str) -> Payload {
 }
 
 struct Fixture {
-    _dir: tempfile::TempDir,
     clock: Arc<ManualClock>,
     engine: Engine,
+    // Last, so that the database is closed before its folder is deleted.
+    _dir: tempfile::TempDir,
 }
 
 impl Fixture {

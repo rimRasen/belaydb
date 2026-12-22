@@ -20,10 +20,11 @@ const T0: u64 = 1_767_225_600_000; // 2026-01-01 00:00:00Z
 const SECRET: &str = "hunter2";
 
 struct Fixture {
-    dir: tempfile::TempDir,
     clock: Arc<ManualClock>,
     /// Stands for the application using the file; stays open all the time.
     engine: Engine,
+    // Last, so that the database is closed before its folder is deleted.
+    dir: tempfile::TempDir,
 }
 
 struct Ran {

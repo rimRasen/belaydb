@@ -9,8 +9,9 @@ use belaydb_storage::rusqlite::{Connection, OpenFlags};
 use belaydb_storage::{Store, StoreConfig, StoreError, backup};
 
 struct Files {
-    dir: tempfile::TempDir,
     store: Store,
+    // Last, so that the database is closed before its folder is deleted.
+    dir: tempfile::TempDir,
 }
 
 fn files() -> Files {

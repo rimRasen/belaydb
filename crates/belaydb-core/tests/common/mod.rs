@@ -13,10 +13,11 @@ pub const T0: u64 = 1_800_000_000_000;
 pub const LEASE: Duration = Duration::from_secs(30);
 
 pub struct Fixture {
-    _dir: tempfile::TempDir,
     path: std::path::PathBuf,
     pub clock: Arc<ManualClock>,
     pub engine: Engine,
+    // Last, so that the database is closed before its folder is deleted.
+    _dir: tempfile::TempDir,
 }
 
 pub fn fixture() -> Fixture {

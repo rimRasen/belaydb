@@ -18,10 +18,11 @@ const T0: u64 = 1_767_225_600_000; // 2026-01-01T00:00:00Z
 const LEASE: Duration = Duration::from_secs(30);
 
 struct Fixture {
-    _dir: tempfile::TempDir,
     path: std::path::PathBuf,
     clock: Arc<ManualClock>,
     engine: Engine,
+    // Last, so that the database is closed before its folder is deleted.
+    _dir: tempfile::TempDir,
 }
 
 fn fixture() -> Fixture {
