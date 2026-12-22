@@ -153,6 +153,20 @@ def _decode_input(lease: Any) -> tuple[list[Any], dict[str, Any]]:
     return args, kwargs
 
 
+def _report_exception(loop: asyncio.AbstractEventLoop, context: dict[str, Any]) -> None:
+    """Exception handler of the worker's loop: asyncio's own, but silent about
+    branches that belaydb stopped. Workflow code need not await every task it
+    creates, and asyncio would log our signal as an error at some later time."""
+    exc = context.get("exception")
+    if isinstance(exc, BaseExceptionGroup):
+        # A TaskGroup in the branch wraps the signal.
+        exc = exc.split(_RunInterrupt)[1]
+        if exc is None:
+            return
+    if not isinstance(exc, _RunInterrupt):
+        loop.default_exception_handler(context)
+
+
 async def _cancel_leftovers() -> None:
     """Cancel what is still running on this loop: branches of runs that were
     suspended or abandoned. Their results could not be recorded any more, and
@@ -431,6 +445,7 @@ class Worker:
         if self._loop is None:
             loop = asyncio.new_event_loop()
             loop.set_task_factory(branch_task_factory)
+            loop.set_exception_handler(_report_exception)
             ready = threading.Event()
 
             def serve() -> None:

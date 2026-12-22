@@ -21,6 +21,7 @@ All notable changes, by release. Versions follow [Semantic Versioning](https://s
 - **Fixed: `sys.exit()` in a workflow or step made the worker run it again without end**, hundreds of times a second; in a parallel branch it froze all async runs of the worker. The run now fails with `SystemExit`. The log event `run_interrupted` is gone.
 - Fixed: `app.close()` in Python left the file open until the garbage collector ran, if a worker had run before.
 - Fixed: when several processes created the same new database at the same moment, some failed with "database is busy" or "not created by this engine". They now wait for each other.
+- Fixed: a parallel branch that belaydb stopped, for example after its worker had lost the run, could show up in the log as "Task exception was never retrieved". Errors of your own code are still reported.
 - **When you upgrade from 0.1.0:** stop every process that uses the database first. The file is upgraded when the new version opens it, and 0.1.0 can't read it afterwards. Runs continue where they were. `queue` is now a parameter of `app.start` itself, so a workflow function with a parameter of that name can no longer get it by keyword.
 
 ## [0.1.0] - 2026-12-21
