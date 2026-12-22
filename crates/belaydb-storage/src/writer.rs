@@ -23,9 +23,12 @@ use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 use std::time::Duration;
 
 use rusqlite::Connection;
+use rusqlite::config::DbConfig;
 
 use crate::config::StoreConfig;
 use crate::error::StoreError;
+use crate::presence::Attached;
+use crate::wal_guard::WalGuard;
 
 /// Counters for observing group commit. Snapshot via [`crate::Store::stats`].
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -84,9 +87,11 @@ pub(crate) trait Job: Send {
 /// Why a whole batch failed. Recreated per caller because SQLite errors are
 /// not `Clone`.
 #[derive(Debug)]
-pub(crate) struct BatchFailure {
-    busy: bool,
-    message: String,
+pub(crate) enum BatchFailure {
+    Busy,
+    Failed(String),
+    /// The log is not ours any more; holds the database's path.
+    WalReplaced(PathBuf),
 }
 
 impl BatchFailure {
@@ -95,24 +100,22 @@ impl BatchFailure {
             e.sqlite_error_code(),
             Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
         );
-        Self {
-            busy,
-            message: e.to_string(),
+        if busy {
+            Self::Busy
+        } else {
+            Self::Failed(e.to_string())
         }
     }
 
     fn poisoned() -> Self {
-        Self {
-            busy: false,
-            message: "transaction state became unknown during the batch; batch rolled back".into(),
-        }
+        Self::Failed("transaction state became unknown during the batch; batch rolled back".into())
     }
 
     fn to_error(&self) -> StoreError {
-        if self.busy {
-            StoreError::Busy
-        } else {
-            StoreError::TransactionFailed(self.message.clone())
+        match self {
+            Self::Busy => StoreError::Busy,
+            Self::Failed(message) => StoreError::TransactionFailed(message.clone()),
+            Self::WalReplaced(path) => StoreError::WalReplaced { path: path.clone() },
         }
     }
 }
@@ -182,6 +185,8 @@ where
 
     fn finish(self: Box<Self>, batch: Result<(), &BatchFailure>) {
         let answer = match (self.result, batch) {
+            // Whatever the operation found out, it may have read old data.
+            (_, Err(failure @ BatchFailure::WalReplaced(_))) => Err(E::from(failure.to_error())),
             // Our own error wins: our changes were rolled back regardless.
             (Some(Err(e)), _) => Err(e),
             (Some(Ok(v)), Ok(())) => Ok(v),
@@ -205,10 +210,15 @@ fn panic_message(panic: &Box<dyn std::any::Any + Send>) -> String {
     }
 }
 
-pub(crate) fn wal_path(db: &Path) -> PathBuf {
+/// SQLite's extra files next to the database: `-wal` and `-shm`.
+pub(crate) fn sidecar(db: &Path, suffix: &str) -> PathBuf {
     let mut name = db.as_os_str().to_owned();
-    name.push("-wal");
+    name.push(suffix);
     PathBuf::from(name)
+}
+
+pub(crate) fn wal_path(db: &Path) -> PathBuf {
+    sidecar(db, "-wal")
 }
 
 pub(crate) fn file_size(path: &Path) -> u64 {
@@ -262,12 +272,16 @@ impl WalLimit {
 
 /// Body of the writer thread. Returns when every sender is dropped.
 pub(crate) fn run_writer(
-    conn: Connection,
+    attached: Attached,
     rx: Receiver<Box<dyn Job>>,
     max_batch: usize,
     stats: Arc<AtomicStats>,
     mut wal: WalLimit,
+    guard: Arc<WalGuard>,
 ) {
+    let Some(conn) = attached.conn() else {
+        return;
+    };
     let max_batch = max_batch.max(1);
     while let Ok(first) = rx.recv() {
         let mut batch = vec![first];
@@ -277,23 +291,50 @@ pub(crate) fn run_writer(
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }
         }
-        run_batch(&conn, batch, &stats);
-        wal.enforce(&conn, &stats);
+        // Until after the truncation, which is no less in need of it.
+        let _writing = attached.writing();
+        run_batch(conn, batch, &stats, &guard);
+        // An orphaned log must not be copied into the database: another
+        // process may have written there since.
+        if guard.check().is_ok() {
+            wal.enforce(conn, &stats);
+        }
     }
-    // Dropping the connection closes it; SQLite checkpoints the WAL on the
-    // last close.
+    if guard.check().is_err() {
+        let _ = conn.set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true);
+    }
+    // Dropping `attached` closes the connection; SQLite checkpoints the WAL on
+    // the last close.
 }
 
-fn run_batch(conn: &Connection, mut batch: Vec<Box<dyn Job>>, stats: &AtomicStats) {
+fn check_wal(guard: &WalGuard) -> Result<(), BatchFailure> {
+    guard.check().map_err(|e| match e {
+        StoreError::WalReplaced { path } => BatchFailure::WalReplaced(path),
+        other => BatchFailure::Failed(other.to_string()),
+    })
+}
+
+fn run_batch(
+    conn: &Connection,
+    mut batch: Vec<Box<dyn Job>>,
+    stats: &AtomicStats,
+    guard: &WalGuard,
+) {
     let n = batch.len() as u64;
     stats.batches.fetch_add(1, Ordering::Relaxed);
     stats.largest_batch.fetch_max(n, Ordering::Relaxed);
 
+    // Look at the log before writing: a commit may also move it into the
+    // database, which must not happen to an orphaned one.
+    //
     // IMMEDIATE: take the write lock now, so a busy database fails here,
     // before any operation runs, rather than at COMMIT.
-    if let Err(e) = conn.execute_batch("BEGIN IMMEDIATE") {
+    let begun = check_wal(guard).and_then(|()| {
+        conn.execute_batch("BEGIN IMMEDIATE")
+            .map_err(|e| BatchFailure::from_sqlite(&e))
+    });
+    if let Err(failure) = begun {
         stats.failed_batches.fetch_add(1, Ordering::Relaxed);
-        let failure = BatchFailure::from_sqlite(&e);
         for job in batch {
             job.finish(Err(&failure));
         }
@@ -327,6 +368,9 @@ fn run_batch(conn: &Connection, mut batch: Vec<Box<dyn Job>>, stats: &AtomicStat
             }
         }
     };
+    // And once more now, before anyone is told that it is saved. This also
+    // replaces the confusing I/O error SQLite reports in that case.
+    let outcome = check_wal(guard).and(outcome);
     if outcome.is_err() {
         stats.failed_batches.fetch_add(1, Ordering::Relaxed);
     }

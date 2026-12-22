@@ -11,7 +11,9 @@ use rusqlite::Connection;
 use crate::config::StoreConfig;
 use crate::error::{StoreError, StoreResult};
 use crate::open::{self, OpenWarning};
+use crate::presence;
 use crate::schema;
+use crate::wal_guard::WalGuard;
 use crate::writer::{self, AtomicStats, Job, TypedJob, WalLimit, WriterStats, run_writer};
 
 /// Queue depth between callers and the writer thread. Bounded so a flood of
@@ -28,6 +30,7 @@ pub struct Store {
     writer: Option<JoinHandle<()>>,
     readers: Mutex<Vec<Connection>>,
     stats: Arc<AtomicStats>,
+    guard: Arc<WalGuard>,
     /// Process that opened the store. See [`Store::check_process`].
     pid: u32,
 }
@@ -49,9 +52,21 @@ impl Store {
     /// [`Store::warnings`] and must be shown to the user.
     pub fn open(config: StoreConfig) -> StoreResult<Self> {
         let path = open::prepare_file(&config)?;
+        let opening = presence::begin();
+        WalGuard::check_others(&path)?;
         let conn = open::open_writer(&path, &config)?;
-        if !config.must_exist {
-            schema::migrate(&conn, &path)?;
+        // Reading makes SQLite open the log and its index.
+        conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
+            .map_err(StoreError::from_sqlite)?;
+        let guard = WalGuard::new(&path)?;
+        let attached = opening.attach(conn, &path, config.busy_timeout)?;
+        // The log could have been deleted until the locks were in place.
+        guard.check()?;
+        if let Some(conn) = attached.conn()
+            && !config.must_exist
+        {
+            let _writing = attached.writing();
+            schema::migrate(conn, &path)?;
         }
 
         let stats = Arc::new(AtomicStats::default());
@@ -59,9 +74,19 @@ impl Store {
         let max_batch = config.max_batch;
         let thread_stats = Arc::clone(&stats);
         let wal = WalLimit::new(&path, &config);
+        let writer_guard = Arc::clone(&guard);
         let writer = std::thread::Builder::new()
             .name("belaydb-writer".into())
-            .spawn(move || run_writer(conn, receiver, max_batch, thread_stats, wal))
+            .spawn(move || {
+                run_writer(
+                    attached,
+                    receiver,
+                    max_batch,
+                    thread_stats,
+                    wal,
+                    writer_guard,
+                )
+            })
             .map_err(|source| StoreError::Io {
                 path: path.clone(),
                 source,
@@ -75,6 +100,7 @@ impl Store {
             writer: Some(writer),
             readers: Mutex::new(Vec::new()),
             stats,
+            guard,
             pid: std::process::id(),
         })
     }
@@ -141,6 +167,19 @@ impl Store {
         F: FnOnce(&Connection) -> StoreResult<R>,
     {
         self.check_process()?;
+        // Before, so that no new connection opens a file that isn't ours, and
+        // after, because an answer or an error from a deleted log means
+        // nothing.
+        self.guard.check()?;
+        let result = self.read_unchecked(f);
+        self.guard.check()?;
+        result
+    }
+
+    fn read_unchecked<R, F>(&self, f: F) -> StoreResult<R>
+    where
+        F: FnOnce(&Connection) -> StoreResult<R>,
+    {
         let conn = match self.lock_readers().pop() {
             Some(c) => c,
             None => open::open_reader(&self.path, &self.config)?,
@@ -216,6 +255,10 @@ impl Drop for Store {
             }
             return;
         }
+        // Readers first. The last connection to close copies the log into the
+        // database, and only the writer knows not to do that with a log that
+        // was deleted (see `wal_guard`).
+        self.lock_readers().clear();
         drop(self.sender.take());
         if let Some(handle) = self.writer.take() {
             let _ = handle.join();

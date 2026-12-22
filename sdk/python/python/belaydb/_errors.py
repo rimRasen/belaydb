@@ -10,6 +10,7 @@ from __future__ import annotations
 from belaydb._native import (
     AlreadyFinishedError,
     BelayError,
+    DatabaseReplacedError,
     DivergenceError,
     LeaseLostError,
     NotFailedError,
@@ -22,6 +23,7 @@ from belaydb._native import (
 __all__ = [
     "AlreadyFinishedError",
     "BelayError",
+    "DatabaseReplacedError",
     "DivergenceError",
     "DurabilityWarning",
     "InputMismatchWarning",

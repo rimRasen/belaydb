@@ -37,6 +37,12 @@ pyo3::create_exception!(
     BelayError,
     "Database failure. `.retryable` is True when retrying may succeed."
 );
+pyo3::create_exception!(
+    _native,
+    DatabaseReplacedError,
+    StorageError,
+    "The write-ahead log was deleted under the open database (assumption A7)."
+);
 pyo3::create_exception!(_native, NotFoundError, BelayError, "Unknown workflow id.");
 pyo3::create_exception!(
     _native,
@@ -77,7 +83,10 @@ pyo3::create_exception!(
 );
 
 fn storage_error(py: Python<'_>, msg: String, retryable: bool) -> PyErr {
-    let err = StorageError::new_err(msg);
+    with_retryable(py, StorageError::new_err(msg), retryable)
+}
+
+fn with_retryable(py: Python<'_>, err: PyErr, retryable: bool) -> PyErr {
     // Attaching an attribute to a fresh exception object cannot fail in
     // practice; if it ever did, the error is still raised without it.
     let _ = err.value(py).setattr("retryable", retryable);
@@ -85,8 +94,11 @@ fn storage_error(py: Python<'_>, msg: String, retryable: bool) -> PyErr {
 }
 
 fn store_err(py: Python<'_>, e: StoreError) -> PyErr {
-    let retryable = e.is_retryable();
-    storage_error(py, e.to_string(), retryable)
+    let (msg, retryable) = (e.to_string(), e.is_retryable());
+    if matches!(e, StoreError::WalReplaced { .. }) {
+        return with_retryable(py, DatabaseReplacedError::new_err(msg), retryable);
+    }
+    storage_error(py, msg, retryable)
 }
 
 fn engine_err(py: Python<'_>, e: EngineError) -> PyErr {
@@ -892,6 +904,10 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     )?;
     m.add("BelayError", py.get_type::<BelayError>())?;
     m.add("StorageError", py.get_type::<StorageError>())?;
+    m.add(
+        "DatabaseReplacedError",
+        py.get_type::<DatabaseReplacedError>(),
+    )?;
     m.add("NotFoundError", py.get_type::<NotFoundError>())?;
     m.add(
         "AlreadyFinishedError",

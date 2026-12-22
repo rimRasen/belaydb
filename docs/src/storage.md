@@ -173,6 +173,7 @@ refuses them at open time rather than accept them quietly (G11):
 | SQLite will not enter WAL mode | `WalUnavailable` |
 | `synchronous=NORMAL` | Opens, with a warning |
 | Store used in a process forked after it was opened | `Forked`, on every read and write |
+| `-wal` file deleted or replaced while open (Linux, macOS) | `WalReplaced`, on every read and write, and on opening the file again before the old store is closed |
 
 Detection of network file systems is **best effort**. Known gaps:
 
@@ -185,7 +186,7 @@ Detection of network file systems is **best effort**. Known gaps:
 
 `StoreError` variants: `Sqlite`, `Busy`, `Io`, `UnsupportedLocation`,
 `ForeignDatabase`, `SchemaTooNew`, `WalUnavailable`, `TransactionFailed`,
-`WriterStopped`, `OperationPanicked`, `Forked`. Only `Busy` is reported as retryable
+`WriterStopped`, `OperationPanicked`, `Forked`, `WalReplaced`. Only `Busy` is reported as retryable
 (`is_retryable()`). SQLite "busy" and "locked" errors are both mapped to
 `Busy`.
 

@@ -1,4 +1,4 @@
-# Decisions D135 onward: messages, child workflows, queues (M8, 2026-12-22)
+# Decisions D135 to D159: messages, child workflows, queues (M8, 2026-12-22)
 
 Index and rules: [`DECISIONS.md`](../DECISIONS.md).
 
@@ -57,5 +57,3 @@ Index and rules: [`DECISIONS.md`](../DECISIONS.md).
 **D158. A sleep also suspends a run that has made no progress for a second (extends D151).** A branch may be blocked by something belaydb can't see, such as an `asyncio.Semaphore` held by the sleeping one. By D151 alone the run would keep its worker for the whole sleep, and with a manual clock `run_worker(until_idle=True)` would never return; 0.1.0 suspended such a run at once. Suspending is safe here because the deadline always ends the sleep and the code starts again from its history. For `recv` it isn't: without a timeout, the interrupted branch might be the one that sends the message, and nothing would wake the run. Rejected: keeping the old immediate suspension, which causes the problem that D156 solves.
 
 **D159. CI: each system's Python tests wait only for their own wheel (changes PY8).** `needs` waits for a whole matrix, so on 2026-12-22 a shortage of macOS runners at GitHub kept the Python tests from running on any system. Now `python.yml` calls `python-one-os.yml` once per system. Rejected: building and testing in one job, which would no longer test the wheel on a clean machine; and dropping macOS, which would leave a supported system untested. `release.yml` still waits for all systems, on purpose: nothing is published that wasn't tested everywhere.
-
-**D160. A second copy of SQLite in the process is ruled out by an assumption (A7) for now.** Found when the upgrade test first ran on Linux: it read the file with Python's `sqlite3` while the engine had it open, and the engine then got "disk I/O error". Measured on Linux: the read deletes the engine's `-wal` file, and everything acknowledged afterwards is lost if the process crashes. Documented at once, because it breaks G1 and G3 silently. The planned fix is for the engine to check, before acknowledging, that its `-wal` file is still the one it opened. It affects how G5 (transactional steps) can be offered to Python: not through the user's own `sqlite3` connection.

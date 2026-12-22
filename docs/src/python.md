@@ -297,10 +297,20 @@ file systems are refused with `belaydb.StorageError`.
 
 **Don't open the database with Python's `sqlite3` module in a process that
 uses belaydb** (Linux and macOS; also not through SQLAlchemy, pandas and the
-like). Even a single read makes belaydb lose what it saves afterwards if the
-process then crashes. belaydb doesn't notice this yet. Use the `belaydb`
-command or a separate process to look into the file, and keep your own tables
-in another file.
+like). Two copies of SQLite in one process don't see each other's locks.
+
+- With the published 0.1.0, a single read can lose what belaydb saves
+  afterwards, or damage the file.
+- From the next version on, belaydb protects itself on Linux: a read next to
+  it does no harm in our tests, apart from rare losses when we opened the file
+  hundreds of times per second during constant writing. Writing with `sqlite3`
+  is not protected against.
+- On macOS it only notices that its log was deleted. Every call then raises
+  `belaydb.DatabaseReplacedError`, and a worker ends with it. Work confirmed
+  just before may be lost. Close the `App` or restart the process.
+
+Use the `belaydb` command or a separate process to look into the file, and
+keep your own tables in another file.
 
 ## Errors
 

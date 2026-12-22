@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 from belaydb import _native
 from belaydb._errors import (
     BelayError,
+    DatabaseReplacedError,
     LeaseLostError,
     NotFoundError,
     PayloadTooLargeError,
@@ -248,6 +249,8 @@ class Worker:
                     leases, given_up = self.engine.claim_reporting(
                         self.worker_id, free + len(self._skip_ids)
                     )
+                except DatabaseReplacedError:
+                    raise  # for good: asking again can't help (D161)
                 except StorageError as e:
                     self._emit(
                         logging.WARNING,
@@ -290,6 +293,8 @@ class Worker:
             now = self.engine.now_ms()
             try:
                 wake = self.engine.next_wake_at()
+            except DatabaseReplacedError:
+                raise
             except StorageError as e:
                 self._emit(
                     logging.WARNING,

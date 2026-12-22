@@ -102,6 +102,20 @@ pub enum StoreError {
         "the store was opened before this process was forked; open it again in the child process"
     )]
     Forked,
+
+    /// The write-ahead log was deleted or replaced while the store had it
+    /// open. Whatever was being written may be lost. Every call on this store
+    /// fails from then on.
+    #[error(
+        "the write-ahead log of {path} was deleted or replaced while belaydb had it open; the last \
+         change may be lost. Usual cause: another copy of SQLite in this process, such as Python's \
+         sqlite3 module, opened the file. Close every belaydb handle on it, or restart the process, \
+         then open it again"
+    )]
+    WalReplaced {
+        /// The database whose log it is.
+        path: PathBuf,
+    },
 }
 
 impl StoreError {

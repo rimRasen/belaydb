@@ -240,13 +240,18 @@ asking for a message. Both have tests that failed before the fix. Of twelve
 bugs then planted in the engine and the SDK, eleven were caught at once; the twelfth, a
 sleep one millisecond short after an early wake-up, needed a sharper test.
 
-**A second copy of SQLite in the process (found 2026-12-22, open).** On Linux
-and macOS, reading the file with Python's `sqlite3` in the process that runs
-belaydb deletes the engine's write-ahead log. On Linux we then started 20 more
-runs and killed the process: all 20 acknowledged starts were lost, in three of
-three tries, also with 0.1.0. The same read from another process, or on
-Windows, lost nothing. This is assumption A7 of the guarantees; the engine
-doesn't detect it yet.
+**A second copy of SQLite in the process (found 2026-12-22).** On Linux and
+macOS, reading the file with Python's `sqlite3` in the process that runs
+belaydb could lose acknowledged calls and damage the file, also with 0.1.0.
+Measured on Linux, with four threads writing, one such read, then `kill -9`,
+400 trials each: 0.1.0 lost calls in 284 trials and left 21 damaged files; the
+current code lost nothing and damaged nothing. In a harder test, which opened
+the file in an endless loop (196,942 times in 200 trials, half of them with two
+writing processes), no file was damaged, but 4 trials lost 23 of 374,272
+acknowledged calls. So it remains forbidden (assumption A7). Not covered:
+writing with the second copy, and macOS, where belaydb only notices that its
+log was deleted and then refuses every call. Tests: `presence.rs` and
+`wal_replaced.rs` in `belaydb-storage`, `test_second_sqlite.py`.
 
 **Upgrade from 0.1.0.** `test_upgrade.py` opens a database that the published
 0.1.0 wrote, with runs that are finished, sleeping, waiting for a retry, in

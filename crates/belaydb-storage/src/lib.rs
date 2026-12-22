@@ -13,8 +13,10 @@ mod config;
 mod error;
 mod location;
 mod open;
+mod presence;
 mod schema;
 mod store;
+mod wal_guard;
 mod writer;
 
 pub use config::{StoreConfig, Synchronous};

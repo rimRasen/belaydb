@@ -72,7 +72,7 @@ Steps 1 to 3 had finished, so their results came from `quickstart.db`. Step 4 wa
 ## When not to use it
 
 - **More than one machine.** One SQLite file means one machine, and never a network drive.
-- **You want to open the same file with Python's `sqlite3` in the same process.** On Linux and macOS that can lose data; [details](https://github.com/rimRasen/belaydb/blob/main/docs/src/python.md#durability-settings).
+- **You want to open the same file with Python's `sqlite3` in the same process.** On Linux and macOS that can lose data or damage the file, above all with 0.1.0; [details](https://github.com/rimRasen/belaydb/blob/main/docs/src/python.md#durability-settings).
 - **You need cron schedules.** Not built yet. [Messages, child workflows and queues](https://github.com/rimRasen/belaydb/blob/main/docs/src/messaging.md) are built, but not in 0.1.0; they come with 0.2.
 - **You want something proven in production.** This is a first release: well tested, but young. The API may still change before 1.0.
 

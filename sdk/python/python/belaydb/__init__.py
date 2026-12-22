@@ -8,6 +8,7 @@ from belaydb._app import App, StepRecord, WorkflowHandle
 from belaydb._errors import (
     AlreadyFinishedError,
     BelayError,
+    DatabaseReplacedError,
     DivergenceError,
     DurabilityWarning,
     InputMismatchWarning,
@@ -43,6 +44,7 @@ __all__ = [
     "App",
     "BelayError",
     "ChildHandle",
+    "DatabaseReplacedError",
     "DivergenceError",
     "DurabilityWarning",
     "InputMismatchWarning",
