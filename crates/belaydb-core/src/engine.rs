@@ -15,6 +15,10 @@
 //! suspending gives the lease back. So "wake up" is just "become claimable
 //! again", and no deadline can fire early, whatever happens to the worker
 //! that set it (G8).
+//!
+//! Waiting (M8, `engine/waits.rs`) differs in one point: a waiting run may
+//! be woken early, by whatever it waits for, in the transaction that stores
+//! that.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,10 +30,22 @@ use crate::clock::Clock;
 use crate::error::{EngineError, EngineResult};
 use crate::rng::{RandomSource, SplitMix64};
 use crate::types::{
-    Claimed, FailOutcome, Lease, MAX_FINGERPRINT_LEN, MAX_ID_LEN, Outcome, Payload, RetryPolicy,
-    RetryingStep, RunDetails, RunFilter, RunState, SleepOutcome, StartOutcome, StepCall, StepPos,
-    StepRecord, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus,
+    Claimed, FailOutcome, Lease, MAX_FINGERPRINT_LEN, MAX_ID_LEN, Outcome, ParkOutcome, Payload,
+    RetryPolicy, RetryingStep, RunDetails, RunFilter, RunState, SendOutcome, SleepOutcome,
+    StartOutcome, StepCall, StepPos, StepRecord, WaitOutcome, WaitingStep, WorkerId, WorkflowId,
+    WorkflowInfo, WorkflowStatus,
 };
+
+mod children;
+mod messages;
+mod queues;
+mod waits;
+pub use children::{
+    CANCELLED_ENCODING, CHILD_CONFLICT_ENCODING, CHILD_ENCODING, ChildStart, NOT_FOUND_ENCODING,
+};
+pub use messages::{SEND_ENCODING, UNDELIVERABLE_ENCODING};
+pub use queues::{QueueInfo, QueueLimits, RateLimit};
+pub use waits::TIMEOUT_ENCODING;
 
 /// Encoding tag of the checkpoint a durable sleep records. Its bytes are the
 /// wake-up deadline in ms since the epoch, as decimal text.
@@ -200,6 +216,7 @@ fn pending_failures(
     pos: &StepPos,
     name: &str,
 ) -> EngineResult<u32> {
+    check_waiting_name(c, wf, pos, name)?;
     let failed: Option<(String, i64)> = c
         .query_row(
             "SELECT name, failures FROM step_failures WHERE workflow_id = ?1 AND branch = ?2 AND idx = ?3",
@@ -216,6 +233,32 @@ fn pending_failures(
             called: name.to_owned(),
         }),
         Some((_, failures)) => to_u32(failures, "failures"),
+    }
+}
+
+/// A step that waits is part of the history too, so another name at its
+/// position is a divergence (G10).
+fn check_waiting_name(
+    c: &Connection,
+    wf: &WorkflowId,
+    pos: &StepPos,
+    name: &str,
+) -> EngineResult<()> {
+    let waiting: Option<String> = c
+        .query_row(
+            "SELECT name FROM waits WHERE workflow_id = ?1 AND branch = ?2 AND idx = ?3",
+            params![wf.as_str(), pos.branch(), pos.index()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match waiting {
+        Some(recorded) if recorded != name => Err(EngineError::Divergence {
+            workflow_id: wf.clone(),
+            step: pos.clone(),
+            recorded,
+            called: name.to_owned(),
+        }),
+        _ => Ok(()),
     }
 }
 
@@ -243,8 +286,8 @@ impl OwnedCall {
     }
 }
 
-/// Write the checkpoint for `pos` and clear its failure count. Finishing a
-/// step is progress, so the count of recoveries starts again.
+/// Write the checkpoint for `pos` and clear its failure count and its wait, if
+/// any. Finishing a step is progress, so the count of recoveries starts again.
 fn insert_checkpoint(
     c: &Connection,
     wf: &WorkflowId,
@@ -278,6 +321,10 @@ fn insert_checkpoint(
         params![wf.as_str(), pos.branch(), pos.index()],
     )?;
     c.execute(
+        "DELETE FROM waits WHERE workflow_id = ?1 AND branch = ?2 AND idx = ?3",
+        params![wf.as_str(), pos.branch(), pos.index()],
+    )?;
+    c.execute(
         "UPDATE workflows SET recoveries = 0, updated_at_ms = ?1 WHERE id = ?2",
         params![now, wf.as_str()],
     )?;
@@ -298,7 +345,8 @@ fn suspend(c: &Connection, wf: &WorkflowId, wake_at: i64, now: i64) -> EngineRes
 }
 
 /// The ways a run can be claimable, one query per partial index (schema v4).
-/// Each takes (now, limit) and yields (created_at_ms, id).
+/// Each takes (now, limit) and yields (created_at_ms, id). Runs in queues are
+/// found by `queues::find_runnable`.
 ///
 /// One query with `OR` would be simpler, but SQLite then scans every pending
 /// run on every poll, which took about 50 ms with 100,000 sleeping runs.
@@ -306,20 +354,22 @@ const RUNNABLE: [&str; 3] = [
     // Free: read in claim order, so it stops after `limit` rows.
     "SELECT created_at_ms, id FROM workflows INDEXED BY workflows_free
      WHERE status = 'pending' AND lease_owner IS NULL AND wake_at_ms IS NULL
-       AND ?1 IS NOT NULL
+       AND waiting = 0 AND queue IS NULL AND ?1 IS NOT NULL
      ORDER BY created_at_ms, id LIMIT ?2",
-    // Woken: reads only the runs that are due, but all of those.
+    // Woken by a deadline: reads only the runs that are due, but all of those.
     "SELECT created_at_ms, id FROM workflows INDEXED BY workflows_waking
      WHERE status = 'pending' AND wake_at_ms IS NOT NULL AND wake_at_ms <= ?1
+       AND queue IS NULL
      ORDER BY created_at_ms, id LIMIT ?2",
-    // Left behind by a worker that stopped renewing.
+    // Left behind by a worker that stopped renewing. In a queue, such a run
+    // still holds its slot, so taking it over needs no free one.
     "SELECT created_at_ms, id FROM workflows INDEXED BY workflows_leased
      WHERE status = 'pending' AND lease_owner IS NOT NULL AND lease_expires_at_ms <= ?1
      ORDER BY created_at_ms, id LIMIT ?2",
 ];
 
 const NEXT_WAKE: &str = "SELECT min(wake_at_ms) FROM workflows INDEXED BY workflows_waking
-     WHERE status = 'pending' AND wake_at_ms IS NOT NULL";
+     WHERE status = 'pending' AND wake_at_ms IS NOT NULL AND queue IS NULL";
 
 /// Fail the runs whose lease expired once too often without progress. Returns
 /// their IDs and names.
@@ -362,7 +412,57 @@ fn status_of(c: &Connection, id: &WorkflowId) -> EngineResult<WorkflowStatus> {
     }
 }
 
-/// Move a run to a terminal state (G7) and drop what only a pending run needs.
+/// A run to create.
+struct NewRun<'a> {
+    id: &'a WorkflowId,
+    name: &'a str,
+    input: Option<&'a Payload>,
+    queue: Option<&'a str>,
+    parent: Option<&'a WorkflowId>,
+}
+
+/// Create the run, or report the existing one with its ID (G2).
+fn create_run(c: &Connection, run: &NewRun<'_>, now: i64) -> EngineResult<StartOutcome> {
+    let (bytes, encoding) = match run.input {
+        Some(p) => (Some(p.bytes.as_slice()), Some(p.encoding.as_str())),
+        None => (None, None),
+    };
+    let existing: Option<(String, String, bool)> = c
+        .query_row(
+            "SELECT name, status, input IS ?2 AND input_encoding IS ?3
+             FROM workflows WHERE id = ?1",
+            params![run.id.as_str(), bytes, encoding],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    if let Some((name, status, same_input)) = existing {
+        return Ok(StartOutcome::AlreadyExists {
+            name,
+            status: WorkflowStatus::from_db(&status)?,
+            same_input,
+        });
+    }
+    if let Some(queue) = run.queue {
+        queues::ensure_queue(c, queue)?;
+    }
+    c.execute(
+        "INSERT INTO workflows (id, name, status, input, input_encoding, created_at_ms,
+                                updated_at_ms, queue, parent_id)
+         VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?5, ?6, ?7)",
+        params![
+            run.id.as_str(),
+            run.name,
+            bytes,
+            encoding,
+            now,
+            run.queue,
+            run.parent.map(WorkflowId::as_str)
+        ],
+    )?;
+    Ok(StartOutcome::Started)
+}
+
+/// Move a run to a terminal state (G7), wake the runs that wait for it and drop what only a pending run needs.
 fn finish(
     c: &Connection,
     id: &str,
@@ -374,7 +474,7 @@ fn finish(
     c.execute(
         "UPDATE workflows
          SET status = ?1, output = ?2, output_encoding = ?3, wake_at_ms = NULL,
-             lease_owner = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?4
+             waiting = 0, lease_owner = NULL, lease_expires_at_ms = NULL, updated_at_ms = ?4
          WHERE id = ?5",
         params![
             status.as_db(),
@@ -388,7 +488,8 @@ fn finish(
         "DELETE FROM step_failures WHERE workflow_id = ?1",
         params![id],
     )?;
-    Ok(())
+    c.execute("DELETE FROM waits WHERE workflow_id = ?1", params![id])?;
+    children::wake_waiters(c, id, now)
 }
 
 fn duration_ms(d: Duration) -> i64 {
@@ -450,38 +551,30 @@ impl Engine {
         name: &str,
         input: Option<Payload>,
     ) -> EngineResult<StartOutcome> {
+        self.start(id, name, input, None)
+    }
+
+    fn start(
+        &self,
+        id: &WorkflowId,
+        name: &str,
+        input: Option<Payload>,
+        queue: Option<String>,
+    ) -> EngineResult<StartOutcome> {
         validate_name(name)?;
         if let Some(p) = &input {
             self.check_size(p)?;
         }
         let (id, name, clock) = (id.clone(), name.to_owned(), Arc::clone(&self.clock));
         self.store.write_with(move |c| {
-            let now = to_i64(clock.now_unix_ms());
-            let (bytes, encoding) = match &input {
-                Some(p) => (Some(p.bytes.as_slice()), Some(p.encoding.as_str())),
-                None => (None, None),
+            let run = NewRun {
+                id: &id,
+                name: &name,
+                input: input.as_ref(),
+                queue: queue.as_deref(),
+                parent: None,
             };
-            let existing: Option<(String, String, bool)> = c
-                .query_row(
-                    "SELECT name, status, input IS ?2 AND input_encoding IS ?3
-                     FROM workflows WHERE id = ?1",
-                    params![id.as_str(), bytes, encoding],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()?;
-            if let Some((name, status, same_input)) = existing {
-                return Ok(StartOutcome::AlreadyExists {
-                    name,
-                    status: WorkflowStatus::from_db(&status)?,
-                    same_input,
-                });
-            }
-            c.execute(
-                "INSERT INTO workflows (id, name, status, input, input_encoding, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, 'pending', ?3, ?4, ?5, ?5)",
-                params![id.as_str(), name, bytes, encoding, now],
-            )?;
-            Ok(StartOutcome::Started)
+            create_run(c, &run, to_i64(clock.now_unix_ms()))
         })
     }
 
@@ -524,6 +617,7 @@ impl Engine {
                     found.push(row?);
                 }
             }
+            queues::find_runnable(c, now, sql_limit, &mut found)?;
             found.sort();
             found.truncate(limit);
 
@@ -534,7 +628,8 @@ impl Engine {
                 "UPDATE workflows
                  SET lease_owner = ?1, lease_expires_at_ms = ?2, attempt = attempt + 1,
                      recoveries = recoveries + (lease_owner IS NOT NULL),
-                     wake_at_ms = NULL, updated_at_ms = ?3
+                     wake_at_ms = NULL, waiting = 0, updated_at_ms = ?3,
+                     first_claimed_at_ms = coalesce(first_claimed_at_ms, ?3)
                  WHERE id = ?4
                  RETURNING name, input, input_encoding, attempt",
             )?;
@@ -845,14 +940,20 @@ impl Engine {
         })
     }
 
-    /// Earliest timer deadline among unfinished runs, if any: when a worker
-    /// that found nothing to claim should look again. May be in the past
-    /// (that run is claimable now).
+    /// When a worker that found nothing to claim should look again: the
+    /// earliest deadline of a suspended run, or the end of a queue's rate
+    /// limit. May be in the past (that run is claimable now).
+    ///
+    /// Runs in a queue without a free slot don't count: when a slot becomes
+    /// free, or a message arrives, is known only by looking again.
     pub fn next_wake_at(&self) -> EngineResult<Option<u64>> {
-        let min: Option<i64> = self
-            .store
-            .read(|c| Ok(c.prepare_cached(NEXT_WAKE)?.query_row([], |r| r.get(0))?))?;
-        Ok(min.map(to_u64))
+        let now = to_i64(self.clock.now_unix_ms());
+        let (timer, queue) = self.store.read(|c| {
+            let timer: Option<i64> = c.prepare_cached(NEXT_WAKE)?.query_row([], |r| r.get(0))?;
+            Ok((timer, queues::next_wake(c, now)))
+        })?;
+        let next = [timer, queue?].into_iter().flatten().min();
+        Ok(next.map(to_u64))
     }
 
     /// Finish the run with its final outcome (G7). Only the lease holder can.
@@ -915,6 +1016,9 @@ impl Engine {
     /// Cancel a run. Needs no lease: any worker still executing it gets
     /// `LeaseLost` on its next write. Cancelling an already-cancelled run
     /// succeeds; cancelling a completed or failed run fails (G7).
+    ///
+    /// Its unfinished children, and theirs, are cancelled in the same
+    /// transaction (G13). Completing or failing a run leaves them alone.
     pub fn cancel(&self, id: &WorkflowId) -> EngineResult<()> {
         let (id, clock) = (id.clone(), Arc::clone(&self.clock));
         self.store.write_with(move |c| {
@@ -922,7 +1026,13 @@ impl Engine {
             match status_of(c, &id)? {
                 WorkflowStatus::Cancelled => Ok(()),
                 WorkflowStatus::Pending => {
-                    finish(c, id.as_str(), WorkflowStatus::Cancelled, None, now)
+                    // Found first: the search goes through unfinished runs.
+                    let below = children::unfinished_descendants(c, &id)?;
+                    finish(c, id.as_str(), WorkflowStatus::Cancelled, None, now)?;
+                    for child in below.iter().filter(|child| *child != id.as_str()) {
+                        finish(c, child, WorkflowStatus::Cancelled, None, now)?;
+                    }
+                    Ok(())
                 }
                 finished => Err(EngineError::AlreadyFinished {
                     workflow_id: id,
@@ -1067,6 +1177,7 @@ impl Engine {
             Option<String>,
             i64,
         );
+        type WaitRow = (String, i64, String, Option<i64>);
         let now = to_i64(self.clock.now_unix_ms());
         // One read, so that the parts belong together even while a worker is
         // executing the run.
@@ -1096,11 +1207,42 @@ impl Engine {
                     ))
                 })?
                 .collect::<Result<Vec<FailureRow>, _>>()?;
-            Ok(Some((info, input, select_steps(c, id)?, failures)))
+            let waits = c
+                .prepare("SELECT branch, idx, name, deadline_ms FROM waits WHERE workflow_id = ?1")?
+                .query_map(params![id.as_str()], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })?
+                .collect::<Result<Vec<WaitRow>, _>>()?;
+            let unread = c
+                .prepare(
+                    "SELECT topic, count(*) FROM messages
+                     WHERE workflow_id = ?1 AND taken_at_ms IS NULL GROUP BY topic ORDER BY topic",
+                )?
+                .query_map(params![id.as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<Vec<(String, i64)>, _>>()?;
+            Ok(Some((
+                info,
+                input,
+                select_steps(c, id)?,
+                failures,
+                waits,
+                unread,
+            )))
         })?;
-        let Some((info, (input, encoding), steps, failures)) = found else {
+        let Some((info, (input, encoding), steps, failures, waits, unread)) = found else {
             return Ok(None);
         };
+        let mut waiting = waits
+            .into_iter()
+            .map(|(branch, idx, name, deadline)| {
+                Ok(WaitingStep {
+                    pos: stored_pos(&branch, idx)?,
+                    name,
+                    deadline_ms: deadline.map(to_u64),
+                })
+            })
+            .collect::<EngineResult<Vec<_>>>()?;
+        waiting.sort_by(|a, b| a.pos.cmp(&b.pos));
         let mut retrying = failures
             .into_iter()
             .map(|(branch, idx, name, failures, bytes, encoding, at)| {
@@ -1120,6 +1262,8 @@ impl Engine {
             input: payload_from(input, encoding)?,
             steps: steps_from_rows(steps)?,
             retrying,
+            waiting,
+            unread: unread.into_iter().map(|(t, n)| (t, to_u64(n))).collect(),
         }))
     }
 }
@@ -1210,13 +1354,15 @@ fn stored_pos(branch: &str, idx: i64) -> EngineResult<StepPos> {
 }
 
 const INFO_SELECT: &str = "SELECT id, name, status, output, output_encoding, attempt, lease_owner,
-        lease_expires_at_ms, created_at_ms, updated_at_ms, wake_at_ms, recoveries FROM workflows";
+        lease_expires_at_ms, created_at_ms, updated_at_ms, wake_at_ms, recoveries, waiting,
+        queue, parent_id FROM workflows";
 
 /// [`RunState`] in SQL, with the current time as `?4`. Must agree with
 /// [`state_at`].
 const STATE_AT: &str = "CASE
         WHEN status <> 'pending' THEN status
         WHEN lease_expires_at_ms > ?4 THEN 'running'
+        WHEN waiting = 1 AND (wake_at_ms IS NULL OR wake_at_ms > ?4) THEN 'waiting'
         WHEN wake_at_ms > ?4 THEN 'sleeping'
         ELSE 'ready' END";
 
@@ -1224,6 +1370,7 @@ fn state_at(
     status: WorkflowStatus,
     lease_expires_at: Option<i64>,
     wake_at: Option<i64>,
+    waiting: bool,
     now: i64,
 ) -> RunState {
     match status {
@@ -1231,6 +1378,7 @@ fn state_at(
         WorkflowStatus::Failed => RunState::Failed,
         WorkflowStatus::Cancelled => RunState::Cancelled,
         WorkflowStatus::Pending if lease_expires_at.is_some_and(|t| t > now) => RunState::Running,
+        WorkflowStatus::Pending if waiting && wake_at.is_none_or(|t| t > now) => RunState::Waiting,
         WorkflowStatus::Pending if wake_at.is_some_and(|t| t > now) => RunState::Sleeping,
         WorkflowStatus::Pending => RunState::Ready,
     }
@@ -1254,6 +1402,9 @@ fn info_from_row(
     let updated: i64 = r.get(9)?;
     let wake_at: Option<i64> = r.get(10)?;
     let recoveries: i64 = r.get(11)?;
+    let waiting: bool = r.get(12)?;
+    let queue: Option<String> = r.get(13)?;
+    let parent: Option<String> = r.get(14)?;
     Ok((|| {
         let status = WorkflowStatus::from_db(&status)?;
         let payload = payload_from(output, output_encoding)?;
@@ -1266,7 +1417,7 @@ fn info_from_row(
             id: WorkflowId::new(id)?,
             name,
             status,
-            state: state_at(status, lease_expires, wake_at, now),
+            state: state_at(status, lease_expires, wake_at, waiting, now),
             outcome,
             attempt: to_u32(attempt, "attempt")?,
             lease_owner,
@@ -1275,6 +1426,8 @@ fn info_from_row(
             recoveries: to_u32(recoveries, "recoveries")?,
             created_at_ms: to_u64(created),
             updated_at_ms: to_u64(updated),
+            queue,
+            parent_id: parent.map(WorkflowId::new).transpose()?,
         })
     })())
 }
@@ -1313,5 +1466,15 @@ mod tests {
         }
         let next = plan(NEXT_WAKE, &[]);
         assert!(next.contains("workflows_waking"), "{next}");
+        // Queues: each poll costs an index search per queue, and only the
+        // woken runs need a sort.
+        for (sql, index) in queues::POLL_QUERIES {
+            let params = sql.matches('?').count();
+            let p = plan(sql, &[0, 1, 2][..params]);
+            assert!(p.contains("SEARCH workflows USING"), "{p}");
+            assert!(p.contains(index), "{p}");
+            let sorts = p.contains("TEMP B-TREE");
+            assert_eq!(sorts, sql == queues::POLL_QUERIES[3].0, "{p}");
+        }
     }
 }

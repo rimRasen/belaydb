@@ -176,6 +176,102 @@ const MIGRATIONS: &[&str] = &[
     r#"
     ALTER TABLE steps ADD COLUMN fingerprint BLOB;
     "#,
+    // v6: messages between runs, and waiting for them (G9, DECISIONS D136 to
+    // D140).
+    //
+    // - `messages`: `seq` is the order of arrival. A message with a key stays
+    //   as an empty row after it was taken, so that a repeated `send` is still
+    //   recognized; one without a key is deleted.
+    // - `waits`: a step that has to wait, with its deadline (NULL: none). It
+    //   has to be durable, or every restart would start the timeout again.
+    //   `topic` can be NULL because later versions wait for other things.
+    // - `waiting` is 1 while a run is suspended only by such steps: those may
+    //   be woken early. A run suspended by a sleep must not be (G8).
+    r#"
+    CREATE TABLE messages (
+        seq             INTEGER PRIMARY KEY,
+        workflow_id     TEXT    NOT NULL REFERENCES workflows (id) ON DELETE CASCADE,
+        topic           TEXT    NOT NULL,
+        payload         BLOB,
+        encoding        TEXT,
+        idempotency_key TEXT,
+        sent_at_ms      INTEGER NOT NULL,
+        taken_at_ms     INTEGER,
+        CHECK ((taken_at_ms IS NULL) = (payload IS NOT NULL)),
+        CHECK ((payload IS NULL) = (encoding IS NULL))
+    ) STRICT;
+    CREATE UNIQUE INDEX messages_by_key ON messages (workflow_id, idempotency_key)
+        WHERE idempotency_key IS NOT NULL;
+    CREATE INDEX messages_unread ON messages (workflow_id, topic, seq)
+        WHERE taken_at_ms IS NULL;
+
+    CREATE TABLE waits (
+        workflow_id TEXT    NOT NULL REFERENCES workflows (id) ON DELETE CASCADE,
+        branch      TEXT    NOT NULL,
+        idx         INTEGER NOT NULL CHECK (idx >= 0),
+        name        TEXT    NOT NULL,
+        topic       TEXT,
+        deadline_ms INTEGER,
+        PRIMARY KEY (workflow_id, branch, idx)
+    ) STRICT, WITHOUT ROWID;
+
+    ALTER TABLE workflows ADD COLUMN waiting INTEGER NOT NULL DEFAULT 0
+        CHECK (waiting IN (0, 1));
+    DROP INDEX workflows_free;
+    CREATE INDEX workflows_free ON workflows (created_at_ms, id)
+        WHERE status = 'pending' AND lease_owner IS NULL AND wake_at_ms IS NULL
+          AND waiting = 0;
+    "#,
+    // v7: runs started by other runs, and waiting for a run to end (G13,
+    // DECISIONS D141 to D143). A wait has either a topic or a target.
+    r#"
+    ALTER TABLE workflows ADD COLUMN parent_id TEXT
+        REFERENCES workflows (id) ON DELETE SET NULL;
+    CREATE INDEX workflows_by_parent ON workflows (parent_id)
+        WHERE parent_id IS NOT NULL;
+    ALTER TABLE waits ADD COLUMN target_id TEXT;
+    CREATE INDEX waits_by_target ON waits (target_id)
+        WHERE target_id IS NOT NULL;
+    "#,
+    // v8: queues with limits (G12, DECISIONS D144 to D146).
+    //
+    // Runs in a queue get indexes of their own, and leave the ones for free
+    // and woken runs: otherwise a full queue with many runs in it would have
+    // to be read past on every poll. `workflows_leased` keeps all runs, since
+    // taking over an abandoned run needs no free slot.
+    r#"
+    CREATE TABLE queues (
+        name           TEXT PRIMARY KEY,
+        max_running    INTEGER CHECK (max_running >= 1),
+        rate_limit     INTEGER CHECK (rate_limit >= 1),
+        rate_period_ms INTEGER CHECK (rate_period_ms >= 1),
+        CHECK ((rate_limit IS NULL) = (rate_period_ms IS NULL))
+    ) STRICT, WITHOUT ROWID;
+
+    ALTER TABLE workflows ADD COLUMN queue TEXT REFERENCES queues (name);
+    ALTER TABLE workflows ADD COLUMN first_claimed_at_ms INTEGER;
+
+    DROP INDEX workflows_free;
+    CREATE INDEX workflows_free ON workflows (created_at_ms, id)
+        WHERE status = 'pending' AND lease_owner IS NULL AND wake_at_ms IS NULL
+          AND waiting = 0 AND queue IS NULL;
+    DROP INDEX workflows_waking;
+    CREATE INDEX workflows_waking ON workflows (wake_at_ms)
+        WHERE status = 'pending' AND wake_at_ms IS NOT NULL AND queue IS NULL;
+
+    CREATE INDEX workflows_queue_new ON workflows (queue, created_at_ms, id)
+        WHERE status = 'pending' AND lease_owner IS NULL AND wake_at_ms IS NULL
+          AND waiting = 0 AND first_claimed_at_ms IS NULL AND queue IS NOT NULL;
+    CREATE INDEX workflows_queue_resumed ON workflows (queue, created_at_ms, id)
+        WHERE status = 'pending' AND lease_owner IS NULL AND wake_at_ms IS NULL
+          AND waiting = 0 AND first_claimed_at_ms IS NOT NULL AND queue IS NOT NULL;
+    CREATE INDEX workflows_queue_waking ON workflows (queue, wake_at_ms)
+        WHERE status = 'pending' AND wake_at_ms IS NOT NULL AND queue IS NOT NULL;
+    CREATE INDEX workflows_queue_running ON workflows (queue)
+        WHERE status = 'pending' AND lease_owner IS NOT NULL AND queue IS NOT NULL;
+    CREATE INDEX workflows_queue_starts ON workflows (queue, first_claimed_at_ms)
+        WHERE first_claimed_at_ms IS NOT NULL AND queue IS NOT NULL;
+    "#,
 ];
 
 /// Check ownership and bring the schema up to [`SCHEMA_VERSION`].
@@ -340,7 +436,19 @@ mod tests {
             row("SELECT CAST(count(*) AS TEXT) FROM steps WHERE fingerprint IS NULL"),
             "2"
         );
-        assert_eq!(tables(&conn), ["step_failures", "steps", "workflows"]);
+        // v6: nobody was waiting for a message yet.
+        assert_eq!(row("SELECT CAST(sum(waiting) AS TEXT) FROM workflows"), "0");
+        assert_eq!(
+            tables(&conn),
+            [
+                "messages",
+                "queues",
+                "step_failures",
+                "steps",
+                "waits",
+                "workflows"
+            ]
+        );
         conn.execute("DELETE FROM workflows", [])
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(row("SELECT CAST(count(*) AS TEXT) FROM steps"), "0");

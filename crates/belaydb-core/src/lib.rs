@@ -13,11 +13,16 @@ pub mod rng;
 mod types;
 
 pub use clock::{Clock, ManualClock, SystemClock};
-pub use engine::{Engine, EngineConfig, RECOVERY_LIMIT_ENCODING, SLEEP_ENCODING};
+pub use engine::{
+    CANCELLED_ENCODING, CHILD_CONFLICT_ENCODING, CHILD_ENCODING, ChildStart, Engine, EngineConfig,
+    NOT_FOUND_ENCODING, QueueInfo, QueueLimits, RECOVERY_LIMIT_ENCODING, RateLimit, SEND_ENCODING,
+    SLEEP_ENCODING, TIMEOUT_ENCODING, UNDELIVERABLE_ENCODING,
+};
 pub use error::{EngineError, EngineResult};
 pub use rng::{RandomSource, SplitMix64};
 pub use types::{
-    Claimed, FailOutcome, Lease, MAX_FINGERPRINT_LEN, MAX_ID_LEN, Outcome, Payload, RetryPolicy,
-    RetryingStep, RunDetails, RunFilter, RunState, SleepOutcome, StartOutcome, StepCall, StepPos,
-    StepRecord, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus, step_idempotency_key,
+    Claimed, FailOutcome, Lease, MAX_FINGERPRINT_LEN, MAX_ID_LEN, Outcome, ParkOutcome, Payload,
+    RetryPolicy, RetryingStep, RunDetails, RunFilter, RunState, SendOutcome, SleepOutcome,
+    StartOutcome, StepCall, StepPos, StepRecord, WaitOutcome, WaitingStep, WorkerId, WorkflowId,
+    WorkflowInfo, WorkflowStatus, step_idempotency_key,
 };

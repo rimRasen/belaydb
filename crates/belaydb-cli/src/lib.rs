@@ -332,6 +332,7 @@ fn write_list(out: &mut dyn Write, runs: &[WorkflowInfo]) -> io::Result<()> {
 fn situation(run: &WorkflowInfo) -> String {
     match (run.state, run.wake_at_ms, &run.lease_owner) {
         (RunState::Sleeping, Some(at), _) => format!("until {}", utc(at)),
+        (RunState::Waiting, Some(at), _) => format!("at most until {}", utc(at)),
         (RunState::Running, _, Some(owner)) => format!("on {owner}"),
         (RunState::Ready, ..) if run.recoveries > 0 => {
             format!("lost its worker {} times in a row", run.recoveries)

@@ -163,6 +163,9 @@ pub enum RunState {
     Running,
     /// Suspended until a deadline: a durable sleep or a retry delay.
     Sleeping,
+    /// Suspended until a message arrives or another run ends (or a deadline
+    /// passes).
+    Waiting,
     /// Finished with an output.
     Completed,
     /// Finished with an error.
@@ -173,10 +176,11 @@ pub enum RunState {
 
 impl RunState {
     /// Every state, in the order of a run's life.
-    pub const ALL: [RunState; 6] = [
+    pub const ALL: [RunState; 7] = [
         RunState::Ready,
         RunState::Running,
         RunState::Sleeping,
+        RunState::Waiting,
         RunState::Completed,
         RunState::Failed,
         RunState::Cancelled,
@@ -188,6 +192,7 @@ impl RunState {
             RunState::Ready => "ready",
             RunState::Running => "running",
             RunState::Sleeping => "sleeping",
+            RunState::Waiting => "waiting",
             RunState::Completed => "completed",
             RunState::Failed => "failed",
             RunState::Cancelled => "cancelled",
@@ -333,6 +338,10 @@ pub struct WorkflowInfo {
     pub created_at_ms: u64,
     /// Last change, ms since epoch.
     pub updated_at_ms: u64,
+    /// Queue it was started in, if any.
+    pub queue: Option<String>,
+    /// The run that started it as a child, if any.
+    pub parent_id: Option<WorkflowId>,
 }
 
 /// Which runs [`crate::Engine::list_runs`] returns.
@@ -376,6 +385,17 @@ pub struct RetryingStep {
     pub failed_at_ms: u64,
 }
 
+/// A step that waits for a message or for another run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WaitingStep {
+    /// Where in the run it was called.
+    pub pos: StepPos,
+    /// Step name.
+    pub name: String,
+    /// When it gives up, ms since epoch. `None`: never.
+    pub deadline_ms: Option<u64>,
+}
+
 /// Everything stored about one run, read in one snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunDetails {
@@ -387,6 +407,10 @@ pub struct RunDetails {
     pub steps: Vec<StepRecord>,
     /// Steps waiting for a retry, ordered by position.
     pub retrying: Vec<RetryingStep>,
+    /// Steps waiting for a message or another run, ordered by position.
+    pub waiting: Vec<WaitingStep>,
+    /// Messages nobody has taken yet: topic and count, ordered by topic.
+    pub unread: Vec<(String, u64)>,
 }
 
 /// How a failing step is retried (M4). Delays grow exponentially:
@@ -456,6 +480,41 @@ pub enum SleepOutcome {
         /// Wall-clock deadline, ms since the Unix epoch.
         wake_at_ms: u64,
     },
+}
+
+/// Result of [`crate::Engine::send`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendOutcome {
+    /// The message was stored.
+    Sent,
+    /// A message with this idempotency key was already sent to the run;
+    /// nothing was changed.
+    Duplicate,
+}
+
+/// Result of a step that may have to wait, such as [`crate::Engine::recv`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitOutcome {
+    /// The step is over, and this is its recorded outcome.
+    Done(Outcome),
+    /// Nothing yet. The caller still holds the lease.
+    Waiting {
+        /// When the wait ends without a result, ms since the Unix epoch.
+        deadline_ms: Option<u64>,
+    },
+}
+
+/// Result of [`crate::Engine::park`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParkOutcome {
+    /// The run is suspended and its lease was given back: the worker must stop
+    /// executing it.
+    Parked {
+        /// Earliest deadline of the waiting steps, if any has one.
+        wake_at_ms: Option<u64>,
+    },
+    /// One of the steps is over by now: ask them again. The lease is kept.
+    Ready,
 }
 
 /// Result of [`crate::Engine::fail_step`].

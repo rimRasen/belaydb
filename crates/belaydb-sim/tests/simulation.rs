@@ -3,10 +3,22 @@
 
 #![allow(clippy::unwrap_used, missing_docs)]
 
+use belaydb_sim::flows;
 use belaydb_sim::workload::{self, WorkloadConfig};
 
 fn env_u64(name: &str) -> Option<u64> {
     std::env::var(name).ok().and_then(|v| v.parse().ok())
+}
+
+fn seeds() -> Vec<u64> {
+    match env_u64("SIM_SEED") {
+        Some(s) => vec![s],
+        None => {
+            let first = env_u64("SIM_FIRST_SEED").unwrap_or(1);
+            let count = env_u64("SIM_SEEDS").unwrap_or(40);
+            (first..first + count).collect()
+        }
+    }
 }
 
 /// G3, G6, G7, G8, G10, retry budgets and liveness under random worker
@@ -14,16 +26,8 @@ fn env_u64(name: &str) -> Option<u64> {
 /// durable sleeps and flaky steps with retries.
 #[test]
 fn g3_g6_g7_g8_g10_hold_across_seeds() {
-    let seeds: Vec<u64> = match env_u64("SIM_SEED") {
-        Some(s) => vec![s],
-        None => {
-            let first = env_u64("SIM_FIRST_SEED").unwrap_or(1);
-            let count = env_u64("SIM_SEEDS").unwrap_or(40);
-            (first..first + count).collect()
-        }
-    };
     let mut totals = workload::Report::default();
-    for seed in seeds {
+    for seed in seeds() {
         match workload::run(seed, WorkloadConfig::default()) {
             Ok(r) => totals.add(&r),
             Err(v) => panic!("{v}"),
@@ -54,4 +58,23 @@ fn same_seed_same_trace() {
     assert_eq!(a, b);
     let c = workload::run(8, WorkloadConfig::default()).unwrap();
     assert_ne!(a.trace_hash, c.trace_hash);
+}
+
+/// Messages, children and queues: every engine call gives exactly the result
+/// that the in-memory reference predicts, no run gets stuck, and no message
+/// is lost or taken twice.
+#[test]
+fn g6_g8_g9_g12_g13_match_the_reference() {
+    let mut totals = std::collections::BTreeMap::new();
+    for seed in seeds() {
+        let report = flows::run(seed).unwrap_or_else(|v| panic!("{v}"));
+        for (name, n) in report.counters() {
+            *totals.entry(name).or_insert(0) += n;
+        }
+    }
+    println!("flow totals: {totals:?}");
+    if env_u64("SIM_SEED").is_none() {
+        assert!(totals.values().all(|n| *n > 0), "{totals:?}");
+    }
+    assert_eq!(flows::run(7).unwrap(), flows::run(7).unwrap());
 }

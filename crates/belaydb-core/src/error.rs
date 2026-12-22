@@ -99,6 +99,10 @@ pub enum EngineError {
         limit: usize,
     },
 
+    /// No queue with this name: create it first ([`crate::Engine::set_queue`]).
+    #[error("queue {0:?} does not exist")]
+    QueueNotFound(String),
+
     /// An argument was invalid (empty ID, too long, ...).
     #[error("invalid argument: {0}")]
     InvalidArgument(String),

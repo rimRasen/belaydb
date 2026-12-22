@@ -33,3 +33,9 @@ Index and rules: [`DECISIONS.md`](../DECISIONS.md).
 **D146. The rate limit counts first starts in a sliding window** (at most N runs of the queue claimed for the first time within any period P). Resuming a run isn't a new start. A clock that jumps back can only delay starts.
 
 **D147. Not in M8:** events (values published by a run), priorities, workers bound to one queue. None is needed for G9, G12 or G13.
+
+**D148. One new simulator for all of M8, with an exact reference, instead of extending the model test and the old simulator.** The risky bugs are in how sleeping, waiting, children and queues interact, so they must be tested together. The reference predicts every engine call exactly, including which runs a `claim` returns and what `next_wake_at` says. The model test and the old simulator stay as they are for steps, retries and sleeps.
+
+**D149. A step that waits passes its position to `park`.** The engine could look at all recorded waits of the run instead. But a wait whose branch the code no longer calls would then keep the run awake, or wake it in a loop.
+
+**D150. `next_wake_at` ignores the deadlines of a queue without a free slot.** Such a run is due but can't be claimed, and a worker that sleeps "until the deadline" would poll without a pause.

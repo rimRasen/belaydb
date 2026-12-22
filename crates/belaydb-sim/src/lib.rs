@@ -5,6 +5,7 @@
 //! writes on a simulated power cut, and a history checker for the guarantees
 //! in `spec/guarantees.md`. Every failure must print the seed that reproduces it.
 
+pub mod flows;
 pub mod workload;
 
 use belaydb_core::{ManualClock, SplitMix64};
