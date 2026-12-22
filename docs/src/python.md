@@ -67,6 +67,7 @@ app.run_worker()                          # runs forever; see "Workers" below
 
 `payments` and `email` stand for your own code. Runnable versions are in
 `sdk/python/examples/`: `quickstart.py` (kill it and start it again),
+`durable_agent.py` ([an AI agent that survives crashes](agents.md)),
 `order_flow.py` (steps, retry, sleep) and
 `async_agent.py` (an async workflow with a timed-out tool call).
 

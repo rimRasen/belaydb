@@ -28,3 +28,10 @@
 - An error inside telemetry never fails a run.
 - The span of a transaction step ends after the commit, because a commit can fail (a deferred constraint) and is part of the step's time. For other steps it covers the function only.
 - The tests use the 2.x line of OpenTelemetry's JavaScript SDK with API 1.9: 3.x needs Node 22.15, and belaydb supports 22.13.
+
+**D196. The agent example (M11): `durable_agent.py` and the page `agents.md`.** The audience of the launch is people who build agents, so the example is the loop they know, with real process kills in its test.
+- A scripted model is the default: anyone can try it without a key, and it behaves the same each time, so every stage can be killed in a test. `--claude` runs the same loop with Anthropic's SDK. That path is tested against a local stand-in for the API; it was never run against the real one, and the page says so.
+- The loop calls the Messages API itself instead of using the SDK's tool runner or a hosted agent, because each model call and each tool call must be a step of its own.
+- The refund is an ordinary step with an idempotency key, not a transaction step: most tools act on other services, and there the key is what helps.
+- `ask_model` has no retry policy: the SDK already retries, and retrying a refusal only costs money. A failed run can be continued with `handle.retry()`.
+- Rejected: replacing `async_agent.py` (it shows step timeouts in async code); an example for an agent framework (each has its own way to save state; later, on request).

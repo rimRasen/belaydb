@@ -68,7 +68,7 @@ jobs:
         with:
           name: wheel-${{ inputs.os }}
           path: sdk/python/dist
-      - run: python -m pip install pytest opentelemetry-sdk dist/*.whl
+      - run: python -m pip install pytest opentelemetry-sdk anthropic dist/*.whl
       # Run from a directory where python/belaydb/ is not importable, so the
       # tests can only see the installed wheel.
       - run: python -m pytest -v

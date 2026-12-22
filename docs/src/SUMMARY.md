@@ -4,6 +4,7 @@
 
 - [Python quickstart](python.md)
 - [TypeScript guide](typescript.md)
+- [An AI agent that survives crashes](agents.md)
 - [Messages, child workflows, queues](messaging.md)
 - [Your own tables: transaction steps](transactions.md)
 - [Deleting old runs](retention.md)
