@@ -8,8 +8,10 @@ continues where it was.
 from __future__ import annotations
 
 import importlib.util
+import json
 import shutil
-import sqlite3
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -29,19 +31,25 @@ def db(tmp_path):
     return path
 
 
+READ = """
+import json, sqlite3, sys
+con = sqlite3.connect(sys.argv[1])
+print(json.dumps([[str(x) for x in r] for r in con.execute(sys.argv[2])]))
+"""
+
+
 def rows(db, sql):
-    con = sqlite3.connect(db)
-    try:
-        return con.execute(sql).fetchall()
-    finally:
-        con.close()
+    """Read in a process of its own. Opened here, Python's copy of SQLite would
+    delete the engine's write-ahead log on Linux and macOS (assumption A7)."""
+    out = subprocess.run([sys.executable, "-c", READ, str(db), sql], capture_output=True, check=True)
+    return [tuple(r) for r in json.loads(out.stdout)]
 
 
 STEPS = "SELECT workflow_id, branch, idx, name, outcome, payload FROM steps ORDER BY 1, 2, 3"
 
 
 def test_every_run_of_0_1_0_continues(db):
-    assert rows(db, "PRAGMA user_version") == [(5,)]
+    assert rows(db, "PRAGMA user_version") == [("5",)]
     before = rows(db, STEPS)
     assert len(before) >= 7
 

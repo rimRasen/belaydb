@@ -295,6 +295,13 @@ lose the last committed steps on power loss (not on a process crash); opening
 an `App` with it emits a `belaydb.DurabilityWarning`. Databases on network
 file systems are refused with `belaydb.StorageError`.
 
+**Don't open the database with Python's `sqlite3` module in a process that
+uses belaydb** (Linux and macOS; also not through SQLAlchemy, pandas and the
+like). Even a single read makes belaydb lose what it saves afterwards if the
+process then crashes. belaydb doesn't notice this yet. Use the `belaydb`
+command or a separate process to look into the file, and keep your own tables
+in another file.
+
 ## Errors
 
 Every public error derives from `belaydb.BelayError`: `StorageError`,
