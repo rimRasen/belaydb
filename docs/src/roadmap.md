@@ -19,7 +19,7 @@ plan uses exit criteria, not dates. Current state is tracked in
 | M8 | [Messaging, queues, child workflows](messaging.md) | G9 tested; queue limits | Done, not released yet |
 | – | [Transactional steps](transactions.md) (G5) | G5 tested under crashes and power loss | Done, not released yet |
 | M9 | [TypeScript SDK](typescript.md) | napi-rs prebuilt binaries, npm | Built, not on npm yet |
-| M10 | Observability + GC | OpenTelemetry, retention | Planned |
+| M10 | Observability + GC | OpenTelemetry, [retention](retention.md) | Retention done, not released yet |
 | M11 | v0.2 release + launch | Blog posts and launch announcements | Planned |
 | M12 | Versioning, cron, Litestream, report v1 | v0.3 | Planned |
 

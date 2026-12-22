@@ -15,8 +15,9 @@ mod types;
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use engine::{
     CANCELLED_ENCODING, CHILD_CONFLICT_ENCODING, CHILD_ENCODING, ChildStart, Engine, EngineConfig,
-    NOT_FOUND_ENCODING, QueueInfo, QueueLimits, RECOVERY_LIMIT_ENCODING, RateLimit, SEND_ENCODING,
-    SLEEP_ENCODING, StepTransaction, TIMEOUT_ENCODING, UNDELIVERABLE_ENCODING,
+    NOT_FOUND_ENCODING, PruneFilter, Pruned, QueueInfo, QueueLimits, RECOVERY_LIMIT_ENCODING,
+    RateLimit, SEND_ENCODING, SLEEP_ENCODING, StepTransaction, TIMEOUT_ENCODING,
+    UNDELIVERABLE_ENCODING,
 };
 pub use error::{EngineError, EngineResult};
 pub use rng::{RandomSource, SplitMix64};

@@ -117,10 +117,14 @@ class App:
         max_recoveries: int = 20,
         max_payload_bytes: int = 2 * 1024 * 1024,
         transaction_timeout: float = 4.0,
+        retention: float | None = None,
     ) -> None:
         lease_seconds = _check_seconds("lease_seconds", lease_seconds)
         self.lease_seconds = lease_seconds
         self._lease_ms = max(1, round(lease_seconds * 1000))
+        self._retention_ms = (
+            None if retention is None else seconds_to_ms(_check_seconds("retention", retention))
+        )
         self._engine_obj: _native.Engine | None = _native.Engine(
             os.fspath(path),
             lease_ms=self._lease_ms,
@@ -136,6 +140,9 @@ class App:
         )
         self._pid = os.getpid()
         self._lock = threading.Lock()
+        # Workers running now, and the engine that the last of them closes.
+        self._workers = 0
+        self._closing: _native.Engine | None = None
         self._workflows: dict[str, WorkflowDef] = {}
         # Workflow names this App does not define, and their run ids, seen
         # by its workers (API.md section 6: released, never executed here).
@@ -161,12 +168,34 @@ class App:
         return engine
 
     def close(self) -> None:
-        """Close the engine. Further use of this App raises BelayError."""
-        # The native Engine has no close(); dropping the last reference frees
-        # it (and its SQLite connections). Handles and workers reach the
-        # engine only through this App, so this is the last reference unless
-        # a worker is still running.
-        self._engine_obj = None
+        """Close the file. Further use of this App raises BelayError.
+
+        While a worker is still running, the file stays open until it ends.
+        """
+        with self._lock:
+            engine, self._engine_obj = self._engine_obj, None
+            if engine is None:
+                return
+            if self._workers:
+                self._closing = engine
+                return
+        # Not left to the garbage collector: finished runs and tracebacks can
+        # refer to the engine for a long time.
+        engine.close()
+
+    def _worker_started(self) -> _native.Engine:
+        with self._lock:
+            engine = self._engine  # raises BelayError if the App is closed
+            self._workers += 1
+            return engine
+
+    def _worker_ended(self) -> None:
+        with self._lock:
+            self._workers -= 1
+            if self._workers or self._closing is None:
+                return
+            engine, self._closing = self._closing, None
+        engine.close()
 
     def __enter__(self) -> App:
         return self
@@ -422,6 +451,24 @@ class App:
                 max(1, seconds_to_ms(_check_seconds("rate period", seconds))),
             )
         self._engine.set_queue(name, max_running, limit)
+
+    def prune(self, *, older_than: float, failed: bool = False) -> int:
+        """Delete runs that finished at least `older_than` seconds ago.
+
+        Returns how many. This can't be undone (API.md section 16).
+        """
+        _refuse_in_workflow("app.prune", "it would delete again on every replay")
+        if older_than != 0:
+            older_than = _check_seconds("older_than", older_than)
+        elif isinstance(older_than, bool):
+            raise TypeError("older_than must be a number of seconds")
+        if not isinstance(failed, bool):
+            raise TypeError("failed must be a bool")
+        deleted, more = 0, True
+        while more:
+            runs, more = self._engine.prune(seconds_to_ms(older_than), failed)
+            deleted += runs
+        return deleted
 
     # --- workers
 

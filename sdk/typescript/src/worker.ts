@@ -30,6 +30,8 @@ export interface WorkerOptions {
 // Shortest wait, so that a due run that can't be claimed yet doesn't make the
 // loop spin.
 const MIN_WAIT_MS = 5;
+// How often a worker looks for old runs, with the option `retentionMs`.
+const PRUNE_INTERVAL_MS = 60_000;
 // How long a stopping worker waits for steps whose run was dropped.
 const LEFTOVERS_MS = 5000;
 
@@ -48,6 +50,8 @@ export class Worker {
   #stopped = false;
   #wake: () => void = () => {};
   #changed = false;
+  // When to look for old runs next, in real time.
+  #pruneAt: number;
 
   constructor(app: App, core: Core, log: Logger, options: WorkerOptions) {
     this.#app = app;
@@ -56,6 +60,7 @@ export class Worker {
     this.#concurrency = checkCount("concurrency", options.concurrency ?? 10);
     this.#pollMs = checkMs("pollIntervalMs", options.pollIntervalMs ?? 1000, 1);
     this.#untilIdle = options.untilIdle ?? false;
+    this.#pruneAt = app.retentionMs === undefined ? Infinity : 0;
   }
 
   /** Running steps finish; nothing new is started. */
@@ -84,6 +89,7 @@ export class Worker {
   async #loop(): Promise<void> {
     while (!this.#stopped) {
       this.#changed = false;
+      await this.#prune();
       const free = this.#concurrency - this.#running.size;
       const executing = this.#running.size;
       if (free > 0) {
@@ -108,13 +114,34 @@ export class Worker {
         continue;
       }
       if (this.#untilIdle && executing === 0) {
-        if (wake === null || wake > now) return;
+        if (wake === null || wake > now) {
+          if (performance.now() < this.#pruneAt) return;
+          continue; // old runs are left to delete
+        }
         await this.#wait(MIN_WAIT_MS); // due, but not claimable yet
         continue;
       }
       const due = wake === null ? this.#pollMs : Math.min(this.#pollMs, wake - now);
       await this.#wait(Math.max(due, MIN_WAIT_MS));
     }
+  }
+
+  /** Delete one batch of old runs, if it is time for that (D191). */
+  async #prune(): Promise<void> {
+    const { retentionMs } = this.#app;
+    if (retentionMs === undefined || performance.now() < this.#pruneAt) return;
+    let more = false;
+    try {
+      const pruned = await this.#core.call((engine) => engine.prune(retentionMs, false));
+      const { runs } = pruned;
+      more = pruned.more;
+      if (runs > 0) this.#emit("info", "runs_pruned", `deleted ${runs} old runs`, { runs });
+    } catch (error) {
+      if (!(error instanceof StorageError) || error instanceof DatabaseReplacedError) throw error;
+      const message = `deleting old runs failed (${error.message}); trying again later`;
+      this.#emit("warn", "prune_failed", message, { error: error.message });
+    }
+    this.#pruneAt = performance.now() + (more ? 0 : PRUNE_INTERVAL_MS);
   }
 
   /** Undefined after a storage error that may pass. */
@@ -132,8 +159,9 @@ export class Worker {
   /** In real time, also with a ManualClock. */
   #wait(ms: number): Promise<void> {
     if (this.#stopped || this.#changed) return Promise.resolve();
+    const pruneIn = Math.max(this.#pruneAt - performance.now(), MIN_WAIT_MS);
     return new Promise((resolve) => {
-      const timer = setTimeout(done, ms);
+      const timer = setTimeout(done, Math.min(ms, pruneIn));
       function done(): void {
         clearTimeout(timer);
         resolve();
@@ -187,7 +215,8 @@ export class Worker {
     try {
       await this.#core.call((engine) => engine.release(lease));
     } catch (error) {
-      if (error instanceof LeaseLostError) return; // it is somebody else's already
+      // It is somebody else's already.
+      if (error instanceof LeaseLostError || error instanceof NotFoundError) return;
       const { workflowId, name, attempt } = lease;
       const errorType = failureOf(error).type;
       const message = `could not release run ${workflowId} (${errorType})`;

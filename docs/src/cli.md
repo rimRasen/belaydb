@@ -22,6 +22,7 @@ order-1   order     sleeping  2026-12-21 21:19:05Z  until 2026-12-21 21:19:55Z
 | `belaydb cancel DB RUN...` | Cancels runs that have not finished, and their unfinished children. A worker executing one stops at its next step |
 | `belaydb retry DB RUN...` | Puts failed runs back in the queue |
 | `belaydb retry DB --all` | The same for every run that is failed now; `--name` limits it to one workflow |
+| `belaydb prune DB --older-than 30d` | [Deletes](retention.md) completed and cancelled runs that finished longer ago; `--failed` failed ones, too; `--dry-run` only counts them |
 
 Every command takes `--json`.
 

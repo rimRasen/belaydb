@@ -21,7 +21,7 @@ file cannot both run it: the second waits, then sees the new version and does
 nothing. A file written by a newer engine is refused (`SchemaTooNew`), never
 "downgraded". Released migrations are never edited; changes are appended.
 
-**Current schema, v8** (all tables `STRICT`, so SQLite enforces column types):
+**Current schema, v9** (all tables `STRICT`, so SQLite enforces column types):
 
 `workflows`: one row per run.
 
@@ -109,8 +109,14 @@ first start), so that a poll reads a few rows per queue, however many runs wait
 in it. The indexes `workflows_free` and `workflows_waking` hold only runs
 outside queues.
 
+**Deleting runs** (v9). Deleting a row of `workflows` deletes everything that
+belongs to the run (`ON DELETE CASCADE`). Three indexes make it cheap to find
+what may go: `belaydb_workflows_finished` (finished runs without a parent, by
+their end), `belaydb_steps_child` (which runs have a run as their child) and
+`belaydb_messages_by_run`.
+
 **History of versions.** v2 added `step_failures`; v3 added `branch`; v4 moved
 deadlines from a separate `timers` table to `workflows.wake_at_ms`, added
 `recoveries`, and replaced one general index by the three above; v5 added
 `steps.fingerprint`; v6 added `messages`, `waits` and `waiting`; v7 children;
-v8 queues. 0.1.0 has v5.
+v8 queues; v9 the three indexes for deleting runs. 0.1.0 has v5.

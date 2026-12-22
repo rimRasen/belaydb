@@ -17,6 +17,7 @@ import asyncio
 import concurrent.futures
 import contextvars
 import logging
+import math
 import threading
 import time
 from typing import TYPE_CHECKING, Any
@@ -49,6 +50,8 @@ if TYPE_CHECKING:
 
 # Shortest idle wait, so a due-but-unclaimable run cannot make the loop spin.
 _MIN_WAIT = 0.005
+# How often a worker looks for old runs, with the App option `retention`.
+_PRUNE_INTERVAL = 60.0
 # Longest uninterrupted wait while a `stop` event is being watched.
 _STOP_POLL = 0.05
 
@@ -203,10 +206,19 @@ class Worker:
         # executed here.
         self._skip_ids: set[str] = app._skip_ids
         self._skip_names: set[str] = app._skip_names
+        # When to look for old runs next, in real time. Never without `retention`.
+        self._prune_at = math.inf if app._retention_ms is None else 0.0
 
     # ------------------------------------------------------------------ main
 
     def run(self) -> None:
+        self.app._worker_started()
+        try:
+            self._run()
+        finally:
+            self.app._worker_ended()
+
+    def _run(self) -> None:
         self._emit(logging.INFO, "worker_started", "worker %s started", self.worker_id)
         self._renewer = threading.Thread(
             target=self._renew_loop, name=f"belaydb-renew-{self.worker_id[:8]}", daemon=True
@@ -227,6 +239,7 @@ class Worker:
     def _main_loop(self) -> None:
         while not self._stopped():
             self._changed.clear()
+            self._prune()
             with self._lock:
                 free = self.concurrency - len(self._running)
                 executing = len(self._running)
@@ -297,7 +310,9 @@ class Worker:
                 continue
             if self.until_idle and executing == 0:
                 if wake is None or wake > now:
-                    return
+                    if time.monotonic() < self._prune_at:
+                        return
+                    continue  # old runs are left to delete
                 # A deadline is due but nothing was claimable yet: look again soon.
                 self._wait(_MIN_WAIT)
                 continue
@@ -306,7 +321,30 @@ class Worker:
                 timeout = min(timeout, max(0.0, (wake - now) / 1000.0))
             self._wait(max(timeout, _MIN_WAIT))
 
+    def _prune(self) -> None:
+        """Delete one batch of old runs, if it is time for that (D191)."""
+        retention_ms = self.app._retention_ms
+        if retention_ms is None or time.monotonic() < self._prune_at:
+            return
+        more = False
+        try:
+            runs, more = self.engine.prune(retention_ms, False)
+            if runs:
+                self._emit(logging.INFO, "runs_pruned", "deleted %s old runs", runs, runs=runs)
+        except DatabaseReplacedError:
+            raise
+        except StorageError as e:
+            self._emit(
+                logging.WARNING,
+                "prune_failed",
+                "deleting old runs failed (%s); trying again later",
+                e,
+                error=str(e),
+            )
+        self._prune_at = time.monotonic() + (0.0 if more else _PRUNE_INTERVAL)
+
     def _wait(self, timeout: float) -> None:
+        timeout = min(timeout, max(self._prune_at - time.monotonic(), _MIN_WAIT))
         # Real time: with a ManualClock, engine time and real time differ,
         # but waiting is always in real time (API.md section 9).
         if self.stop is not None:
@@ -362,6 +400,8 @@ class Worker:
     def _give_back(self, lease: Any) -> None:
         try:
             self.engine.release(lease)
+        except (LeaseLostError, NotFoundError):
+            pass  # it is somebody else's already
         except BelayError as e:
             emit(
                 logging.WARNING,

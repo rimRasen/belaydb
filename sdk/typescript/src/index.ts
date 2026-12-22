@@ -4,6 +4,7 @@ import { native } from "./native.ts";
 export { App, WorkflowHandle } from "./app.ts";
 export type {
   AppOptions,
+  PruneOptions,
   QueueOptions,
   ResultOptions,
   StartOptions,

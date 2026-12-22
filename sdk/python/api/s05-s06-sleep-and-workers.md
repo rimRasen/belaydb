@@ -89,6 +89,8 @@ app.run_worker(
 | `step_retry` | INFO | `step`, `step_name`, `error_type`, `failures`, `wake_at_ms` |
 | `step_failed` (no retries left) | INFO | `step`, `step_name`, `error_type`, `failures` |
 | `lease_lost` | INFO | |
+| `runs_pruned` (section 16) | INFO | `runs` |
+| `prune_failed` | WARNING | `error` |
 | `workflow_unknown` (once per name) | WARNING | `workflow` |
 | `claim_failed` | WARNING | `error` |
 | `storage_error` | WARNING | `error` |

@@ -42,6 +42,7 @@ belaydb.App(
     max_recoveries: int = 20,
     max_payload_bytes: int = 2 * 1024 * 1024,
     transaction_timeout: float = 4.0,
+    retention: float | None = None,
 )
 ```
 
@@ -63,10 +64,13 @@ belaydb.App(
   3). At least 131,072 (128 KiB), so that errors always fit.
 - `transaction_timeout`: seconds that user code may keep a transaction open
   (section 15).
+- `retention`: workers delete completed and cancelled runs that finished more
+  than so many seconds ago (section 16). Default: nothing is deleted.
 - **Fork.** An `App` can't be used in a process forked after it was opened
   (`multiprocessing` with the `fork` method, `gunicorn --preload`): its methods
   raise `belaydb.StorageError`. Open an `App` in each process.
 - An `App` is safe to share between threads. Several `App`s (in one or
   several processes) may open the same file.
-- `app.close()` closes the engine; the `App` is also a context manager.
+- `app.close()` closes the file; the `App` is also a context manager. While a
+  worker of this App is still running, the file stays open until that ends.
   Using it after `close()` raises `belaydb.BelayError`.

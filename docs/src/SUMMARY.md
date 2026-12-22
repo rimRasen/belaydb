@@ -6,6 +6,7 @@
 - [TypeScript guide](typescript.md)
 - [Messages, child workflows, queues](messaging.md)
 - [Your own tables: transaction steps](transactions.md)
+- [Deleting old runs](retention.md)
 - [Command line](cli.md)
 - [Concepts](concepts.md)
 - [Guarantees](guarantees.md)

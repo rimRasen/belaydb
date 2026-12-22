@@ -154,7 +154,8 @@ export class Run {
   /** Handle an error of the engine. False if it is the workflow's own. */
   failed(error: unknown): boolean {
     if (this.dead) return true;
-    if (error instanceof LeaseLostError) {
+    // Not found: another worker finished the run and it was pruned since.
+    if (error instanceof LeaseLostError || error instanceof NotFoundError) {
       this.#leaseLost();
       return true;
     }

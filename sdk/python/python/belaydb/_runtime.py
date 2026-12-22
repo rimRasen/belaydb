@@ -391,7 +391,8 @@ class RunContext:
             raise self.stop_with(_Abandoned("run no longer owned by this worker"))
         try:
             return f(*args)
-        except LeaseLostError:
+        except (LeaseLostError, NotFoundError):
+            # Not found: another worker finished the run and it was pruned since.
             self.abandoned.set()
             emit(
                 logging.INFO,
@@ -416,7 +417,7 @@ class RunContext:
                 error=str(e),
             )
             raise self.stop_with(_Abandoned("storage error")) from None
-        except (NotFoundError, BelayError) as e:
+        except BelayError as e:
             emit(
                 logging.ERROR,
                 "engine_error",

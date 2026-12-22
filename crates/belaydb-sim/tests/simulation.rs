@@ -64,7 +64,7 @@ fn same_seed_same_trace() {
 /// that the in-memory reference predicts, no run gets stuck, and no message
 /// is lost or taken twice.
 #[test]
-fn g6_g8_g9_g12_g13_match_the_reference() {
+fn g6_g8_g9_g12_g13_g14_match_the_reference() {
     let mut totals = std::collections::BTreeMap::new();
     for seed in seeds() {
         let report = flows::run(seed).unwrap_or_else(|v| panic!("{v}"));

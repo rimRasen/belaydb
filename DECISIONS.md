@@ -21,7 +21,8 @@ The entries are in `decisions/`. File names start with the range of D-numbers th
 | [`D135-messages-children-queues.md`](decisions/D135-messages-children-queues.md) | D135–D159: messages, child workflows, queues (M8), schema v6 to v8; parallel sleeps; Python CI per system |
 | [`D160-second-sqlite-in-the-process.md`](decisions/D160-second-sqlite-in-the-process.md) | D160–D163: another copy of SQLite in the same process, extra locks, `WalReplaced` |
 | [`D164-transactional-steps.md`](decisions/D164-transactional-steps.md) | D164–D169: transactional steps (G5), user SQL, reserved table names, `sys.exit` in workflow code |
-| [`D170-typescript-sdk.md`](decisions/D170-typescript-sdk.md) | D170 onward: TypeScript SDK (M9): suspension, `parallel`, threads, JSON |
+| [`D170-typescript-sdk.md`](decisions/D170-typescript-sdk.md) | D170-D186: TypeScript SDK (M9): suspension, `parallel`, threads, JSON |
+| [`D187-retention-and-telemetry.md`](decisions/D187-retention-and-telemetry.md) | D187 onward: deleting finished runs, telemetry (M10) |
 
 Full logs of the parallel agents, with their own numbering:
 

@@ -149,6 +149,17 @@ millisecond before the window ends. Since parallel sleeps overlap, the programs
 also sleep in two branches at once: 400 new seeds with 2,750 such sleeps, no
 disagreement.
 
+**Deleting runs (G14).** The same simulator also prunes at random moments, with
+random ages, while workers hold runs that disappear. The reference decides for
+itself which runs may go, and afterwards the runs that are left must be the
+same. **Result (2026-12-22):** 1,000 seeds, 6,140 runs deleted, no disagreement.
+Eleven bugs were planted in the deletion, one at a time. The scenario tests
+catch all of them; one, a missing second check under the write lock, only since
+a test retries a failed run at the same moment. Of the eight that change *which*
+runs are deleted, the simulator finds five by itself. Not covered: killing a
+process or cutting the power during a deletion. It is one SQLite transaction, like the
+writes that are tested that way.
+
 ## 3. Model-based test of the engine API
 
 **Method.** A small in-memory reference model of the guarantees runs the

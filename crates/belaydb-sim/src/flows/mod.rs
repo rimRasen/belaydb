@@ -11,14 +11,15 @@
 
 mod model;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use belaydb_core::{
     ChildStart, Clock, Engine, EngineConfig, EngineError, EngineResult, Lease, ManualClock,
-    Outcome, ParkOutcome, QueueLimits, RandomSource, RateLimit, SendOutcome, SleepOutcome,
-    SplitMix64, StartOutcome, StepPos, WaitOutcome, WorkerId, WorkflowId, WorkflowStatus,
+    Outcome, ParkOutcome, PruneFilter, QueueLimits, RandomSource, RateLimit, RunFilter,
+    SendOutcome, SleepOutcome, SplitMix64, StartOutcome, StepPos, WaitOutcome, WorkerId,
+    WorkflowId, WorkflowStatus,
 };
 use belaydb_storage::{Store, StoreConfig, Synchronous};
 
@@ -69,13 +70,15 @@ pub struct Report {
     pub fenced: u64,
     /// Failed runs that were retried.
     pub retried: u64,
+    /// Runs deleted.
+    pub pruned: u64,
     /// Hash of the event trace; equal seeds must give equal hashes.
     pub trace_hash: u64,
 }
 
 impl Report {
     /// The counters, by name.
-    pub fn counters(&self) -> [(&'static str, u64); 13] {
+    pub fn counters(&self) -> [(&'static str, u64); 14] {
         [
             ("taken", self.taken),
             ("duplicates", self.duplicates),
@@ -90,6 +93,7 @@ impl Report {
             ("held_back", self.held_back),
             ("fenced", self.fenced),
             ("retried", self.retried),
+            ("pruned", self.pruned),
         ]
     }
 }
@@ -134,7 +138,8 @@ fn program(seed: u64, id: &str) -> Vec<Step> {
     for i in 0..1 + pick(5) {
         let timeout = |n: usize| (n > 0).then_some(n as u64 * 4_000);
         let nap = |n: usize| 1 + n as u64;
-        steps.push(match pick(16) {
+        // What no arm names waits for a child, if there is one.
+        steps.push(match pick(20) {
             0 => Step::Work,
             1 | 2 => Step::Sleep(1 + pick(15_000) as u64),
             3 | 4 => Step::Send {
@@ -349,6 +354,10 @@ impl Sim {
 
     /// One step of a run that worker `w` believes to hold.
     fn step(&mut self, w: usize, slot: usize) -> SimResult<()> {
+        // Lost to another worker, finished there, and deleted since.
+        if !self.model.runs.contains_key(&self.workers[w][slot].id) {
+            return self.stale_write(w, slot, 0);
+        }
         let active = &self.workers[w][slot];
         let (id, next, lease) = (active.id.clone(), active.next, active.lease.clone());
         let now = self.now();
@@ -586,7 +595,11 @@ impl Sim {
                 .complete(lease, Outcome::Ok(text("json", "stale"))),
         };
         let what = format!("stale write {kind} on {}", lease.workflow_id);
-        let lost = matches!(got, Err(EngineError::LeaseLost { .. }));
+        let lost = if self.model.runs.contains_key(lease.workflow_id.as_str()) {
+            matches!(got, Err(EngineError::LeaseLost { .. }))
+        } else {
+            matches!(got, Err(EngineError::NotFound(_)))
+        };
         self.report.fenced += 1;
         self.expect("G6", what, Ok(lost), true).map(|_| ())
     }
@@ -603,7 +616,8 @@ impl Sim {
         } else {
             (WorkflowStatus::Completed, Outcome::Ok(output))
         };
-        self.model.finish(&id, status, Some(outcome.clone()));
+        let now = self.now();
+        self.model.finish(&id, status, Some(outcome.clone()), now);
         let got = self.engine.complete(&lease, outcome);
         self.expect("G7", format!("w{w} ends {id} {status:?}"), got, ())?;
         self.drop_active(w, slot);
@@ -656,7 +670,8 @@ impl Sim {
             return Ok(());
         };
         if self.model.run(&id).status == WorkflowStatus::Pending {
-            self.report.cancelled_below += self.model.cancel(&id);
+            let now = self.now();
+            self.report.cancelled_below += self.model.cancel(&id, now);
             let got = self.engine.cancel(&wid(&id));
             self.expect("G13", format!("cancel {id}"), got, ())?;
         }
@@ -676,6 +691,36 @@ impl Sim {
         self.report.retried += 1;
         let got = self.engine.retry_failed(&wid(&id));
         self.expect("G7", format!("retry {id}"), got, ())
+    }
+
+    fn prune(&mut self) -> SimResult<()> {
+        let older_than = self.pick(8_000) as u64;
+        let failed = self.pick(2) == 0;
+        let now = self.now();
+        let gone = self.model.prune(older_than, failed, now);
+        for id in &gone {
+            self.sent.remove(id);
+        }
+        self.report.pruned += gone.len() as u64;
+        let filter = PruneFilter {
+            older_than: Duration::from_millis(older_than),
+            failed,
+        };
+        let got = self.engine.prune(&filter).map(|p| (p.runs, p.more));
+        let what = format!("prune {older_than} {failed}");
+        self.expect("G14", what, got, (gone.len() as u64, false))?;
+        let all = RunFilter {
+            state: None,
+            name: None,
+            limit: usize::MAX,
+        };
+        let left = self.engine.run_ids(&all).map(|ids| {
+            let ids = ids.iter().map(|id| id.as_str().to_owned());
+            ids.collect::<BTreeSet<_>>()
+        });
+        let want = self.model.runs.keys().cloned().collect();
+        self.expect("G14", "runs left".into(), left, want)?;
+        Ok(())
     }
 
     fn check_next_wake(&mut self) -> SimResult<()> {
@@ -743,6 +788,7 @@ impl Sim {
                 self.trace.push(format!("time -{back}"));
                 Ok(())
             }
+            92 => self.prune(),
             _ => {
                 let forward = self.pick(6_000) as u64;
                 self.clock.advance(Duration::from_millis(forward));

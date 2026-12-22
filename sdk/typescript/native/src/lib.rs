@@ -19,9 +19,9 @@ use std::time::Duration;
 
 use belaydb_core::{
     ChildStart, Clock, Engine as CoreEngine, EngineConfig, EngineError, EngineResult, FailOutcome,
-    ManualClock as CoreClock, Outcome, ParkOutcome, Payload, QueueLimits, RateLimit, RetryPolicy,
-    SendOutcome, SplitMix64, StartOutcome, StepCall, StepPos, StepTransaction, SystemClock,
-    WaitOutcome, WorkerId, WorkflowId, WorkflowStatus, step_idempotency_key,
+    ManualClock as CoreClock, Outcome, ParkOutcome, Payload, PruneFilter, QueueLimits, RateLimit,
+    RetryPolicy, SendOutcome, SplitMix64, StartOutcome, StepCall, StepPos, StepTransaction,
+    SystemClock, WaitOutcome, WorkerId, WorkflowId, WorkflowStatus, step_idempotency_key,
 };
 use belaydb_storage::rusqlite::types::Value;
 use belaydb_storage::{
@@ -143,6 +143,13 @@ impl Recorded {
             WaitOutcome::Waiting { .. } => None,
         }
     }
+}
+
+#[napi(object, object_from_js = false)]
+pub struct Pruned {
+    pub runs: f64,
+    /// There may be more to delete.
+    pub more: bool,
 }
 
 #[napi(object, object_from_js = false)]
@@ -788,6 +795,21 @@ impl Engine {
     pub fn retry_failed<'e>(&self, env: &'e Env, workflow_id: String) -> Result<Object<'e>> {
         let id = wid(&workflow_id)?;
         self.call(env, move |engine| engine.retry_failed(&id))
+    }
+
+    /// Delete one batch of old finished runs.
+    #[napi(ts_return_type = "Promise<Pruned>")]
+    pub fn prune<'e>(&self, env: &'e Env, older_than_ms: f64, failed: bool) -> Result<Object<'e>> {
+        let filter = PruneFilter {
+            older_than: ms(older_than_ms),
+            failed,
+        };
+        self.call(env, move |engine| {
+            engine.prune(&filter).map(|pruned| Pruned {
+                runs: pruned.runs as f64,
+                more: pruned.more,
+            })
+        })
     }
 
     #[napi(ts_return_type = "Promise<void>")]

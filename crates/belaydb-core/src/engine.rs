@@ -38,6 +38,7 @@ use crate::types::{
 
 mod children;
 mod messages;
+mod prune;
 mod queues;
 mod transactions;
 mod waits;
@@ -45,6 +46,7 @@ pub use children::{
     CANCELLED_ENCODING, CHILD_CONFLICT_ENCODING, CHILD_ENCODING, ChildStart, NOT_FOUND_ENCODING,
 };
 pub use messages::{SEND_ENCODING, UNDELIVERABLE_ENCODING};
+pub use prune::{PruneFilter, Pruned};
 pub use queues::{QueueInfo, QueueLimits, RateLimit};
 pub use transactions::StepTransaction;
 pub use waits::TIMEOUT_ENCODING;

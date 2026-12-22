@@ -14,10 +14,11 @@ use std::ffi::OsString;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use belaydb_core::{
     CANCELLED_ENCODING, CHILD_CONFLICT_ENCODING, CHILD_ENCODING, Clock, Engine, EngineConfig,
-    EngineError, EngineResult, NOT_FOUND_ENCODING, Outcome, Payload, QueueInfo,
+    EngineError, EngineResult, NOT_FOUND_ENCODING, Outcome, Payload, PruneFilter, QueueInfo,
     RECOVERY_LIMIT_ENCODING, RunDetails, RunFilter, RunState, SEND_ENCODING, SLEEP_ENCODING,
     SystemClock, TIMEOUT_ENCODING, UNDELIVERABLE_ENCODING, WorkflowId, WorkflowInfo,
 };
@@ -104,6 +105,21 @@ enum Command {
         #[arg(long, requires = "all", conflicts_with = "ids")]
         name: Option<String>,
     },
+    /// Delete runs that finished long ago. This can't be undone
+    Prune {
+        /// Database file
+        db: PathBuf,
+        /// Only runs that finished at least this long ago, such as 30d, 12h,
+        /// 15m or 90s
+        #[arg(long, value_name = "TIME", value_parser = duration)]
+        older_than: Duration,
+        /// Also failed runs. They can't be retried afterwards
+        #[arg(long)]
+        failed: bool,
+        /// Only count them, delete nothing
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 fn state_parser() -> impl TypedValueParser<Value = RunState> {
@@ -113,6 +129,25 @@ fn state_parser() -> impl TypedValueParser<Value = RunState> {
             .find(|state| state.as_str() == s)
             .ok_or("unknown state")
     })
+}
+
+/// A whole number and its unit. Without a unit it is refused: whoever thinks
+/// in days must not delete what is some seconds old.
+fn duration(text: &str) -> Result<Duration, String> {
+    let split = text.len() - text.chars().next_back().map_or(0, char::len_utf8);
+    let (number, unit) = text.split_at(split);
+    let unit = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 60 * 60,
+        "d" => 24 * 60 * 60,
+        _ => return Err("a number and a unit are needed: s, m, h or d, as in 30d".into()),
+    };
+    let number: u64 = number
+        .parse()
+        .map_err(|_| "it must start with a whole number, as in 30d")?;
+    let seconds = number.checked_mul(unit).ok_or("too long")?;
+    Ok(Duration::from_secs(seconds))
 }
 
 enum Failure {
@@ -276,6 +311,30 @@ fn execute(
                 each(ids, |id| engine.retry_failed(id))
             };
             return report(cli.json, "queued again:", results, out, err);
+        }
+        Command::Prune {
+            db,
+            older_than,
+            failed,
+            dry_run,
+        } => {
+            let engine = open(db, clock)?;
+            let filter = PruneFilter {
+                older_than: *older_than,
+                failed: *failed,
+            };
+            let runs = if *dry_run {
+                engine.prunable(&filter)?
+            } else {
+                engine.prune_all(&filter)?
+            };
+            if cli.json {
+                write_json(out, &json!({"runs": runs, "deleted": !dry_run}))?;
+            } else {
+                let what = if *dry_run { "would delete" } else { "deleted" };
+                let s = if runs == 1 { "" } else { "s" };
+                writeln!(out, "{what} {runs} run{s}")?;
+            }
         }
     }
     Ok(EXIT_OK)

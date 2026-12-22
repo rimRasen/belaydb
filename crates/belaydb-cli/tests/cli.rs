@@ -443,3 +443,56 @@ fn a_closed_pipe_is_not_an_error() {
     assert_eq!(run(io::ErrorKind::StorageFull), EXIT_FAILED);
     assert!(String::from_utf8(err).unwrap().contains("cannot write"));
 }
+
+/// G14: only what is old enough, only counted when asked, failed runs only on
+/// request.
+#[test]
+fn prune_deletes_old_finished_runs() {
+    let f = Fixture::new();
+    let done = f.begin("done", "flow");
+    f.engine
+        .complete(&done, Outcome::Ok(json_payload(&json!(1))))
+        .unwrap();
+    f.fail("bad", "flow");
+    f.clock.advance(Duration::from_secs(3 * 24 * 3600));
+    f.begin("busy", "flow");
+    let left = || -> Vec<String> {
+        let runs = f.json("list {db} --json");
+        let id = |r: &Value| r["id"].as_str().unwrap().to_owned();
+        runs.as_array().unwrap().iter().map(id).collect()
+    };
+
+    assert_eq!(f.run("prune {db} --older-than 4d").out, "deleted 0 runs\n");
+    let dry = f.run("prune {db} --older-than 3d --failed --dry-run");
+    assert_eq!(
+        (dry.code, dry.out.as_str()),
+        (EXIT_OK, "would delete 2 runs\n")
+    );
+    assert_eq!(left(), ["busy", "bad", "done"]);
+
+    let ran = f.run("prune {db} --older-than 72h");
+    assert_eq!(
+        (ran.out.as_str(), ran.err.as_str()),
+        ("deleted 1 run\n", "")
+    );
+    assert_eq!(left(), ["busy", "bad"]);
+    assert_eq!(
+        f.json("prune {db} --older-than 4320m --failed --json"),
+        json!({"runs": 1, "deleted": true})
+    );
+    assert_eq!(left(), ["busy"]);
+
+    // Without a unit, or without a time at all, nothing is guessed.
+    for wrong in [
+        "",
+        " --older-than 30",
+        " --older-than d",
+        " --older-than -1d",
+        " --older-than 1w",
+    ] {
+        let ran = f.run(&format!("prune {{db}}{wrong}"));
+        assert_eq!((ran.code, ran.out.as_str()), (EXIT_USAGE, ""), "{wrong}");
+    }
+    let long = f.run(&format!("prune {{db}} --older-than {}d", u64::MAX));
+    assert_eq!(long.code, EXIT_USAGE);
+}

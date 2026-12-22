@@ -41,6 +41,8 @@ export interface AppOptions {
   maxPayloadBytes?: number;
   /** Longest time a transaction may take between its statements. Default 4000. */
   transactionTimeoutMs?: number;
+  /** Workers delete completed and cancelled runs after this time. Default: never. */
+  retentionMs?: number;
   /** Default: warnings and errors go to stderr. */
   log?: Logger;
 }
@@ -68,6 +70,13 @@ export interface QueueOptions {
   rate?: { limit: number; periodMs: number };
 }
 
+export interface PruneOptions {
+  /** Only runs that finished at least this long ago. */
+  olderThanMs: number;
+  /** Also failed runs, which can't be retried afterwards. Default false. */
+  failed?: boolean;
+}
+
 export type WorkflowStatus = "pending" | "completed" | "failed" | "cancelled";
 
 export interface StepRecord {
@@ -86,12 +95,16 @@ export class App {
   readonly #log: Logger;
   readonly #workflows = new Map<string, AnyWorkflow>();
   readonly #workers = new Map<Worker, Promise<void>>();
+  /** @internal */
+  readonly retentionMs: number | undefined;
   /** @internal Runs of workflows that this App doesn't define. */
   readonly skipped = { names: new Set<string>(), runs: new Set<string>() };
 
   /** Opens the file, or creates it. */
   constructor(path: string, options: AppOptions = {}) {
-    const { synchronous = "full", clock } = options;
+    const { synchronous = "full", clock, retentionMs } = options;
+    if (retentionMs !== undefined) checkMs("retentionMs", retentionMs, 1);
+    this.retentionMs = retentionMs;
     this.#log = safely(options.log ?? defaultLogger);
     this.#core = new Core(
       checkString("path", path),
@@ -249,6 +262,20 @@ export class App {
       periodMs: checkMs("rate.periodMs", rate.periodMs, 1),
     };
     await this.#core.call((engine) => engine.setQueue(name, maxRunning, limits));
+  }
+
+  /** Delete runs that finished at least so long ago. Returns how many. This
+   * can't be undone. */
+  async prune(options: PruneOptions): Promise<number> {
+    refuseInWorkflow("app.prune", "it would delete again on every replay");
+    const olderThanMs = checkMs("olderThanMs", options?.olderThanMs);
+    const { failed = false } = options;
+    if (typeof failed !== "boolean") throw new TypeError("failed must be a boolean");
+    for (let deleted = 0; ; ) {
+      const { runs, more } = await this.#core.call((engine) => engine.prune(olderThanMs, failed));
+      deleted += runs;
+      if (!more) return deleted;
+    }
   }
 
   /** Execute runs until `signal` is aborted or the App is closed. */

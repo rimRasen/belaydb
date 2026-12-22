@@ -42,6 +42,8 @@ pub(super) struct Run {
     /// Expiry of the lease.
     lease: Option<u64>,
     first_claim: Option<u64>,
+    /// When it reached a terminal state.
+    ended: u64,
     suspended: Suspended,
     /// (topic, body), oldest first.
     pub inbox: Vec<(&'static str, String)>,
@@ -96,6 +98,7 @@ impl Model {
             attempt: 0,
             lease: None,
             first_claim: None,
+            ended: 0,
             suspended: Suspended::No,
             inbox: Vec::new(),
             keys: BTreeSet::new(),
@@ -352,8 +355,9 @@ impl Model {
         ParkOutcome::Parked { wake_at_ms }
     }
 
-    pub fn finish(&mut self, id: &str, status: WorkflowStatus, output: Option<Outcome>) {
+    pub fn finish(&mut self, id: &str, status: WorkflowStatus, output: Option<Outcome>, now: u64) {
         let run = self.run(id);
+        run.ended = now;
         run.status = status;
         run.output = output;
         run.lease = None;
@@ -369,15 +373,74 @@ impl Model {
 
     /// Cancel a pending run and its unfinished descendants. Returns how many
     /// descendants.
-    pub fn cancel(&mut self, id: &str) -> u64 {
+    pub fn cancel(&mut self, id: &str, now: u64) -> u64 {
         let children: Vec<String> = self
             .runs
             .iter()
             .filter(|(_, r)| r.pending() && r.parent.as_deref() == Some(id))
             .map(|(child, _)| child.clone())
             .collect();
-        self.finish(id, WorkflowStatus::Cancelled, None);
-        children.iter().map(|child| 1 + self.cancel(child)).sum()
+        self.finish(id, WorkflowStatus::Cancelled, None, now);
+        children
+            .iter()
+            .map(|child| 1 + self.cancel(child, now))
+            .sum()
+    }
+
+    /// Delete families that are over (G14). All are judged by the state at the
+    /// beginning. Returns the IDs of the deleted runs.
+    pub fn prune(&mut self, older_than: u64, failed: bool, now: u64) -> Vec<String> {
+        let roots = self.runs.iter().filter(|(_, r)| r.parent.is_none());
+        let gone: Vec<String> = roots
+            .map(|(root, _)| self.family(root))
+            .filter(|family| {
+                family
+                    .iter()
+                    .all(|id| self.may_go(id, family, older_than, failed, now))
+            })
+            .flatten()
+            .collect();
+        for id in &gone {
+            self.runs.remove(id);
+        }
+        gone
+    }
+
+    fn family(&self, id: &str) -> BTreeSet<String> {
+        let mut all = BTreeSet::from([id.to_owned()]);
+        for (child, run) in &self.runs {
+            if run.parent.as_deref() == Some(id) {
+                all.extend(self.family(child));
+            }
+        }
+        all
+    }
+
+    fn may_go(
+        &self,
+        id: &str,
+        family: &BTreeSet<String>,
+        older_than: u64,
+        failed: bool,
+        now: u64,
+    ) -> bool {
+        let run = &self.runs[id];
+        let over = match run.status {
+            WorkflowStatus::Pending => false,
+            WorkflowStatus::Failed => failed,
+            _ => true,
+        };
+        let counts = run.queue.is_some_and(|q| {
+            run.first_claim
+                .is_some_and(|t| self.starts(q, now).contains(&t))
+        });
+        let as_child = Outcome::Ok(text(CHILD_ENCODING, id));
+        let needed = self.runs.iter().any(|(other, r)| {
+            let can_ask = matches!(r.status, WorkflowStatus::Pending | WorkflowStatus::Failed);
+            r.waits_for(&Want::Run(id.to_owned()))
+                || can_ask && !family.contains(other) && r.steps.values().any(|o| *o == as_child)
+        });
+        over && run.ended + older_than <= now && !counts && !needed
     }
 
     pub fn retry_failed(&mut self, id: &str) {

@@ -272,6 +272,15 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX workflows_queue_starts ON workflows (queue, first_claimed_at_ms)
         WHERE first_claimed_at_ms IS NOT NULL AND queue IS NOT NULL;
     "#,
+    // v9: deleting finished runs (G14, DECISIONS D187 to D190). The first index
+    // finds them by age, the second the runs that have one as a child. Without
+    // the third, deleting a run would read all messages of all runs.
+    r#"
+    CREATE INDEX belaydb_workflows_finished ON workflows (updated_at_ms)
+        WHERE parent_id IS NULL AND status <> 'pending';
+    CREATE INDEX belaydb_steps_child ON steps (payload) WHERE encoding = 'belaydb.child';
+    CREATE INDEX belaydb_messages_by_run ON messages (workflow_id);
+    "#,
 ];
 
 /// Check ownership and bring the schema up to [`SCHEMA_VERSION`].
@@ -452,6 +461,65 @@ mod tests {
         conn.execute("DELETE FROM workflows", [])
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(row("SELECT CAST(count(*) AS TEXT) FROM steps"), "0");
+    }
+
+    /// v8 -> v9 adds only indexes, for deleting finished runs (G14): every row
+    /// stays, and each query that needs one of them uses it.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn upgrades_v8_with_the_indexes_for_pruning() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v8.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys = ON; PRAGMA application_id = {APPLICATION_ID};
+             {} PRAGMA user_version = 8;
+             INSERT INTO workflows (id, name, status, created_at_ms, updated_at_ms)
+             VALUES ('p', 'flow', 'completed', 0, 5), ('w', 'flow', 'pending', 0, 0);
+             INSERT INTO steps (workflow_id, branch, idx, name, outcome, payload, encoding,
+                                attempts, finished_at_ms)
+             VALUES ('w', '', 0, 'c', 'ok', CAST('p' AS BLOB), 'belaydb.child', 1, 1);",
+            MIGRATIONS[..8].concat()
+        ))
+        .unwrap();
+        let dump = |c: &Connection| -> Vec<String> {
+            let sql = "SELECT concat_ws('|', id, status, updated_at_ms) FROM workflows
+                 UNION ALL SELECT concat_ws('|', workflow_id, idx, hex(payload)) FROM steps";
+            let mut st = c.prepare(sql).unwrap();
+            let rows = st.query_map([], |r| r.get(0)).unwrap();
+            rows.map(Result::unwrap).collect()
+        };
+        let before = dump(&conn);
+
+        migrate(&conn, &path).unwrap();
+
+        assert_eq!(dump(&conn), before);
+        for (sql, index) in [
+            (
+                "SELECT id FROM workflows WHERE parent_id IS NULL AND status <> 'pending'
+                   AND updated_at_ms <= 9 ORDER BY updated_at_ms",
+                "belaydb_workflows_finished",
+            ),
+            (
+                "SELECT workflow_id FROM steps
+                 WHERE encoding = 'belaydb.child' AND payload = x'70'",
+                "belaydb_steps_child",
+            ),
+            (
+                "SELECT count(*) FROM messages WHERE workflow_id = 'p'",
+                "belaydb_messages_by_run",
+            ),
+        ] {
+            let mut st = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let plan: Vec<String> = st
+                .query_map([], |r| r.get(3))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            assert!(plan.iter().any(|l| l.contains(index)), "{sql}: {plan:?}");
+        }
+        conn.execute("DELETE FROM workflows", []).unwrap();
+        assert_eq!(dump(&conn), [""; 0]);
     }
 
     /// D167: users have tables in this file too. A new engine table or index

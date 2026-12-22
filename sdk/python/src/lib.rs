@@ -15,10 +15,10 @@ use std::time::Duration;
 
 use belaydb_core::{
     ChildStart, Clock, Engine as CoreEngine, EngineConfig, EngineError, FailOutcome,
-    Lease as CoreLease, ManualClock as CoreManualClock, Outcome, ParkOutcome, Payload, QueueLimits,
-    RateLimit, RetryPolicy, SendOutcome, SleepOutcome, SplitMix64, StartOutcome, StepCall, StepPos,
-    StepTransaction, SystemClock, WaitOutcome, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus,
-    step_idempotency_key,
+    Lease as CoreLease, ManualClock as CoreManualClock, Outcome, ParkOutcome, Payload, PruneFilter,
+    QueueLimits, RateLimit, RetryPolicy, SendOutcome, SleepOutcome, SplitMix64, StartOutcome,
+    StepCall, StepPos, StepTransaction, SystemClock, WaitOutcome, WorkerId, WorkflowId,
+    WorkflowInfo, WorkflowStatus, step_idempotency_key,
 };
 use belaydb_storage::rusqlite::types::Value;
 use belaydb_storage::{
@@ -429,9 +429,20 @@ fn info_dict<'py>(py: Python<'py>, info: WorkflowInfo) -> PyResult<Bound<'py, Py
 /// The engine over one database file.
 #[pyclass(frozen, module = "belaydb._native")]
 struct Engine {
-    engine: CoreEngine,
+    /// `None` once closed.
+    engine: Mutex<Option<CoreEngine>>,
     clock: Arc<dyn Clock>,
     warnings: Vec<String>,
+}
+
+impl Engine {
+    /// The engine for one call. Closing doesn't cut off a call under way.
+    fn open(&self) -> PyResult<CoreEngine> {
+        let engine = self.engine.lock().unwrap_or_else(|e| e.into_inner());
+        engine
+            .clone()
+            .ok_or_else(|| BelayError::new_err("this App is closed"))
+    }
 }
 
 #[pymethods]
@@ -488,10 +499,18 @@ impl Engine {
             engine = engine.with_rng(SplitMix64::from_seed(seed));
         }
         Ok(Self {
-            engine,
+            engine: Mutex::new(Some(engine)),
             clock,
             warnings,
         })
+    }
+
+    /// Close the file, whoever still refers to this object. Later calls fail.
+    fn close(&self, py: Python<'_>) {
+        py.detach(|| {
+            let engine = self.engine.lock().unwrap_or_else(|e| e.into_inner()).take();
+            drop(engine);
+        });
     }
 
     /// Warnings about weakened guarantees (e.g. synchronous=normal).
@@ -518,6 +537,7 @@ impl Engine {
         encoding: Option<&str>,
         queue: Option<&str>,
     ) -> PyResult<(bool, String, String, bool)> {
+        let engine = self.open()?;
         let id = wid(workflow_id)?;
         let input = match (input, encoding) {
             (Some(b), Some(e)) => Some(payload(b, e)?),
@@ -530,8 +550,8 @@ impl Engine {
         };
         let out = py
             .detach(|| match queue {
-                Some(queue) => self.engine.start_in_queue(&id, name, input, queue),
-                None => self.engine.start_workflow(&id, name, input),
+                Some(queue) => engine.start_in_queue(&id, name, input, queue),
+                None => engine.start_workflow(&id, name, input),
             })
             .map_err(|e| engine_err(py, e))?;
         Ok(match out {
@@ -545,22 +565,25 @@ impl Engine {
     }
 
     fn claim(&self, py: Python<'_>, worker_id: &str, limit: usize) -> PyResult<Vec<Lease>> {
+        let engine = self.open()?;
         let worker = WorkerId::new(worker_id).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let leases = py
-            .detach(|| self.engine.claim(&worker, limit))
+            .detach(|| engine.claim(&worker, limit))
             .map_err(|e| engine_err(py, e))?;
         Ok(leases.into_iter().map(|inner| Lease { inner }).collect())
     }
 
     fn renew(&self, py: Python<'_>, lease: &Lease) -> PyResult<Lease> {
+        let engine = self.open()?;
         let inner = py
-            .detach(|| self.engine.renew(&lease.inner))
+            .detach(|| engine.renew(&lease.inner))
             .map_err(|e| engine_err(py, e))?;
         Ok(Lease { inner })
     }
 
     fn release(&self, py: Python<'_>, lease: &Lease) -> PyResult<()> {
-        py.detach(|| self.engine.release(&lease.inner))
+        let engine = self.open()?;
+        py.detach(|| engine.release(&lease.inner))
             .map_err(|e| engine_err(py, e))
     }
 
@@ -573,9 +596,10 @@ impl Engine {
         worker_id: &str,
         limit: usize,
     ) -> PyResult<(Vec<Lease>, Vec<(String, String)>)> {
+        let engine = self.open()?;
         let worker = WorkerId::new(worker_id).map_err(|e| PyValueError::new_err(e.to_string()))?;
         let claimed = py
-            .detach(|| self.engine.claim_reporting(&worker, limit))
+            .detach(|| engine.claim_reporting(&worker, limit))
             .map_err(|e| engine_err(py, e))?;
         let leases = claimed.leases.into_iter();
         let given_up = claimed.given_up.into_iter();
@@ -597,12 +621,13 @@ impl Engine {
         branch: &str,
         fingerprint: Option<&[u8]>,
     ) -> PyResult<Option<(String, Py<PyBytes>, String, u32)>> {
+        let engine = self.open()?;
         let id = wid(workflow_id)?;
         let at = pos(branch, index)?;
         let found = py
             .detach(|| {
                 let call = StepCall::new(name, fingerprint);
-                self.engine.find_step(&id, at, call)
+                engine.find_step(&id, at, call)
             })
             .map_err(|e| engine_err(py, e))?;
         Ok(found.map(|step| {
@@ -626,10 +651,11 @@ impl Engine {
         branch: &str,
         fingerprint: Option<&[u8]>,
     ) -> PyResult<()> {
+        let engine = self.open()?;
         let o = outcome(kind, data, encoding)?;
         let at = pos(branch, index)?;
         let call = StepCall::new(name, fingerprint);
-        py.detach(|| self.engine.record_step(&lease.inner, at, call, o))
+        py.detach(|| engine.record_step(&lease.inner, at, call, o))
             .map_err(|e| engine_err(py, e))
     }
 
@@ -644,15 +670,17 @@ impl Engine {
         branch: &str,
         fingerprint: Option<&[u8]>,
     ) -> PyResult<Transaction> {
+        let engine = self.open()?;
         let at = pos(branch, index)?;
         let call = StepCall::new(name, fingerprint);
-        py.detach(|| self.engine.begin_step(&lease.inner, at, call))
+        py.detach(|| engine.begin_step(&lease.inner, at, call))
             .map(|tx| Transaction::new(OpenTransaction::Step(Box::new(tx))))
             .map_err(|e| engine_err(py, e))
     }
 
     fn begin_transaction(&self, py: Python<'_>) -> PyResult<Transaction> {
-        py.detach(|| self.engine.begin_transaction())
+        let engine = self.open()?;
+        py.detach(|| engine.begin_transaction())
             .map(|tx| Transaction::new(OpenTransaction::Plain(tx)))
             .map_err(|e| engine_err(py, e))
     }
@@ -664,9 +692,10 @@ impl Engine {
         sql: &str,
         params: &Bound<'py, PyAny>,
     ) -> PyResult<SqlRows<'py>> {
+        let engine = self.open()?;
         let params = sql_params(params)?;
         let result = py
-            .detach(|| self.engine.query(sql, &params))
+            .detach(|| engine.query(sql, &params))
             .map_err(|e| engine_err(py, e))?;
         sql_result(py, result)
     }
@@ -683,9 +712,10 @@ impl Engine {
         duration_ms: u64,
         branch: &str,
     ) -> PyResult<Option<u64>> {
+        let engine = self.open()?;
         let at = pos(branch, index)?;
         let out = py
-            .detach(|| self.engine.sleep(&lease.inner, at, name, ms(duration_ms)))
+            .detach(|| engine.sleep(&lease.inner, at, name, ms(duration_ms)))
             .map_err(|e| engine_err(py, e))?;
         Ok(match out {
             SleepOutcome::Elapsed => None,
@@ -705,12 +735,10 @@ impl Engine {
         duration_ms: u64,
         branch: &str,
     ) -> PyResult<Option<(String, Py<PyBytes>, String)>> {
+        let engine = self.open()?;
         let at = pos(branch, index)?;
         let out = py
-            .detach(|| {
-                self.engine
-                    .begin_sleep(&lease.inner, at, name, ms(duration_ms))
-            })
+            .detach(|| engine.begin_sleep(&lease.inner, at, name, ms(duration_ms)))
             .map_err(|e| engine_err(py, e))?;
         Ok(wait_tuple(py, out))
     }
@@ -734,6 +762,7 @@ impl Engine {
         branch: &str,
         fingerprint: Option<&[u8]>,
     ) -> PyResult<(String, u32, Option<u64>)> {
+        let engine = self.open()?;
         let at = pos(branch, index)?;
         let err = payload(error, encoding)?;
         let policy = RetryPolicy {
@@ -744,7 +773,7 @@ impl Engine {
         let out = py
             .detach(|| {
                 let call = StepCall::new(name, fingerprint);
-                self.engine.fail_step(&lease.inner, at, call, err, &policy)
+                engine.fail_step(&lease.inner, at, call, err, &policy)
             })
             .map_err(|e| engine_err(py, e))?;
         Ok(match out {
@@ -764,8 +793,9 @@ impl Engine {
         data: &[u8],
         encoding: &str,
     ) -> PyResult<()> {
+        let engine = self.open()?;
         let o = outcome(kind, data, encoding)?;
-        py.detach(|| self.engine.complete(&lease.inner, o))
+        py.detach(|| engine.complete(&lease.inner, o))
             .map_err(|e| engine_err(py, e))
     }
 
@@ -779,24 +809,39 @@ impl Engine {
         index: u32,
         branch: &str,
     ) -> PyResult<Option<(String, u32, String)>> {
+        let engine = self.open()?;
         let id = wid(workflow_id)?;
         let at = pos(branch, index)?;
         let found = py
-            .detach(|| self.engine.recorded_from(&id, at))
+            .detach(|| engine.recorded_from(&id, at))
             .map_err(|e| engine_err(py, e))?;
         Ok(found.map(|(at, name)| (at.branch(), at.index(), name)))
     }
 
     /// Put a failed run back to pending.
     fn retry_failed(&self, py: Python<'_>, workflow_id: &str) -> PyResult<()> {
+        let engine = self.open()?;
         let id = wid(workflow_id)?;
-        py.detach(|| self.engine.retry_failed(&id))
+        py.detach(|| engine.retry_failed(&id))
+            .map_err(|e| engine_err(py, e))
+    }
+
+    /// Delete one batch of old finished runs: (how many, whether more are left).
+    fn prune(&self, py: Python<'_>, older_than_ms: u64, failed: bool) -> PyResult<(u64, bool)> {
+        let engine = self.open()?;
+        let filter = PruneFilter {
+            older_than: ms(older_than_ms),
+            failed,
+        };
+        py.detach(|| engine.prune(&filter))
+            .map(|pruned| (pruned.runs, pruned.more))
             .map_err(|e| engine_err(py, e))
     }
 
     fn cancel(&self, py: Python<'_>, workflow_id: &str) -> PyResult<()> {
+        let engine = self.open()?;
         let id = wid(workflow_id)?;
-        py.detach(|| self.engine.cancel(&id))
+        py.detach(|| engine.cancel(&id))
             .map_err(|e| engine_err(py, e))
     }
 
@@ -804,9 +849,10 @@ impl Engine {
     /// (kind, bytes, encoding)), attempt, lease_owner, lease_expires_at_ms,
     /// created_at_ms, updated_at_ms.
     fn get<'py>(&self, py: Python<'py>, workflow_id: &str) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let engine = self.open()?;
         let id = wid(workflow_id)?;
         let info = py
-            .detach(|| self.engine.get(&id))
+            .detach(|| engine.get(&id))
             .map_err(|e| engine_err(py, e))?;
         info.map(|i| info_dict(py, i)).transpose()
     }
@@ -819,6 +865,7 @@ impl Engine {
         status: Option<&str>,
         limit: usize,
     ) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let engine = self.open()?;
         let status = match status {
             None => None,
             Some("pending") => Some(WorkflowStatus::Pending),
@@ -830,7 +877,7 @@ impl Engine {
             }
         };
         let rows = py
-            .detach(|| self.engine.list(status, limit))
+            .detach(|| engine.list(status, limit))
             .map_err(|e| engine_err(py, e))?;
         rows.into_iter().map(|i| info_dict(py, i)).collect()
     }
@@ -843,9 +890,10 @@ impl Engine {
         py: Python<'_>,
         workflow_id: &str,
     ) -> PyResult<Vec<(u32, String, String, Py<PyBytes>, String, String)>> {
+        let engine = self.open()?;
         let id = wid(workflow_id)?;
         let steps = py
-            .detach(|| self.engine.history(&id))
+            .detach(|| engine.history(&id))
             .map_err(|e| engine_err(py, e))?;
         Ok(steps
             .into_iter()
@@ -858,7 +906,8 @@ impl Engine {
 
     /// Earliest suspended-run deadline (ms), or None.
     fn next_wake_at(&self, py: Python<'_>) -> PyResult<Option<u64>> {
-        py.detach(|| self.engine.next_wake_at())
+        let engine = self.open()?;
+        py.detach(|| engine.next_wake_at())
             .map_err(|e| engine_err(py, e))
     }
 
@@ -873,9 +922,10 @@ impl Engine {
         encoding: &str,
         key: Option<&str>,
     ) -> PyResult<bool> {
+        let engine = self.open()?;
         let (to, body) = (wid(to)?, payload(data, encoding)?);
         let sent = py
-            .detach(|| self.engine.send(&to, topic, body, key))
+            .detach(|| engine.send(&to, topic, body, key))
             .map_err(|e| engine_err(py, e))?;
         Ok(sent == SendOutcome::Sent)
     }
@@ -897,13 +947,11 @@ impl Engine {
         branch: &str,
         fingerprint: Option<&[u8]>,
     ) -> PyResult<(String, Py<PyBytes>, String)> {
+        let engine = self.open()?;
         let (at, to, body) = (pos(branch, index)?, wid(to)?, payload(data, encoding)?);
         let call = StepCall::new(name, fingerprint);
         let out = py
-            .detach(|| {
-                self.engine
-                    .send_step(&lease.inner, at, call, &to, topic, body, key)
-            })
+            .detach(|| engine.send_step(&lease.inner, at, call, &to, topic, body, key))
             .map_err(|e| engine_err(py, e))?;
         Ok(outcome_tuple(py, out))
     }
@@ -921,12 +969,10 @@ impl Engine {
         timeout_ms: Option<u64>,
         branch: &str,
     ) -> PyResult<Option<(String, Py<PyBytes>, String)>> {
+        let engine = self.open()?;
         let at = pos(branch, index)?;
         let out = py
-            .detach(|| {
-                self.engine
-                    .recv(&lease.inner, at, name, topic, timeout_ms.map(ms))
-            })
+            .detach(|| engine.recv(&lease.inner, at, name, topic, timeout_ms.map(ms)))
             .map_err(|e| engine_err(py, e))?;
         Ok(wait_tuple(py, out))
     }
@@ -948,6 +994,7 @@ impl Engine {
         branch: &str,
         fingerprint: Option<&[u8]>,
     ) -> PyResult<(String, Py<PyBytes>, String)> {
+        let engine = self.open()?;
         let at = pos(branch, index)?;
         let call = StepCall::new(name, fingerprint);
         let child = ChildStart {
@@ -957,7 +1004,7 @@ impl Engine {
             queue: queue.map(str::to_owned),
         };
         let out = py
-            .detach(|| self.engine.start_child(&lease.inner, at, call, child))
+            .detach(|| engine.start_child(&lease.inner, at, call, child))
             .map_err(|e| engine_err(py, e))?;
         Ok(outcome_tuple(py, out))
     }
@@ -975,12 +1022,10 @@ impl Engine {
         timeout_ms: Option<u64>,
         branch: &str,
     ) -> PyResult<Option<(String, Py<PyBytes>, String)>> {
+        let engine = self.open()?;
         let (at, target) = (pos(branch, index)?, wid(target)?);
         let out = py
-            .detach(|| {
-                self.engine
-                    .wait_run(&lease.inner, at, name, &target, timeout_ms.map(ms))
-            })
+            .detach(|| engine.wait_run(&lease.inner, at, name, &target, timeout_ms.map(ms)))
             .map_err(|e| engine_err(py, e))?;
         Ok(wait_tuple(py, out))
     }
@@ -988,12 +1033,13 @@ impl Engine {
     /// Suspend a run whose steps at these (branch, index) all wait. False if
     /// one of them is over by now: then the lease is kept.
     fn park(&self, py: Python<'_>, lease: &Lease, steps: Vec<(String, u32)>) -> PyResult<bool> {
+        let engine = self.open()?;
         let steps = steps
             .iter()
             .map(|(branch, index)| pos(branch, *index))
             .collect::<PyResult<Vec<_>>>()?;
         let out = py
-            .detach(|| self.engine.park(&lease.inner, &steps))
+            .detach(|| engine.park(&lease.inner, &steps))
             .map_err(|e| engine_err(py, e))?;
         Ok(matches!(out, ParkOutcome::Parked { .. }))
     }
@@ -1007,6 +1053,7 @@ impl Engine {
         max_running: Option<u32>,
         rate: Option<(u32, u64)>,
     ) -> PyResult<()> {
+        let engine = self.open()?;
         let limits = QueueLimits {
             max_running,
             rate: rate.map(|(limit, period)| RateLimit {
@@ -1014,7 +1061,7 @@ impl Engine {
                 period: ms(period),
             }),
         };
-        py.detach(|| self.engine.set_queue(name, limits))
+        py.detach(|| engine.set_queue(name, limits))
             .map_err(|e| engine_err(py, e))
     }
 }
