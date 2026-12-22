@@ -6,6 +6,7 @@
 //! time and seeded randomness against real SQLite. `clippy.toml` bans the
 //! std calls that would bypass the traits. (DECISIONS D9, D33.)
 
+mod calendar;
 pub mod clock;
 mod engine;
 mod error;
@@ -23,7 +24,7 @@ pub use error::{EngineError, EngineResult};
 pub use rng::{RandomSource, SplitMix64};
 pub use types::{
     Claimed, FailOutcome, Lease, MAX_FINGERPRINT_LEN, MAX_ID_LEN, Outcome, ParkOutcome, Payload,
-    RetryPolicy, RetryingStep, RunDetails, RunFilter, RunState, SendOutcome, SleepOutcome,
-    StartOutcome, StepCall, StepPos, StepRecord, WaitOutcome, WaitingStep, WorkerId, WorkflowId,
-    WorkflowInfo, WorkflowStatus, step_idempotency_key,
+    RetryPolicy, RetryingStep, RunDetails, RunFilter, RunState, Schedule, ScheduleInfo,
+    SendOutcome, SleepOutcome, StartOutcome, StepCall, StepPos, StepRecord, WaitOutcome,
+    WaitingStep, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus, step_idempotency_key,
 };

@@ -301,6 +301,23 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (workflow_id, branch)
     ) STRICT, WITHOUT ROWID;
     "#,
+    // v11: runs started by the calendar (G16, DECISIONS D200). There are few
+    // rows, so no index.
+    r#"
+    CREATE TABLE belaydb_schedules (
+        name           TEXT    PRIMARY KEY,
+        workflow       TEXT    NOT NULL,
+        cron           TEXT    NOT NULL,
+        timezone       TEXT    NOT NULL,
+        input          BLOB,
+        input_encoding TEXT,
+        queue          TEXT,
+        max_delay_ms   INTEGER CHECK (max_delay_ms >= 0),
+        next_at_ms     INTEGER NOT NULL,
+        computed_at_ms INTEGER NOT NULL,
+        last_at_ms     INTEGER
+    ) STRICT;
+    "#,
 ];
 
 /// Check ownership and bring the schema up to [`SCHEMA_VERSION`].
@@ -472,6 +489,7 @@ mod tests {
             [
                 "belaydb_patches",
                 "belaydb_reached",
+                "belaydb_schedules",
                 "messages",
                 "queues",
                 "step_failures",

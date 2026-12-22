@@ -41,6 +41,7 @@ mod messages;
 mod patches;
 mod prune;
 mod queues;
+mod schedules;
 mod transactions;
 mod waits;
 pub use children::{
@@ -595,7 +596,8 @@ impl Engine {
         })
     }
 
-    /// Lease up to `limit` runnable runs to `worker`, oldest first.
+    /// Lease up to `limit` runnable runs to `worker`, oldest first. Before
+    /// that, start the runs of schedules that are due (G16).
     ///
     /// Runnable: pending, not leased (or lease expired), and not sleeping
     /// until a later time. Each claim increments the run's attempt number,
@@ -621,6 +623,7 @@ impl Engine {
             let now = to_i64(clock.now_unix_ms());
             let expires = now.saturating_add(lease_ms);
             let given_up = give_up_on_poison_runs(c, max_recoveries, now)?;
+            schedules::start_due(c, now)?;
 
             // The oldest `limit` runs overall are among the oldest `limit` of
             // each kind.
@@ -958,18 +961,18 @@ impl Engine {
     }
 
     /// When a worker that found nothing to claim should look again: the
-    /// earliest deadline of a suspended run, or the end of a queue's rate
-    /// limit. May be in the past (that run is claimable now).
+    /// earliest deadline of a suspended run, the next time of a schedule, or
+    /// the end of a queue's rate limit. May be in the past (that run is claimable now).
     ///
     /// Runs in a queue without a free slot don't count: when a slot becomes
     /// free, or a message arrives, is known only by looking again.
     pub fn next_wake_at(&self) -> EngineResult<Option<u64>> {
         let now = to_i64(self.clock.now_unix_ms());
-        let (timer, queue) = self.store.read(|c| {
+        let (timer, schedule, queue) = self.store.read(|c| {
             let timer: Option<i64> = c.prepare_cached(NEXT_WAKE)?.query_row([], |r| r.get(0))?;
-            Ok((timer, queues::next_wake(c, now)))
+            Ok((timer, schedules::next_due(c)?, queues::next_wake(c, now)))
         })?;
-        let next = [timer, queue?].into_iter().flatten().min();
+        let next = [timer, schedule, queue?].into_iter().flatten().min();
         Ok(next.map(to_u64))
     }
 

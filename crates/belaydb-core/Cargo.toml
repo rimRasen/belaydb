@@ -14,6 +14,9 @@ publish = true
 [dependencies]
 belaydb-storage.workspace = true
 thiserror = "2.0.21"
+# Calendar and time zones for schedules (D202). Only the bundled zone data:
+# without `tzdb-zoneinfo` and `tz-system` it reads no files.
+jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 
 [lints]
 workspace = true

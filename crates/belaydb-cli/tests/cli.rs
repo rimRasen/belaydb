@@ -341,6 +341,37 @@ mail   0        2        1            10 per 60s
 }
 
 #[test]
+fn schedules_are_shown_and_removed() {
+    let f = Fixture::new();
+    assert_eq!(f.run("schedules {db}").out, "no schedules\n");
+    let schedule = belaydb_core::Schedule {
+        workflow: "report".into(),
+        cron: "0 8 * * MON".into(),
+        timezone: "Europe/Berlin".into(),
+        input: None,
+        queue: None,
+        max_delay: Some(Duration::from_secs(60)),
+    };
+    f.engine.set_schedule("weekly", schedule).unwrap();
+    // 2026-01-01 was a Thursday.
+    assert_eq!(
+        f.run("schedules {db}").out,
+        "\
+SCHEDULE  WORKFLOW  CRON         ZONE           QUEUE  NEXT                  LAST
+weekly    report    0 8 * * MON  Europe/Berlin         2026-01-05 07:00:00Z
+"
+    );
+    let shown = f.json("--json schedules {db}");
+    assert_eq!(shown[0]["max_delay_ms"], 60_000);
+    assert_eq!(shown[0]["last_at_ms"], json!(null));
+
+    let ran = f.run("unschedule {db} nothing weekly");
+    assert_eq!(ran.out, "removed weekly\n");
+    assert!(ran.err.contains("no schedule \"nothing\""), "{}", ran.err);
+    assert_eq!(f.json("--json schedules {db}"), json!([]));
+}
+
+#[test]
 fn cancel_reports_each_run() {
     let f = Fixture::new();
     f.fail("bad", "a");

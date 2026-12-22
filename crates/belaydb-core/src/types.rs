@@ -418,6 +418,45 @@ pub struct RunDetails {
     pub patches: Vec<(StepPos, String)>,
 }
 
+/// Runs started by the calendar ([`crate::Engine::set_schedule`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Schedule {
+    /// Name of the workflow to start.
+    pub workflow: String,
+    /// Five fields: minute, hour, day of month, month, day of week.
+    pub cron: String,
+    /// IANA name of the time zone whose clocks count, such as `Europe/Berlin`.
+    pub timezone: String,
+    /// Input of every run.
+    pub input: Option<Payload>,
+    /// Queue for the runs.
+    pub queue: Option<String>,
+    /// Leave a planned time out if it could not be started for this long.
+    /// `None`: start it however late it is.
+    pub max_delay: Option<std::time::Duration>,
+}
+
+/// A stored schedule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleInfo {
+    /// Its name. The IDs of its runs start with it.
+    pub name: String,
+    /// See [`Schedule`].
+    pub workflow: String,
+    /// See [`Schedule`].
+    pub cron: String,
+    /// See [`Schedule`].
+    pub timezone: String,
+    /// See [`Schedule`].
+    pub queue: Option<String>,
+    /// See [`Schedule`].
+    pub max_delay: Option<std::time::Duration>,
+    /// The next planned time. In the past if no worker has started it yet.
+    pub next_at_ms: u64,
+    /// The planned time of the last run it started.
+    pub last_at_ms: Option<u64>,
+}
+
 /// How a failing step is retried (M4). Delays grow exponentially:
 /// attempt n waits about `initial_backoff * 2^(n-1)`, capped at
 /// `max_backoff`, with "equal jitter": half the delay is fixed and half is

@@ -26,3 +26,18 @@ runs that already went past this point with the old code take the `else` branch,
 - Rejected: letting retried runs take the new code (convenient, but G4 would lose its point); keeping the deleted rows with a flag (every query on `steps` would have to skip them).
 
 **D199. `patched` is promised as G15, and `patched_async` returns an object that refuses `if` without `await`.** A plain coroutine is true in a condition, so a forgotten `await` would send every old run into the new code. TypeScript's compiler reports the same mistake (TS2801); plain JavaScript can't.
+
+**D200. Schedules live in the database, and `claim` starts the due runs.** `app.schedule(name, cron, workflow, …)` stores a row with the next planned time. Each `claim` first looks for due rows and, in the same transaction, creates the run and moves the row to the next time. So a planned time can't be started twice or be lost between two steps, however many workers there are; the run is claimable at once; and the workers of the SDKs need no change (`next_wake_at` knows the next time).
+- The run's ID is `<schedule>@<planned time in UTC>`, such as `report@2026-12-28T07:00:00Z`. It tells the workflow which time it is for, and G2 stops a second run if the clock is set back.
+- *Clock set back:* the row remembers when its next time was computed. If that lies in the future, it is computed again. Otherwise one wrong clock reading of 2030 would silence a schedule for years.
+- *Defining it again* (at every start of the application) keeps the next time, unless cron expression or time zone changed. Otherwise a restart after 8:00 would lose the 8:00 run.
+- *Removing the call from the code does not remove the schedule.* The database can't tell this from an application that isn't running. `app.unschedule`, `belaydb unschedule`.
+- Rejected: a scheduler thread in each SDK (twice the code, and a lost or doubled run at each crash); a permanent workflow that sleeps and starts children (its history grows without end, and changing the plan would diverge).
+
+**D201. Missed times: one run for the latest, or none if later than `max_delay`.** After a night off, a job for every minute must not start 600 runs. The earlier times are dropped, also if all workers were busy. Rejected: a run for every missed time (a flood, and the workflow can do all missing work in one run); skipping by default (a nightly job on a laptop would never run).
+
+**D202. Time zones and clock changes.** Times are wall-clock times in a named zone, "UTC" by default; never the computer's own zone, because that changes results when the file moves to another machine.
+- *If the hour field starts with `*`,* the schedule follows real time: it runs in both passes of a repeated hour and has nothing to do in a skipped one. Otherwise each planned time runs once a day: a skipped 02:30 runs at 03:30, a repeated one in the first pass. This is the idea of Vixie cron, reduced to one rule.
+- *Day of month and day of week:* if both are restricted, one of them is enough, as in every cron.
+- Zone data: the crate `jiff` with its bundled copy of the IANA database, no system files. The core may not read files (determinism), Windows has none, and the same file must give the same times everywhere. Price: about half a megabyte, and new rules of governments arrive only with a new release of belaydb.
+- Rejected: `chrono-tz` (heavier build, and its handling of gaps would be our work); seconds as a sixth field; `@daily` and friends (one more spelling for the same thing).

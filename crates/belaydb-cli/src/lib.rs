@@ -20,7 +20,7 @@ use belaydb_core::{
     CANCELLED_ENCODING, CHILD_CONFLICT_ENCODING, CHILD_ENCODING, Clock, Engine, EngineConfig,
     EngineError, EngineResult, NOT_FOUND_ENCODING, Outcome, Payload, PruneFilter, QueueInfo,
     RECOVERY_LIMIT_ENCODING, RunDetails, RunFilter, RunState, SEND_ENCODING, SLEEP_ENCODING,
-    SystemClock, TIMEOUT_ENCODING, UNDELIVERABLE_ENCODING, WorkflowId, WorkflowInfo,
+    ScheduleInfo, SystemClock, TIMEOUT_ENCODING, UNDELIVERABLE_ENCODING, WorkflowId, WorkflowInfo,
 };
 use belaydb_storage::{Store, StoreConfig};
 use clap::builder::{PossibleValuesParser, TypedValueParser};
@@ -82,6 +82,19 @@ enum Command {
     Queues {
         /// Database file
         db: PathBuf,
+    },
+    /// Show the schedules, their next and their last planned time
+    Schedules {
+        /// Database file
+        db: PathBuf,
+    },
+    /// Remove schedules. Runs that they started stay
+    Unschedule {
+        /// Database file
+        db: PathBuf,
+        /// Names of the schedules
+        #[arg(required = true)]
+        names: Vec<String>,
     },
     /// Cancel runs that have not finished, and their children
     Cancel {
@@ -288,6 +301,25 @@ fn execute(
                 write_queues(out, &queues)?;
             }
         }
+        Command::Schedules { db } => {
+            let schedules = open(db, clock)?.schedules()?;
+            if cli.json {
+                write_json(out, &schedules.iter().map(schedule_json).collect())?;
+            } else {
+                write_schedules(out, &schedules)?;
+            }
+        }
+        Command::Unschedule { db, names } => {
+            let engine = open(db, clock)?;
+            let remove = |name: &String| match engine.remove_schedule(name) {
+                Ok(false) => Err(EngineError::InvalidArgument(format!(
+                    "there is no schedule {name:?}"
+                ))),
+                other => other.map(drop),
+            };
+            let results = names.iter().map(|n| (n.clone(), remove(n))).collect();
+            return report(cli.json, "removed", results, out, err);
+        }
         Command::Cancel { db, ids } => {
             let engine = open(db, clock)?;
             let results = each(ids, |id| engine.cancel(id));
@@ -399,6 +431,40 @@ fn write_list(out: &mut dyn Write, runs: &[WorkflowInfo]) -> io::Result<()> {
     });
     let header = ["RUN", "WORKFLOW", "STATE", "CREATED", ""];
     table(out, &header, rows.collect())
+}
+
+fn write_schedules(out: &mut dyn Write, schedules: &[ScheduleInfo]) -> io::Result<()> {
+    if schedules.is_empty() {
+        return writeln!(out, "no schedules");
+    }
+    let rows = schedules.iter().map(|s| {
+        vec![
+            s.name.clone(),
+            s.workflow.clone(),
+            s.cron.clone(),
+            s.timezone.clone(),
+            s.queue.clone().unwrap_or_default(),
+            utc(s.next_at_ms),
+            s.last_at_ms.map(utc).unwrap_or_default(),
+        ]
+    });
+    let header = [
+        "SCHEDULE", "WORKFLOW", "CRON", "ZONE", "QUEUE", "NEXT", "LAST",
+    ];
+    table(out, &header, rows.collect())
+}
+
+fn schedule_json(s: &ScheduleInfo) -> Value {
+    json!({
+        "name": s.name,
+        "workflow": s.workflow,
+        "cron": s.cron,
+        "timezone": s.timezone,
+        "queue": s.queue,
+        "max_delay_ms": s.max_delay.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX)),
+        "next_at_ms": s.next_at_ms,
+        "last_at_ms": s.last_at_ms,
+    })
 }
 
 fn write_queues(out: &mut dyn Write, queues: &[QueueInfo]) -> io::Result<()> {
