@@ -13,35 +13,41 @@ There are two ways that work. Both can run while your workers do.
 | | A copy now and then | Litestream |
 |---|---|---|
 | What you lose with the machine | Everything since the last copy | In our tests up to the last 2.3 seconds |
-| What you need | The script below and a timer | Another program that always runs |
+| What you need | One command and a timer | Another program that always runs |
 | Good for | Small jobs, a copy before an upgrade | Anything you would miss |
 
 ## A copy now and then
 
-SQLite can write a complete copy of a database that is in use. Save this as
-`backup.py`:
-
-```python title=backup.py
-import contextlib, os, pathlib, sqlite3, sys
-
-source, target = pathlib.Path(sys.argv[1]).resolve(), sys.argv[2]
-unfinished = target + ".unfinished"
-with contextlib.suppress(FileNotFoundError):
-    os.remove(unfinished)
-# mode=rw: an error, not a new empty database, if the file is missing.
-with contextlib.closing(sqlite3.connect(source.as_uri() + "?mode=rw", uri=True)) as db:
-    db.execute("VACUUM INTO ?", (unfinished,))
-os.replace(unfinished, target)
+```
+belaydb backup app.db copy.db
 ```
 
+This writes a complete copy, also while your workers run. With TypeScript, put
+`npx` in front.
+
+`copy.db` appears only when the copy is complete, has passed SQLite's own check
+and is on the disk. If something goes wrong before that, an older `copy.db`
+stays as it was. A killed backup leaves a file such as `copy.db.unfinished-1`,
+which you can delete.
+
+**An existing file is not overwritten.** To keep several copies, put the date in
+the name. To always keep only the newest one, add `--replace`:
+
 ```
-python backup.py app.db copy.db
+belaydb backup app.db copy.db --replace
 ```
 
-**Run it as a program of its own,** not inside your application. On Linux and
-macOS, a second SQLite in the same process can damage the file (see
-[A7](guarantees.md)). Then copy the result to another machine: a copy on the
-same disk is lost with the disk.
+Mind the order: first the database, then the copy. If you swap them while your
+application runs, belaydb notices and refuses. With `--replace` and a stopped
+application it can't tell, and your database would be replaced by the old copy.
+
+Run it from a timer, such as cron or the Windows Task Scheduler, and have it tell
+you when the exit code isn't 0. Then copy the result to another machine: a copy on
+the same disk is lost with the disk. The copy holds the same secrets as the
+database; on Linux and macOS only its owner can read it.
+
+Before you upgrade belaydb, make a copy as well. The command also copies databases
+of older versions, and doesn't upgrade them.
 
 ## Litestream
 
@@ -108,7 +114,7 @@ The database goes back in time. The world outside doesn't.
 
 ## What was tested
 
-The script above is tested in our test suite, on every change. The Litestream
+The command is tested in our test suite, on every change. The Litestream
 numbers come from `scripts/check_litestream.py` with version 0.5.21 on Linux and
 a copy in a local folder. Not tested: S3 and other network storage, macOS, and
 restoring to a chosen point in time.

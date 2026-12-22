@@ -1,28 +1,14 @@
-"""The backup script of docs/src/backup.md, taken from the guide itself."""
+"""`belaydb backup` while workers run, and going on with the copy (docs/src/backup.md)."""
 
 import contextlib
-import pathlib
-import re
 import sqlite3
 import subprocess
 import sys
 import threading
 
-import pytest
-
 import belaydb
 
-GUIDE = pathlib.Path(__file__).parents[3] / "docs" / "src" / "backup.md"
-
-
-@pytest.fixture
-def script(tmp_path):
-    if not GUIDE.exists():
-        pytest.skip("needs the repository")
-    [code] = re.findall(r"```python title=backup.py\n(.*?)```", GUIDE.read_text("utf-8"), re.S)
-    path = tmp_path / "backup.py"
-    path.write_text(code, "utf-8")
-    return path
+BACKUP = [sys.executable, "-m", "belaydb", "backup"]
 
 
 def define(app, calls):
@@ -37,10 +23,10 @@ def define(app, calls):
     return order
 
 
-def test_backup_during_work_and_going_on_with_it(tmp_path, script):
+def test_backup_during_work_and_going_on_with_it(tmp_path):
     db, copy = tmp_path / "app.db", tmp_path / "copy.db"
     calls, again, done, enough = [], [], [], threading.Event()
-    backup = [sys.executable, str(script), str(db), str(copy)]
+    backup = [*BACKUP, str(db), str(copy)]
     with belaydb.App(db) as app:
         order = define(app, calls)
 
@@ -81,10 +67,12 @@ def test_backup_during_work_and_going_on_with_it(tmp_path, script):
     assert set(again) <= set(calls)
 
 
-def test_backup_replaces_the_last_one_only_when_complete(tmp_path, script):
-    copy = tmp_path / "copy.db"
-    copy.write_text("the last good one")
-    missing = [sys.executable, str(script), str(tmp_path / "missing.db"), str(copy)]
-    assert subprocess.run(missing, capture_output=True, timeout=60).returncode != 0
-    assert copy.read_text() == "the last good one"
-    assert not (tmp_path / "missing.db").exists()
+def test_a_failed_backup_leaves_the_last_one(tmp_path):
+    db, copy, missing = tmp_path / "app.db", tmp_path / "copy.db", tmp_path / "missing.db"
+    with belaydb.App(db):
+        subprocess.run([*BACKUP, str(db), str(copy)], check=True, timeout=60)
+    before = copy.read_bytes()
+    for args in ([str(db), str(copy)], [str(missing), str(copy), "--replace"]):
+        assert subprocess.run([*BACKUP, *args], capture_output=True, timeout=60).returncode == 1
+    assert copy.read_bytes() == before
+    assert not missing.exists()

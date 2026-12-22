@@ -7,9 +7,11 @@
 //!   is answered only after that transaction is durably committed.
 //! - [`Store::transaction`] opens a transaction for SQL that the user writes.
 //! - [`Store::read`] runs a closure on a pooled read-only connection.
+//! - [`backup`] writes a complete copy of a database that may be in use.
 //!
 //! Design notes are in PLAN.md §5.3 and §5.7 and DECISIONS.md.
 
+mod backup;
 mod config;
 mod error;
 mod location;
@@ -22,6 +24,7 @@ mod transaction;
 mod wal_guard;
 mod writer;
 
+pub use backup::backup;
 pub use config::{StoreConfig, Synchronous};
 pub use error::{StoreError, StoreResult};
 pub use open::OpenWarning;

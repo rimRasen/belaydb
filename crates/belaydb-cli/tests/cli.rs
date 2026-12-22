@@ -527,3 +527,27 @@ fn prune_deletes_old_finished_runs() {
     let long = f.run(&format!("prune {{db}} --older-than {}d", u64::MAX));
     assert_eq!(long.code, EXIT_USAGE);
 }
+
+#[test]
+fn backup_while_the_application_runs() {
+    let f = Fixture::new();
+    f.engine.start_workflow(&wid("r"), "w", None).unwrap();
+    let copy = f.dir.path().join("copy.db");
+    let to = copy.to_str().unwrap();
+    let ran = f.run(&format!("backup {{db}} {to}"));
+    let bytes = std::fs::metadata(&copy).unwrap().len();
+    assert_eq!(ran.code, EXIT_OK, "{}", ran.err);
+    assert_eq!(ran.out, format!("saved {to} ({bytes} bytes)\n"));
+
+    let again = f.run(&format!("backup {{db}} {to}"));
+    assert_eq!(again.code, EXIT_FAILED);
+    assert!(again.err.contains("it exists already"), "{}", again.err);
+    let json = f.json(&format!("backup {{db}} {to} --replace --json"));
+    assert_eq!(json, json!({"backup": to, "bytes": bytes}));
+    let listed = f.json(&format!("list {to} --json"));
+    assert_eq!(listed[0]["id"], "r");
+    // Arguments swapped: the database in use stays.
+    let swapped = f.run(&format!("backup {to} {{db}} --replace"));
+    assert_eq!(swapped.code, EXIT_FAILED);
+    assert_eq!(f.state("r"), "ready");
+}

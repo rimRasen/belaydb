@@ -66,6 +66,23 @@ pub enum StoreError {
         reason: String,
     },
 
+    /// [`crate::backup`] would not write there. Nothing was changed.
+    #[error("not writing the backup to {path}: {reason}")]
+    BackupTarget {
+        /// Where the backup should have gone.
+        path: PathBuf,
+        /// Why not.
+        reason: &'static str,
+    },
+
+    /// The copy that [`crate::backup`] made failed SQLite's check, so the
+    /// database itself is most likely damaged. The copy was thrown away.
+    #[error("the copy is damaged, so the database probably is, too: {found}")]
+    DamagedBackup {
+        /// What SQLite found.
+        found: String,
+    },
+
     /// The file is a SQLite database that belongs to some other application.
     #[error(
         "{path} is a SQLite database that was not created by this engine (application_id {found:#x})"

@@ -22,7 +22,7 @@ use belaydb_core::{
     RECOVERY_LIMIT_ENCODING, RunDetails, RunFilter, RunState, SEND_ENCODING, SLEEP_ENCODING,
     ScheduleInfo, SystemClock, TIMEOUT_ENCODING, UNDELIVERABLE_ENCODING, WorkflowId, WorkflowInfo,
 };
-use belaydb_storage::{Store, StoreConfig};
+use belaydb_storage::{Store, StoreConfig, backup};
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
@@ -117,6 +117,16 @@ enum Command {
         /// With --all: only runs of this workflow
         #[arg(long, requires = "all", conflicts_with = "ids")]
         name: Option<String>,
+    },
+    /// Save a complete copy of the database. Workers can go on meanwhile
+    Backup {
+        /// Database file
+        db: PathBuf,
+        /// New file for the copy
+        to: PathBuf,
+        /// If there is a copy already, replace it once the new one is complete
+        #[arg(long)]
+        replace: bool,
     },
     /// Delete runs that finished long ago. This can't be undone
     Prune {
@@ -343,6 +353,16 @@ fn execute(
                 each(ids, |id| engine.retry_failed(id))
             };
             return report(cli.json, "queued again:", results, out, err);
+        }
+        Command::Backup { db, to, replace } => {
+            let bytes = backup(db, to, *replace).map_err(EngineError::from)?;
+            if cli.json {
+                let to = to.to_string_lossy();
+                write_json(out, &json!({"backup": to, "bytes": bytes}))?;
+            } else {
+                let to = printable(&to.to_string_lossy()).to_string();
+                writeln!(out, "saved {to} ({bytes} bytes)")?;
+            }
         }
         Command::Prune {
             db,
