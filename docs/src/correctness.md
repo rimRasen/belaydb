@@ -44,8 +44,10 @@ that has already arrived. 300 process kills on Windows: 26,046 acknowledged
 calls intact, among them 1,460 messages sent from outside and 1,485 children.
 Three bugs planted in the engine (taking a message and recording it in two
 transactions, no second look while parking, a message that wakes nobody) were
-each caught. The power-loss row above is from before this addition; the same
-checks now run in every power-loss run.
+each caught. The power-loss row above is from before this addition. With it,
+all 16,203 acknowledged calls were intact after 100 simulated power cuts,
+among them 904 messages from outside and 918 children (CI run 51017294893,
+2026-12-22); the negative control lost calls in 30 of 30 iterations.
 
 **Before 2026-12-21** these tests inserted rows through the storage layer and
 never called the engine. That version had 93,169 acknowledged writes survive
