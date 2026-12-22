@@ -47,7 +47,7 @@ have one.
 would break linking of non-maturin builds. Verified locally: the wheel built
 and imported without it. `pyproject.toml` pins `maturin>=1.9.4,<2` accordingly.
 
-**PY8. Separate workflow `.github/workflows/python.yml`; test the built
+**PY8 (jobs split per system since D159). Separate workflow `.github/workflows/python.yml`; test the built
 wheel, not an editable install.** Jobs: `wheel` (maturin-action, release build,
 manylinux container on Linux) on Linux/macOS/Windows; `sdist` (checks the
 source distribution packs the `crates/` path dependency); `test` installs the

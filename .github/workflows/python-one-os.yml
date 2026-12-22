@@ -1,0 +1,74 @@
+# Build the wheel on one OS with maturin, then install that exact wheel into a
+# clean Python and run the pytest suite against it. Testing the built artifact
+# (not an editable install) is the point: it catches packaging mistakes such as
+# a missing stub file or a wrong module name. Called by python.yml.
+name: Python SDK on one OS
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: Runner label
+        type: string
+        required: true
+      pythons:
+        description: Python versions to test, as a JSON list
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  wheel:
+    runs-on: ${{ inputs.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      # abi3: one wheel per OS/arch serves every CPython >= 3.11.
+      - uses: PyO3/maturin-action@v1
+        with:
+          working-directory: sdk/python
+          command: build
+          args: --release --out dist
+          # Linux wheels are built in a manylinux container so they run on
+          # older glibc distributions too.
+          manylinux: auto
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-${{ inputs.os }}
+          path: sdk/python/dist/*.whl
+          if-no-files-found: error
+
+  test:
+    name: test (py${{ matrix.python }})
+    needs: wheel
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ${{ fromJSON(inputs.pythons) }}
+    # Python 3.11 is pinned to an Ubuntu image that still ships it. The wheel
+    # is manylinux and runs on both.
+    runs-on: ${{ (inputs.os == 'ubuntu-latest' && matrix.python == '3.11') && 'ubuntu-24.04' || inputs.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: sdk/python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-${{ inputs.os }}
+          path: sdk/python/dist
+      - run: python -m pip install pytest dist/*.whl
+      # Run from a directory where python/belaydb/ is not importable, so the
+      # tests can only see the installed wheel.
+      - run: python -m pytest -v
