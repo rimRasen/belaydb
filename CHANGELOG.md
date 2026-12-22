@@ -12,6 +12,7 @@ All notable changes, by release. Versions follow [Semantic Versioning](https://s
 - Sleeps in parallel branches overlap: two parallel sleeps of an hour take one hour, not two. A sleeping branch no longer interrupts steps in other branches.
 - `belaydb.current_workflow_id()`, `WaitTimeoutError`; the command `belaydb queues`; `show` lists waiting steps and unread messages.
 - **Fixed: lost calls and damaged files when Python's `sqlite3` opens the same file in the same process** (Linux). On macOS belaydb now notices that its log was deleted and raises the new `DatabaseReplacedError`. It is still not allowed, see [the Python guide](docs/src/python.md#durability-settings).
+- Fixed: when several processes created the same new database at the same moment, some failed with "database is busy" or "not created by this engine". They now wait for each other.
 - **When you upgrade from 0.1.0:** stop every process that uses the database first. The file is upgraded when the new version opens it, and 0.1.0 can't read it afterwards. Runs continue where they were. `queue` is now a parameter of `app.start` itself, so a workflow function with a parameter of that name can no longer get it by keyword.
 
 ## [0.1.0] - 2026-12-21

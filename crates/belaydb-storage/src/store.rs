@@ -5,13 +5,14 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 
 use crate::config::StoreConfig;
 use crate::error::{StoreError, StoreResult};
 use crate::open::{self, OpenWarning};
-use crate::presence;
+use crate::presence::{self, Attached};
 use crate::schema;
 use crate::wal_guard::WalGuard;
 use crate::writer::{self, AtomicStats, Job, TypedJob, WalLimit, WriterStats, run_writer};
@@ -52,22 +53,7 @@ impl Store {
     /// [`Store::warnings`] and must be shown to the user.
     pub fn open(config: StoreConfig) -> StoreResult<Self> {
         let path = open::prepare_file(&config)?;
-        let opening = presence::begin();
-        WalGuard::check_others(&path)?;
-        let conn = open::open_writer(&path, &config)?;
-        // Reading makes SQLite open the log and its index.
-        conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
-            .map_err(StoreError::from_sqlite)?;
-        let guard = WalGuard::new(&path)?;
-        let attached = opening.attach(conn, &path, config.busy_timeout)?;
-        // The log could have been deleted until the locks were in place.
-        guard.check()?;
-        if let Some(conn) = attached.conn()
-            && !config.must_exist
-        {
-            let _writing = attached.writing();
-            schema::migrate(conn, &path)?;
-        }
+        let (attached, guard) = wait_while_busy(&config, || connect(&path, &config))?;
 
         let stats = Arc::new(AtomicStats::default());
         let (sender, receiver) = sync_channel::<Box<dyn Job>>(WRITE_QUEUE_DEPTH);
@@ -236,6 +222,50 @@ impl Store {
         // The pool holds only idle connections; a panic elsewhere cannot
         // leave it inconsistent.
         self.readers.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Open the writer connection and bring the schema up to date.
+fn connect(path: &Path, config: &StoreConfig) -> StoreResult<(Attached, Arc<WalGuard>)> {
+    let opening = presence::begin();
+    WalGuard::check_others(path)?;
+    let conn = open::open_writer(path, config)?;
+    // Reading makes SQLite open the log and its index.
+    conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
+        .map_err(StoreError::from_sqlite)?;
+    let guard = WalGuard::new(path)?;
+    let attached = opening.attach(conn, path, config.busy_timeout)?;
+    // The log could have been deleted until the locks were in place.
+    guard.check()?;
+    if let Some(conn) = attached.conn()
+        && !config.must_exist
+    {
+        let _writing = attached.writing();
+        schema::migrate(conn, path)?;
+    }
+    Ok((attached, guard))
+}
+
+/// SQLite doesn't always wait out the busy timeout: where waiting could be a
+/// deadlock, it fails at once. Switching a new file to WAL is such a case, so
+/// of several processes that create one database together some would fail.
+/// Starting over is safe, because nothing was handed out yet and migrations
+/// are transactions.
+// Real time is right here: this waits for other processes, as SQLite does
+// inside.
+#[allow(clippy::disallowed_methods)]
+fn wait_while_busy<T>(
+    config: &StoreConfig,
+    mut open: impl FnMut() -> StoreResult<T>,
+) -> StoreResult<T> {
+    let deadline = Instant::now() + config.busy_timeout;
+    loop {
+        match open() {
+            Err(StoreError::Busy) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            done => return done,
+        }
     }
 }
 

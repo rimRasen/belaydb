@@ -82,7 +82,14 @@ pub(crate) fn open_writer(path: &Path, config: &StoreConfig) -> StoreResult<Conn
     let no_checkpoint = DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE;
     conn.set_db_config(no_checkpoint, true)
         .map_err(StoreError::from_sqlite)?;
-    let (app_id, version) = schema::check_ownership(&conn, path)?;
+    // In one transaction: another process may be creating the database right
+    // now, and half before, half after would look like someone else's file.
+    conn.execute_batch("BEGIN")
+        .map_err(StoreError::from_sqlite)?;
+    let owner = schema::check_ownership(&conn, path);
+    conn.execute_batch("ROLLBACK")
+        .map_err(StoreError::from_sqlite)?;
+    let (app_id, version) = owner?;
     if config.must_exist {
         if app_id == 0 {
             // An empty file: fine to create a database in, but not one yet.

@@ -17,8 +17,6 @@ import sys
 
 import pytest
 
-import belaydb
-
 UNIX = os.name == "posix"
 MAC = sys.platform == "darwin"
 
@@ -117,10 +115,6 @@ os._exit(9)
 """
     args = [sys.executable, "-c", HEAD + body]
     dbs = [tmp_path / f"{n}.db" for n in range(3)]
-    for db in dbs:
-        # Creating one file from two processes at once is another matter
-        # (PROGRESS.md: "busy").
-        belaydb.App(db).close()
     procs = [
         subprocess.Popen([*args, str(db)], stderr=subprocess.PIPE, text=True)
         for db in dbs

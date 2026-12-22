@@ -7,8 +7,8 @@ What to do next. Finished work moves to `progress/` (M0 to M5 and the 2026-12-21
 - Workspace: 127 Rust tests (plus 2 power-loss tests that run in CI) and 254 Python tests (the fork test runs on Linux and macOS only); a nightly workflow runs the randomized tests with many more cases; fmt and clippy `-D warnings` clean.
 
 ## Next (in order)
+The owner said on 2026-12-22: fix the "busy" error, keep working through the milestones, and fix any other bug on the way. Releases still need their word.
 0. **0.1.0 on PyPI can lose calls or damage the file when `sqlite3` opens it in the same process** (A7). Fixed on `main` for Linux, detected on macOS (D161). A release is the owner's decision; `main` also holds M8, so it would be 0.2.0, or a 0.1.1 with only this fix from a branch.
-0. **"Busy" when several processes create the same new database at once** (also 0.1.0; found by D161's test in CI). On Linux with four processes about 30% of the opens fail at once instead of waiting; nothing is lost, and a second try works. Suspect: `check_ownership` and `PRAGMA journal_mode = WAL` in `open_writer`, where SQLite doesn't wait. First a failing test with real processes, then the fix.
 1. **G5**, transactional steps (D127), and the other v0.2 parts (PLAN §10).
 2. **M3 follow-ups:** torn-write faults; power cut during open.
 3. **`belaydb doctor`** (assumption A1, D120): hints about disks that lie about fsync. Decide first what it can honestly claim.
