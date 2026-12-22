@@ -7,7 +7,8 @@ All notable changes, by release. Versions follow [Semantic Versioning](https://s
 ## Unreleased
 
 - Changing workflow code while runs are unfinished: `if belaydb.patched("name"):` (Python; `patched_async` in async workflows) and `await patched("name")` (TypeScript). Runs that were already past that point keep the old code, all others take the new. `belaydb show` lists the changes that a run took. See `docs/src/changing-code.md`.
-- The database format is now version 10. 0.2.0 can't open the file afterwards.
+- Schedules: `app.schedule("weekly", "0 8 * * MON", workflow, timezone="Europe/Berlin")` starts a workflow by the calendar, one run per planned time with any number of workers. Also `app.unschedule`, `app.schedules`, and the commands `belaydb schedules` and `unschedule`. See `docs/src/schedules.md`.
+- The database format is now version 11. 0.2.0 can't open the file afterwards.
 - Example: an AI agent that survives being killed, `sdk/python/examples/durable_agent.py`.
 
 ## [0.2.0] - 2026-12-22

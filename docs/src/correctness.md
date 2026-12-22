@@ -260,6 +260,19 @@ the failed step, so an old run could have taken the new code and, say, paid with
 the new service after the old one. Of eleven bugs planted one at a time, nine
 were caught at once; two tests were extended until they caught the other two.
 
+**Schedules (G16, 2026-12-22).** The next planned time is compared with a search
+that looks at the local clock in every single minute (150 random expressions
+around clock changes in five zones), and with Python's own zone data (daily
+times through two years, five zones). Random schedules with pauses, restarts and
+two workers must start exactly the runs that simple arithmetic predicts. Three
+processes whose clocks run ahead of one another, and a process killed again and
+again, give every planned time one run. Of 21 bugs planted one at a time in the
+calendar, the engine and both SDKs, 19 were caught at once, one of them by the
+TypeScript compiler. A forgotten queue
+needed another check in a test. The other bug changed nothing: it showed that a
+part of the search was needless, and that part is gone. Not tested: power loss
+while a schedule starts a run. It is one transaction, like every other write.
+
 **Messages, children and queues (2026-12-22).** 37 tests of the public API. Eleven
 bugs planted in the SDK one at a time are caught. At first three slipped through: one was no bug
 as planted, and two were races that the tests didn't hit; those tests now force the timing.

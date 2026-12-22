@@ -75,7 +75,7 @@ Steps 1 to 3 had finished, so their results came from `quickstart.db`. Step 4 wa
 
 - **More than one machine.** One SQLite file means one machine, and never a network drive.
 - **You want to open the same file with Python's `sqlite3` in the same process.** That can lose data. On Linux, reading did no harm in our tests, apart from rare losses under extreme load, but writing is not protected. On macOS belaydb can only notice the damage and stop. Use `app.query()` instead; [details](https://github.com/rimRasen/belaydb/blob/main/docs/src/python.md#durability-settings).
-- **You need cron schedules.** Not built yet.
+- **You need cron schedules today.** They are built, but come only with 0.3.
 - **You want something proven in production.** It is well tested, but young. The API may still change before 1.0.
 
 The [comparison](https://github.com/rimRasen/belaydb/blob/main/docs/src/comparison.md) says when another engine fits better.

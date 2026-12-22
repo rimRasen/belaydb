@@ -19,6 +19,8 @@ order-1   order     sleeping  2026-12-21 21:19:05Z  until 2026-12-21 21:19:55Z
 | `belaydb show DB RUN` | One run: state, input, result, every finished step, steps that wait or will be retried, messages it has not taken, and [code changes](changing-code.md) it took |
 | `belaydb stats DB` | Number of runs by workflow and state |
 | `belaydb queues DB` | Queues: their limits, how many of their runs execute now, and how many have not started |
+| `belaydb schedules DB` | [Schedules](schedules.md): workflow, cron expression, next planned time, and the last one that started a run |
+| `belaydb unschedule DB NAME...` | Removes schedules. Runs that they started stay |
 | `belaydb cancel DB RUN...` | Cancels runs that have not finished, and their unfinished children. A worker executing one stops at its next step |
 | `belaydb retry DB RUN...` | Puts failed runs back in the queue |
 | `belaydb retry DB --all` | The same for every run that is failed now; `--name` limits it to one workflow |

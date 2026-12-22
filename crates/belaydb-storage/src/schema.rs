@@ -503,6 +503,34 @@ mod tests {
         assert_eq!(row("SELECT CAST(count(*) AS TEXT) FROM steps"), "0");
     }
 
+    /// v10 -> v11 adds the empty table for schedules (D200). Every row stays.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn upgrades_v10_with_the_table_for_schedules() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v10.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys = ON; PRAGMA application_id = {APPLICATION_ID};
+             {} PRAGMA user_version = 10;
+             INSERT INTO workflows (id, name, status, created_at_ms, updated_at_ms)
+             VALUES ('w', 'flow', 'pending', 0, 7);
+             INSERT INTO belaydb_patches VALUES ('w', '', 1, 'p');",
+            MIGRATIONS[..10].concat()
+        ))
+        .unwrap();
+
+        migrate(&conn, &path).unwrap();
+
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(count("PRAGMA user_version"), SCHEMA_VERSION);
+        assert_eq!(
+            count("SELECT updated_at_ms FROM workflows JOIN belaydb_patches ON workflow_id = id"),
+            7
+        );
+        assert_eq!(count("SELECT count(*) FROM belaydb_schedules"), 0);
+    }
+
     /// v9 -> v10 adds two empty tables for `patched` (D197). Every row stays,
     /// and their rows go with their run.
     #[test]

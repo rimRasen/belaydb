@@ -61,6 +61,6 @@ moves it. Real-time behaviour (lease renewal thread, `poll_interval`,
 
 ## 11. Not supported
 
-Cron, custom serializers. Calling a workflow function
+Custom serializers. Calling a workflow function
 directly inside another workflow runs it inline as plain code; use
 `belaydb.start_child` (section 13).

@@ -62,6 +62,7 @@ test("schedule refuses wrong arguments and workflow code", async (t) => {
   const flow = app.workflow("flow", async () => {});
   const every = "* * * * *";
   await assert.rejects(app.schedule("s", "@daily", flow, []), /5 fields/);
+  await assert.rejects(app.schedule("s", "@daily", flow, []), RangeError);
   await assert.rejects(app.schedule("s", every, flow, [], { timezone: "Berlin" }), /time zone/);
   await assert.rejects(app.schedule("s", every, flow, [], { queue: "nowhere" }), /nowhere/);
   await assert.rejects(app.schedule("s", every, flow, [], { maxDelayMs: 0 }), RangeError);

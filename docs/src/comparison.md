@@ -4,7 +4,7 @@ Facts about other projects were checked on **2026-12-21** against their own
 docs and repositories, linked below. There are no performance numbers here.
 
 **Read this first.** belaydb is new and unproven in production. It runs on one
-machine only and has no cron yet (see the [Roadmap](roadmap.md)). Its
+machine only, and [cron](schedules.md) comes only with 0.3. Its
 [TypeScript SDK](typescript.md) is built, but not on npm yet. If you need any of
 those today, pick another engine from this page.
 
@@ -42,7 +42,7 @@ and a 2020 post describes
 [taking server components down during long runs](https://temporal.io/blog/temporal-transparency-7).
 
 **DBOS Transact.** The closest to belaydb in design. Choose it if you run
-Postgres, or need several machines or cron. What it says about
+Postgres, or need several machines. What it says about
 SQLite depends on the language:
 
 - Python: the default, but

@@ -7,6 +7,7 @@
 - [An AI agent that survives crashes](agents.md)
 - [Messages, child workflows, queues](messaging.md)
 - [Your own tables: transaction steps](transactions.md)
+- [Starting workflows on a schedule](schedules.md)
 - [Changing workflow code](changing-code.md)
 - [Deleting old runs](retention.md)
 - [Traces and metrics](telemetry.md)

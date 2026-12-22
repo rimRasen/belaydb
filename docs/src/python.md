@@ -326,7 +326,8 @@ Every public error derives from `belaydb.BelayError`: `StorageError`,
 
 ## Current limitations
 
-- No cron schedules or custom serializers: arguments and results are JSON.
+- No cron schedules before 0.3 (see [Schedules](schedules.md)).
+- No custom serializers: arguments and results are JSON.
 - Calling one workflow function directly from another runs it inline as plain
   code; it is not a child workflow (`belaydb.start_child` starts one).
 - Timeouts only on `async def` steps.

@@ -112,3 +112,7 @@ With the App option `telemetry`, the module `@opentelemetry/api` of the applicat
 ## 15. Changing workflow code
 
 `await patched(name)` returns whether this run may take the changed code called `name` from here on (G15). `false` if the run was already past this place with the old code. The rules are those of section 18 of the [Python contract](../python/api/s18-changing-code.md). The place is the one of the call, not of the `await`. The name follows the rules for step names. Outside a workflow or inside a step it throws `NotInWorkflowError`. Without `await`, the promise counts as true in an `if`: TypeScript reports that as an error, JavaScript doesn't.
+
+## 16. Schedules
+
+`await app.schedule(name, cron, workflow, args, { timezone, queue, maxDelayMs })` creates a schedule in the database or replaces it (G16); workers then start the workflow at the planned times. `await app.unschedule(name)` deletes it and returns whether there was one. `await app.schedules()` returns all as `ScheduleInfo`: `name`, `workflow`, `cron`, `timezone`, `queue`, `maxDelayMs`, `nextAt` and `lastAt` as `Date`; what isn't set is missing. The rules are those of section 19 of the [Python contract](../python/api/s19-schedules.md). A wrong cron expression, time zone, queue, name or `maxDelayMs` throws `RangeError`, a wrong type `TypeError`. In workflow code all three throw a `BelayError`.

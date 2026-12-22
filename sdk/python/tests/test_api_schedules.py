@@ -174,13 +174,14 @@ def test_next_times_agree_with_zoneinfo(app, clock, zone):
 
 TICKS = 40
 PROGRAM = """
-import sys, belaydb
+import sys, time, belaydb
 path, state, first = sys.argv[1], sys.argv[2], int(sys.argv[3])
 clock = belaydb.ManualClock({start})
 app = belaydb.App(path, clock=clock)
 
 @app.step()
 def work():
+    time.sleep(0.005)  # so that a kill often comes in the middle
     return 1
 
 @app.workflow()
@@ -205,7 +206,7 @@ def assert_each_tick_ran_once(path):
         def work():
             return 1
 
-        @app.workflow()
+        @app.workflow(name="flow")
         def flow():
             return work()
 

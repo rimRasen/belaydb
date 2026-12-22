@@ -67,5 +67,5 @@ This engine is the wrong choice if:
   [transaction steps](transactions.md).
 - **You want a hosted service or a web dashboard.** Neither is planned before
   v1.0. There is a [command line](cli.md) instead.
-- **You need cron schedules.** Not built yet; see the [roadmap](roadmap.md).
+- **You need cron schedules today.** They are built, but come only with 0.3.
 - **You need something proven in production.** It is well tested, but young.

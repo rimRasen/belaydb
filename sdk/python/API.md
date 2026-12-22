@@ -29,3 +29,4 @@ Code and tests cite these as "API.md section N". Read only the file you need.
 | 16 Deleting old runs (`prune`, `retention`) | [`api/s16-retention.md`](api/s16-retention.md) |
 | 17 Telemetry (OpenTelemetry) | [`api/s17-telemetry.md`](api/s17-telemetry.md) |
 | 18 Changing workflow code (`patched`) | [`api/s18-changing-code.md`](api/s18-changing-code.md) |
+| 19 Schedules (cron) | [`api/s19-schedules.md`](api/s19-schedules.md) |

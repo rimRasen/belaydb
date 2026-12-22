@@ -21,7 +21,7 @@ file cannot both run it: the second waits, then sees the new version and does
 nothing. A file written by a newer engine is refused (`SchemaTooNew`), never
 "downgraded". Released migrations are never edited; changes are appended.
 
-**Current schema, v10** (all tables `STRICT`, so SQLite enforces column types):
+**Current schema, v11** (all tables `STRICT`, so SQLite enforces column types):
 
 `workflows`: one row per run.
 
@@ -115,6 +115,10 @@ and `name`. `belaydb_reached` (v10) holds, per branch of a run that failed, how
 far it had come: failing a run removes its waiting steps, and retrying it the
 failed one, but `patched` must still know about them.
 
+`belaydb_schedules` (v11): one row per schedule (G16). `next_at_ms` is the next
+planned time and `computed_at_ms` when it was computed: if that lies in the
+future, the clock was set back, and it is computed again.
+
 **Deleting runs** (v9). Deleting a row of `workflows` deletes everything that
 belongs to the run (`ON DELETE CASCADE`). Three indexes make it cheap to find
 what may go: `belaydb_workflows_finished` (finished runs without a parent, by
@@ -126,4 +130,4 @@ deadlines from a separate `timers` table to `workflows.wake_at_ms`, added
 `recoveries`, and replaced one general index by the three above; v5 added
 `steps.fingerprint`; v6 added `messages`, `waits` and `waiting`; v7 children;
 v8 queues; v9 the three indexes for deleting runs; v10 `belaydb_patches` and
-`belaydb_reached`. 0.1.0 has v5, 0.2.0 has v9.
+`belaydb_reached`; v11 `belaydb_schedules`. 0.1.0 has v5, 0.2.0 has v9.
