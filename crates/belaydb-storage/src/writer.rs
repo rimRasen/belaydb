@@ -79,6 +79,8 @@ pub(crate) enum RunStatus {
 /// A type-erased write operation.
 pub(crate) trait Job: Send {
     fn run(&mut self, conn: &Connection) -> RunStatus;
+    /// Whether it needs a transaction of its own (DECISIONS D165).
+    fn alone(&self) -> bool;
     /// Deliver the final answer. `batch` is the commit outcome for the whole
     /// transaction; operations that did not succeed report their own error.
     fn finish(self: Box<Self>, batch: Result<(), &BatchFailure>);
@@ -92,6 +94,9 @@ pub(crate) enum BatchFailure {
     Failed(String),
     /// The log is not ours any more; holds the database's path.
     WalReplaced(PathBuf),
+    /// SQLite refused to commit because of the data: a deferred foreign key.
+    /// Only user SQL has those, and it is alone in its batch.
+    Rejected(String, i32),
 }
 
 impl BatchFailure {
@@ -102,6 +107,10 @@ impl BatchFailure {
         );
         if busy {
             Self::Busy
+        } else if let (Some(rusqlite::ErrorCode::ConstraintViolation), Some(sqlite)) =
+            (e.sqlite_error_code(), e.sqlite_error())
+        {
+            Self::Rejected(e.to_string(), sqlite.extended_code.get())
         } else {
             Self::Failed(e.to_string())
         }
@@ -115,6 +124,10 @@ impl BatchFailure {
         match self {
             Self::Busy => StoreError::Busy,
             Self::Failed(message) => StoreError::TransactionFailed(message.clone()),
+            Self::Rejected(message, code) => StoreError::Sql {
+                message: message.clone(),
+                code: Some(*code),
+            },
             Self::WalReplaced(path) => StoreError::WalReplaced { path: path.clone() },
         }
     }
@@ -124,6 +137,7 @@ pub(crate) struct TypedJob<R, E, F> {
     f: Option<F>,
     result: Option<Result<R, E>>,
     reply: SyncSender<Result<R, E>>,
+    alone: bool,
 }
 
 impl<R, E, F> TypedJob<R, E, F> {
@@ -132,7 +146,13 @@ impl<R, E, F> TypedJob<R, E, F> {
             f: Some(f),
             result: None,
             reply,
+            alone: false,
         }
+    }
+
+    pub(crate) fn alone(mut self) -> Self {
+        self.alone = true;
+        self
     }
 }
 
@@ -142,6 +162,10 @@ where
     E: From<StoreError> + Send + 'static,
     F: FnOnce(&Connection) -> Result<R, E> + Send + 'static,
 {
+    fn alone(&self) -> bool {
+        self.alone
+    }
+
     fn run(&mut self, conn: &Connection) -> RunStatus {
         let Some(f) = self.f.take() else {
             return RunStatus::Done;
@@ -155,9 +179,12 @@ where
 
         // An operation must not end the surrounding transaction itself.
         if conn.is_autocommit() {
-            self.result = Some(Err(E::from(StoreError::TransactionFailed(
-                "a write operation ended the batch transaction itself".into(),
-            ))));
+            self.result = Some(Err(match outcome {
+                Ok(Err(e)) => e,
+                _ => E::from(StoreError::TransactionFailed(
+                    "a write operation ended the batch transaction itself".into(),
+                )),
+            }));
             return RunStatus::Poisoned;
         }
 
@@ -283,10 +310,17 @@ pub(crate) fn run_writer(
         return;
     };
     let max_batch = max_batch.max(1);
-    while let Ok(first) = rx.recv() {
+    // An operation that must be alone and came while a batch was collected.
+    let mut held_back = None;
+    while let Some(first) = held_back.take().or_else(|| rx.recv().ok()) {
+        let alone = first.alone();
         let mut batch = vec![first];
-        while batch.len() < max_batch {
+        while !alone && batch.len() < max_batch {
             match rx.try_recv() {
+                Ok(job) if job.alone() => {
+                    held_back = Some(job);
+                    break;
+                }
                 Ok(job) => batch.push(job),
                 Err(TryRecvError::Empty | TryRecvError::Disconnected) => break,
             }

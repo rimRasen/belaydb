@@ -97,6 +97,7 @@ class Engine:
         seed: int | None = None,
         max_recoveries: int | None = None,
         max_payload_bytes: int | None = None,
+        max_transaction_ms: int | None = None,
     ) -> None: ...
     @property
     def warnings(self) -> list[str]: ...

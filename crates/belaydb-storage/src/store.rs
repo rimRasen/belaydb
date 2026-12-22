@@ -2,7 +2,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -14,6 +14,8 @@ use crate::error::{StoreError, StoreResult};
 use crate::open::{self, OpenWarning};
 use crate::presence::{self, Attached};
 use crate::schema;
+use crate::sql::{SqlParams, SqlResult, UserSql};
+use crate::transaction::{Holders, Transaction};
 use crate::wal_guard::WalGuard;
 use crate::writer::{self, AtomicStats, Job, TypedJob, WalLimit, WriterStats, run_writer};
 
@@ -29,9 +31,12 @@ pub struct Store {
     warnings: Vec<OpenWarning>,
     sender: Option<SyncSender<Box<dyn Job>>>,
     writer: Option<JoinHandle<()>>,
-    readers: Mutex<Vec<Connection>>,
+    readers: Mutex<Vec<Reader>>,
     stats: Arc<AtomicStats>,
     guard: Arc<WalGuard>,
+    /// Switches the writer connection to user SQL.
+    user_sql: UserSql,
+    holders: Holders,
     /// Process that opened the store. See [`Store::check_process`].
     pid: u32,
 }
@@ -53,7 +58,7 @@ impl Store {
     /// [`Store::warnings`] and must be shown to the user.
     pub fn open(config: StoreConfig) -> StoreResult<Self> {
         let path = open::prepare_file(&config)?;
-        let (attached, guard) = wait_while_busy(&config, || connect(&path, &config))?;
+        let (attached, guard, user_sql) = wait_while_busy(&config, || connect(&path, &config))?;
 
         let stats = Arc::new(AtomicStats::default());
         let (sender, receiver) = sync_channel::<Box<dyn Job>>(WRITE_QUEUE_DEPTH);
@@ -87,6 +92,8 @@ impl Store {
             readers: Mutex::new(Vec::new()),
             stats,
             guard,
+            user_sql,
+            holders: Holders::default(),
             pid: std::process::id(),
         })
     }
@@ -131,18 +138,48 @@ impl Store {
         E: From<StoreError> + Send + 'static,
         F: FnOnce(&Connection) -> Result<R, E> + Send + 'static,
     {
-        self.check_process().map_err(E::from)?;
-        let sender = self
-            .sender
-            .as_ref()
-            .ok_or_else(|| E::from(StoreError::WriterStopped))?;
-        let (reply_tx, reply_rx) = sync_channel(1);
-        sender
-            .send(Box::new(TypedJob::<R, E, F>::new(f, reply_tx)))
-            .map_err(|_| E::from(StoreError::WriterStopped))?;
-        reply_rx
+        self.holders.check().map_err(E::from)?;
+        self.submit(f, false)
+            .map_err(E::from)?
             .recv()
             .map_err(|_| E::from(StoreError::WriterStopped))?
+    }
+
+    fn submit<R, E, F>(&self, f: F, alone: bool) -> StoreResult<Receiver<Result<R, E>>>
+    where
+        R: Send + 'static,
+        E: From<StoreError> + Send + 'static,
+        F: FnOnce(&Connection) -> Result<R, E> + Send + 'static,
+    {
+        self.check_process()?;
+        let sender = self.sender.as_ref().ok_or(StoreError::WriterStopped)?;
+        let (reply_tx, reply_rx) = sync_channel(1);
+        let job = TypedJob::<R, E, F>::new(f, reply_tx);
+        sender
+            .send(Box::new(if alone { job.alone() } else { job }))
+            .map_err(|_| StoreError::WriterStopped)?;
+        Ok(reply_rx)
+    }
+
+    /// Open a write transaction for SQL that the user writes, after running
+    /// `first` in it.
+    ///
+    /// Nothing else is written to the database until it ends, so the time
+    /// that the caller spends between its statements is limited to `limit` in
+    /// total. After that it is rolled back.
+    pub fn transaction<E, F>(&self, limit: Duration, first: F) -> Result<Transaction<E>, E>
+    where
+        E: From<StoreError> + Send + 'static,
+        F: FnOnce(&Connection) -> Result<(), E> + Send + 'static,
+    {
+        Transaction::begin(&self.holders, self.user_sql.clone(), limit, first, |f| {
+            self.submit(f, true)
+        })
+    }
+
+    /// Run one statement of the user that only reads.
+    pub fn query(&self, sql: &str, params: &SqlParams) -> StoreResult<SqlResult> {
+        self.read_with(|reader| reader.user_sql.run(&reader.conn, sql, params))
     }
 
     /// Run `f` on a read-only connection inside a read transaction, so all
@@ -151,6 +188,13 @@ impl Store {
     pub fn read<R, F>(&self, f: F) -> StoreResult<R>
     where
         F: FnOnce(&Connection) -> StoreResult<R>,
+    {
+        self.read_with(|reader| f(&reader.conn))
+    }
+
+    fn read_with<R, F>(&self, f: F) -> StoreResult<R>
+    where
+        F: FnOnce(&Reader) -> StoreResult<R>,
     {
         self.check_process()?;
         // Before, so that no new connection opens a file that isn't ours, and
@@ -164,15 +208,20 @@ impl Store {
 
     fn read_unchecked<R, F>(&self, f: F) -> StoreResult<R>
     where
-        F: FnOnce(&Connection) -> StoreResult<R>,
+        F: FnOnce(&Reader) -> StoreResult<R>,
     {
-        let conn = match self.lock_readers().pop() {
+        let reader = match self.lock_readers().pop() {
             Some(c) => c,
-            None => open::open_reader(&self.path, &self.config)?,
+            None => {
+                let mut conn = open::open_reader(&self.path, &self.config)?;
+                let user_sql = UserSql::install(&mut conn)?;
+                Reader { conn, user_sql }
+            }
         };
+        let conn = &reader.conn;
         conn.execute_batch("BEGIN")
             .map_err(StoreError::from_sqlite)?;
-        let outcome = catch_unwind(AssertUnwindSafe(|| f(&conn)));
+        let outcome = catch_unwind(AssertUnwindSafe(|| f(&reader)));
         // Read-only: ending with ROLLBACK is always correct and releases the
         // snapshot so WAL checkpoints are not held back.
         let ended = conn.execute_batch("ROLLBACK");
@@ -181,7 +230,7 @@ impl Store {
                 if ended.is_ok() {
                     let mut pool = self.lock_readers();
                     if pool.len() < self.config.max_readers {
-                        pool.push(conn);
+                        pool.push(reader);
                     }
                 }
                 result
@@ -218,18 +267,24 @@ impl Store {
         rusqlite::version()
     }
 
-    fn lock_readers(&self) -> std::sync::MutexGuard<'_, Vec<Connection>> {
+    fn lock_readers(&self) -> std::sync::MutexGuard<'_, Vec<Reader>> {
         // The pool holds only idle connections; a panic elsewhere cannot
         // leave it inconsistent.
         self.readers.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
+struct Reader {
+    conn: Connection,
+    user_sql: UserSql,
+}
+
 /// Open the writer connection and bring the schema up to date.
-fn connect(path: &Path, config: &StoreConfig) -> StoreResult<(Attached, Arc<WalGuard>)> {
+fn connect(path: &Path, config: &StoreConfig) -> StoreResult<(Attached, Arc<WalGuard>, UserSql)> {
     let opening = presence::begin();
     WalGuard::check_others(path)?;
-    let conn = open::open_writer(path, config)?;
+    let mut conn = open::open_writer(path, config)?;
+    let user_sql = UserSql::install(&mut conn)?;
     // Reading makes SQLite open the log and its index.
     conn.query_row("SELECT count(*) FROM sqlite_schema", [], |_| Ok(()))
         .map_err(StoreError::from_sqlite)?;
@@ -243,7 +298,7 @@ fn connect(path: &Path, config: &StoreConfig) -> StoreResult<(Attached, Arc<WalG
         let _writing = attached.writing();
         schema::migrate(conn, path)?;
     }
-    Ok((attached, guard))
+    Ok((attached, guard, user_sql))
 }
 
 /// SQLite doesn't always wait out the busy timeout: where waiting could be a

@@ -12,7 +12,7 @@ readme = "README.md"
 publish = true
 
 [dependencies]
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "hooks"] }
 thiserror = "2.0.21"
 
 [lints]

@@ -453,4 +453,35 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(row("SELECT CAST(count(*) AS TEXT) FROM steps"), "0");
     }
+
+    /// D167: users have tables in this file too. A new engine table or index
+    /// whose name isn't reserved could be one of theirs already, and the
+    /// migration would fail on their machine.
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn every_engine_name_is_reserved() {
+        use crate::sql::{ENGINE_TABLES, RESERVED_PREFIX};
+        /// Migrations from before names were reserved.
+        const OLD: usize = 8;
+        let conn = Connection::open_in_memory().unwrap();
+        let names = |kind: &str| -> std::collections::BTreeSet<String> {
+            let sql = "SELECT name FROM sqlite_schema WHERE type = ?1 AND name NOT LIKE 'sqlite_%'";
+            let mut st = conn.prepare(sql).unwrap();
+            let names = st.query_map([kind], |r| r.get(0)).unwrap();
+            names.map(Result::unwrap).collect()
+        };
+        for sql in &MIGRATIONS[..OLD] {
+            conn.execute_batch(sql).unwrap();
+        }
+        assert_eq!(names("table"), ENGINE_TABLES.map(str::to_owned).into());
+        let old = ["table", "index", "trigger", "view"].map(names);
+        for sql in &MIGRATIONS[OLD..] {
+            conn.execute_batch(sql).unwrap();
+        }
+        for (kind, old) in ["table", "index", "trigger", "view"].into_iter().zip(old) {
+            for name in names(kind).difference(&old) {
+                assert!(name.starts_with(RESERVED_PREFIX), "{kind} {name}");
+            }
+        }
+    }
 }

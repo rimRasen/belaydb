@@ -17,8 +17,8 @@ mod families;
 
 use belaydb_core::{Engine, EngineConfig, Outcome, SystemClock, WorkflowStatus};
 use belaydb_crashtest::{
-    Ack, ENCODING, Event, Slot, WORKFLOW_NAME, expected_bytes, expected_payload, run_id,
-    run_number, step_name,
+    Ack, ENCODING, Event, Slot, WORKFLOW_NAME, expected_bytes, expected_payload, is_transactional,
+    run_id, run_number, step_name,
 };
 use belaydb_storage::{Store, StoreConfig, StoreResult};
 
@@ -100,13 +100,14 @@ impl Acked {
             .find(|&n| all(n))
     }
 
-    /// The newest run whose start, steps and completion were acknowledged.
-    pub fn newest_completed(&self) -> Option<u64> {
+    /// The newest run whose start, steps and completion were acknowledged,
+    /// and whose step 0 is transactional or not.
+    pub fn newest_completed(&self, transactional: bool) -> Option<u64> {
         let whole = |a: &RunAcks| a.started && a.steps.contains(&0) && a.completed;
         self.runs
             .iter()
             .rev()
-            .find(|(_, a)| whole(a))
+            .find(|&(&run, a)| whole(a) && is_transactional(run, 0) == transactional)
             .map(|(&run, _)| run)
     }
 
@@ -369,7 +370,47 @@ fn read_all(
         }
         found.steps.insert(idx);
     }
-    Ok(Ok(stored))
+    Ok(check_effects(c, &stored)?.map(|()| stored))
+}
+
+/// G5: the user's tables show exactly the transactional steps that are
+/// recorded, each once.
+fn check_effects(
+    c: &belaydb_storage::rusqlite::Connection,
+    stored: &BTreeMap<u64, Found>,
+) -> StoreResult<Result<(), String>> {
+    let recorded: Vec<(u64, u32)> = stored
+        .iter()
+        .flat_map(|(&run, found)| found.steps.iter().map(move |&idx| (run, idx)))
+        .filter(|&(run, idx)| is_transactional(run, idx))
+        .collect();
+    let exists: i64 = c.query_row(
+        "SELECT count(*) FROM sqlite_schema WHERE name IN ('effects', 'total')",
+        [],
+        |r| r.get(0),
+    )?;
+    if exists == 0 && recorded.is_empty() {
+        return Ok(Ok(())); // killed before the tables were created
+    }
+    let mut st = c.prepare("SELECT run, idx FROM effects ORDER BY run, idx")?;
+    let effects = st
+        .query_map([], |r| Ok((r.get::<_, i64>(0)? as u64, r.get(1)?)))?
+        .collect::<Result<Vec<(u64, u32)>, _>>()?;
+    let total: i64 = c.query_row("SELECT n FROM total", [], |r| r.get(0))?;
+    if effects != recorded || total != recorded.len() as i64 {
+        let (left, right): (BTreeSet<_>, BTreeSet<_>) =
+            (effects.iter().collect(), recorded.iter().collect());
+        return Ok(Err(format!(
+            "{} transactional steps are recorded, but the user's tables have {} rows and the \
+             total {total}; only in one of them: {:?}",
+            recorded.len(),
+            effects.len(),
+            left.symmetric_difference(&right)
+                .take(8)
+                .collect::<Vec<_>>(),
+        )));
+    }
+    Ok(Ok(()))
 }
 
 fn is_payload(bytes: Option<Vec<u8>>, encoding: Option<String>, run: u64, slot: Slot) -> bool {

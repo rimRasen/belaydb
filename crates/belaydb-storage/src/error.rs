@@ -13,6 +13,35 @@ pub enum StoreError {
     #[error("sqlite: {0}")]
     Sqlite(#[from] rusqlite::Error),
 
+    /// A statement of the user failed, or was refused. Not a failure of the
+    /// database.
+    #[error("{message}")]
+    Sql {
+        /// What SQLite, or belaydb, says about it.
+        message: String,
+        /// SQLite's extended error code, if it comes from SQLite.
+        code: Option<i32>,
+    },
+
+    /// User code held a [`crate::Transaction`] open for too long.
+    #[error(
+        "the transaction was rolled back: the code between its statements took more than {limit:?} \
+         in total, and nothing else can be written to the database meanwhile"
+    )]
+    TransactionTooLong {
+        /// The limit.
+        limit: std::time::Duration,
+    },
+
+    /// The [`crate::Transaction`] has already ended.
+    #[error("the transaction has already ended")]
+    TransactionOver,
+
+    /// A write by a thread that has a [`crate::Transaction`] open. It would
+    /// wait for itself.
+    #[error("not possible while this thread has a transaction open: it would wait for itself")]
+    InsideTransaction,
+
     /// Another process held the database lock for longer than the busy
     /// timeout. Safe to retry.
     #[error("database is busy (locked by another connection beyond the busy timeout)")]

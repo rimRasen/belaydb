@@ -293,7 +293,8 @@ impl Engine {
     #[new]
     #[allow(clippy::too_many_arguments)] // mirrors the Python call signature
     #[pyo3(signature = (path, *, lease_ms = 30_000, synchronous = "full", clock = None, seed = None,
-                        max_recoveries = None, max_payload_bytes = None))]
+                        max_recoveries = None, max_payload_bytes = None,
+                        max_transaction_ms = None))]
     fn new(
         py: Python<'_>,
         path: PathBuf,
@@ -303,6 +304,7 @@ impl Engine {
         seed: Option<u64>,
         max_recoveries: Option<u32>,
         max_payload_bytes: Option<usize>,
+        max_transaction_ms: Option<u64>,
     ) -> PyResult<Self> {
         let mut config = StoreConfig::new(path);
         config.synchronous = match synchronous {
@@ -333,6 +335,7 @@ impl Engine {
                 lease_duration: ms(lease_ms),
                 max_recoveries: max_recoveries.unwrap_or(defaults.max_recoveries),
                 max_payload_bytes: max_payload_bytes.unwrap_or(defaults.max_payload_bytes),
+                max_transaction: max_transaction_ms.map_or(defaults.max_transaction, ms),
             },
         );
         if let Some(seed) = seed {

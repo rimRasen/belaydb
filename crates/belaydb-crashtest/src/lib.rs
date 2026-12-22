@@ -150,6 +150,13 @@ pub fn step_name(idx: u32) -> String {
     format!("s{idx}")
 }
 
+/// Whether step `idx` of run `run` is transactional (G5): together with its
+/// result it adds the row `(run, idx)` to the table `effects` and one to the
+/// number in `total`.
+pub fn is_transactional(run: u64, idx: u32) -> bool {
+    run % 2 == 1 && idx.is_multiple_of(2)
+}
+
 /// A payload the writer stores for a run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Slot {

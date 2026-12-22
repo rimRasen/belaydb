@@ -43,9 +43,10 @@ use belaydb_core::{
 };
 use belaydb_crashtest::{
     Ack, CHILD_NAME, Event, OUTSIDE, PARENT_NAME, REPLY, Slot, WORKFLOW_NAME, child_id,
-    expected_payload, family_member, parent_id, run_id, run_number, step_count, step_name,
+    expected_payload, family_member, is_transactional, parent_id, run_id, run_number, step_count,
+    step_name,
 };
-use belaydb_storage::{Store, StoreConfig, Synchronous};
+use belaydb_storage::{SqlParams, Store, StoreConfig, Synchronous};
 
 /// Concurrent worker threads. Enough to make batches of more than one write
 /// common, few enough to start quickly.
@@ -89,6 +90,10 @@ fn main() {
             ..EngineConfig::default()
         },
     );
+
+    if let Err(e) = create_tables(&engine) {
+        fail(&format!("creating the user's tables failed: {e}"));
+    }
 
     let next_run = Arc::new(AtomicU64::new(first));
     let threads: Vec<_> = (0..THREADS)
@@ -137,6 +142,32 @@ fn work_forever(engine: &Engine, next_run: &AtomicU64) -> ! {
     }
 }
 
+/// Tables of the user, for the transactional steps.
+fn create_tables(engine: &Engine) -> EngineResult<()> {
+    let tx = engine.begin_transaction()?;
+    for sql in [
+        // No constraint that would hide a second execution.
+        "CREATE TABLE IF NOT EXISTS effects (run INTEGER, idx INTEGER)",
+        "CREATE TABLE IF NOT EXISTS total (n INTEGER)",
+        "INSERT INTO total SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM total)",
+    ] {
+        tx.execute(sql, SqlParams::Positional(vec![]))?;
+    }
+    tx.commit(|_| Ok(()))
+}
+
+/// Record a step together with its effect on the user's tables (G5).
+fn transactional_step(engine: &Engine, lease: &Lease, run: u64, idx: u32) -> EngineResult<()> {
+    let tx = engine.begin_step(lease, idx, &*step_name(idx))?;
+    let row = vec![(run as i64).into(), i64::from(idx).into()];
+    tx.execute(
+        "INSERT INTO effects VALUES (?, ?)",
+        SqlParams::Positional(row),
+    )?;
+    tx.execute("UPDATE total SET n = n + 1", SqlParams::Positional(vec![]))?;
+    tx.commit(expected_payload(run, Slot::Step(idx))?)
+}
+
 fn start(engine: &Engine, run: u64) -> EngineResult<()> {
     let input = expected_payload(run, Slot::Input)?;
     match engine.start_workflow(&run_id(run)?, WORKFLOW_NAME, Some(input))? {
@@ -161,7 +192,11 @@ fn execute(engine: &Engine, lease: &Lease) -> EngineResult<()> {
         let result = Outcome::Ok(expected_payload(run, Slot::Step(idx))?);
         match engine.lookup_step(id, idx, &step_name(idx))? {
             None => {
-                engine.record_step(lease, idx, &step_name(idx), result)?;
+                if is_transactional(run, idx) {
+                    transactional_step(engine, lease, run, idx)?;
+                } else {
+                    engine.record_step(lease, idx, &step_name(idx), result)?;
+                }
                 acknowledge(Ack::Step(run, idx));
             }
             Some(recorded) if recorded == result => {}

@@ -51,10 +51,10 @@ const MAX_RUN_MS: u64 = 300;
 /// lets kills land in the creation of the database again and again.
 const KILLS_PER_DATABASE: u64 = 50;
 
-/// G1, G3, G7, G9, G13: every call acknowledged before a process kill is
+/// G1, G3, G5, G7, G9, G13: every call acknowledged before a process kill is
 /// intact after reopening.
 #[test]
-fn g1_g3_g7_g9_g13_acknowledged_calls_survive_process_kill() {
+fn g1_g3_g5_g7_g9_g13_acknowledged_calls_survive_process_kill() {
     let seed = seed("CRASHTEST_SEED");
     let iterations = env_u64("CRASHTEST_ITERATIONS").unwrap_or(DEFAULT_ITERATIONS);
     // Printed up front too, so a hang (e.g. a stuck child) can be replayed.
@@ -78,12 +78,13 @@ fn checker_notices_lost_and_altered_calls() {
         for ack in acks {
             assert!(acked.insert(ack), "{ack} acknowledged twice");
         }
-        if acked.newest_completed().is_some() && acked.newest_family().is_some() {
+        let both = [false, true].map(|t| acked.newest_completed(t));
+        if !both.contains(&None) && acked.newest_family().is_some() {
             break;
         }
     }
     let run = acked
-        .newest_completed()
+        .newest_completed(false)
         .unwrap_or_else(|| panic!("no run was completed"));
     let id = format!("w{run}");
     let sql = |statement: &str| {
@@ -109,6 +110,30 @@ fn checker_notices_lost_and_altered_calls() {
     acked.forget(Ack::Step(run, 0));
     acked.forget(Ack::Completed(run));
     assert_eq!(verify(&db, &acked), Ok(vec![]));
+
+    // G5: a transactional step without its effect, an effect without its step,
+    // and an effect that happened twice.
+    let paid = acked
+        .newest_completed(true)
+        .unwrap_or_else(|| panic!("no run with a transactional step was completed"));
+    let apart = |statement: &str| {
+        let copy = dir.path().join("copy.db");
+        std::fs::copy(&db, &copy).unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(StoreConfig::new(&copy)).unwrap_or_else(|e| panic!("{e}"));
+        let statement = statement.replace("RUN", &paid.to_string());
+        let changed = store.write(move |c| Ok(c.execute(&statement, [])?));
+        assert_eq!(changed.unwrap_or_else(|e| panic!("{e}")), 1);
+        drop(store);
+        let said = verify(&copy, &acked);
+        assert!(
+            matches!(&said, Err(e) if e.contains("transactional")),
+            "{said:?}"
+        );
+    };
+    apart("DELETE FROM effects WHERE run = RUN AND idx = 0");
+    apart("DELETE FROM steps WHERE workflow_id = 'wRUN' AND idx = 0");
+    apart("INSERT INTO effects VALUES (RUN, 0)");
+    apart("UPDATE total SET n = n + 1");
 
     // The families. Each statement stands for one kind of damage.
     let n = acked

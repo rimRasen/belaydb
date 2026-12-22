@@ -39,12 +39,14 @@ use crate::types::{
 mod children;
 mod messages;
 mod queues;
+mod transactions;
 mod waits;
 pub use children::{
     CANCELLED_ENCODING, CHILD_CONFLICT_ENCODING, CHILD_ENCODING, ChildStart, NOT_FOUND_ENCODING,
 };
 pub use messages::{SEND_ENCODING, UNDELIVERABLE_ENCODING};
 pub use queues::{QueueInfo, QueueLimits, RateLimit};
+pub use transactions::StepTransaction;
 pub use waits::TIMEOUT_ENCODING;
 
 /// Encoding tag of the checkpoint a durable sleep records. Its bytes are the
@@ -77,6 +79,11 @@ pub struct EngineConfig {
     /// payload is written to the database twice (WAL, then the file) and
     /// read again on every replay.
     pub max_payload_bytes: usize,
+    /// How long user code may keep a transaction open, not counting the time
+    /// its statements take. Nothing else is written meanwhile, by any
+    /// process, not even a lease renewal. Keep it below the store's busy
+    /// timeout, which is how long other processes wait.
+    pub max_transaction: Duration,
 }
 
 impl Default for EngineConfig {
@@ -85,6 +92,7 @@ impl Default for EngineConfig {
             lease_duration: Duration::from_secs(30),
             max_recoveries: 20,
             max_payload_bytes: 2 * 1024 * 1024,
+            max_transaction: Duration::from_secs(4),
         }
     }
 }
@@ -100,6 +108,7 @@ pub struct Engine {
     lease_ms: i64,
     max_recoveries: u32,
     max_payload_bytes: usize,
+    max_transaction: Duration,
 }
 
 impl std::fmt::Debug for Engine {
@@ -263,6 +272,7 @@ fn check_waiting_name(
 }
 
 /// A validated [`StepCall`] that can move to the writer thread.
+#[derive(Debug)]
 struct OwnedCall {
     name: String,
     fingerprint: Option<Vec<u8>>,
@@ -519,6 +529,7 @@ impl Engine {
             lease_ms,
             max_recoveries: config.max_recoveries,
             max_payload_bytes: config.max_payload_bytes,
+            max_transaction: config.max_transaction,
         }
     }
 

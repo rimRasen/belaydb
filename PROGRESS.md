@@ -9,7 +9,7 @@ What to do next. Finished work moves to `progress/` (M0 to M5 and the 2026-12-21
 ## Next (in order)
 The owner said on 2026-12-22: fix the "busy" error, keep working through the milestones, and fix any other bug on the way. Releases still need their word.
 0. **0.1.0 on PyPI can lose calls or damage the file when `sqlite3` opens it in the same process** (A7). Fixed on `main` for Linux, detected on macOS (D161). A release is the owner's decision; `main` also holds M8, so it would be 0.2.0, or a 0.1.1 with only this fix from a branch.
-1. **G5**, transactional steps (D127), and the other v0.2 parts (PLAN §10).
+1. **G5**, transactional steps: in progress, design in D164 to D168. Done, 11 planted bugs caught: `belaydb-storage` (`sql.rs`, `transaction.rs`, `tests/user_sql.rs`), `Engine::begin_step`/`begin_transaction`/`query` (`engine/transactions.rs`, `tests/transactions.rs`), kill and power-loss tests. Next: Python (`transaction_step`, `transaction`, `query`, `SqlError`), contract in `sdk/python/api/`, `spec/guarantees.md`, docs, changelog. Then M9 (TypeScript), M10 (OpenTelemetry, retention).
 2. **M3 follow-ups:** torn-write faults; power cut during open.
 3. **`belaydb doctor`** (assumption A1, D120): hints about disks that lie about fsync. Decide first what it can honestly claim.
 4. **Small engine follow-ups (D124):** `Engine.close()`, name filter on `claim`.
