@@ -26,7 +26,8 @@ Part of the contract in [`API.md`](../API.md); section numbers are global.
   one hour. Each deadline is stored at the first call and doesn't move,
   whatever else suspends the run. (In 0.1.0 parallel sleeps ran one after the
   other.) If the run fails while a branch sleeps, `retry` starts that sleep
-  again from the beginning.
+  again from the beginning. A sleep begins when it is stored: if another
+  branch suspends the run before that, it begins when the run goes on.
 - While one branch sleeps, the others go on. The run is suspended when no
   branch can go on, by the rule of section 12, or when for one second no step
   was running and no step or wait has ended. The second case is for branches blocked by something

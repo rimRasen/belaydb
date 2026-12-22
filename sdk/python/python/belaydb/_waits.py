@@ -52,12 +52,16 @@ Outcome = tuple[str, bytes, str]
 
 _MAX_NAME = 255
 # How often a waiting branch looks whether the others are still busy, and how
-# long it waits at most before it asks the engine again.
+# long it waits at first and at most before it asks the engine again.
 _LOOK_SECONDS = 0.01
+_FIRST_ASK_SECONDS = 0.01
 _ASK_SECONDS = 1.0
 # A sleep suspends the run after this time without progress, even if a branch
 # is blocked by something belaydb does not know, like an asyncio.Semaphore.
 _IDLE_SECONDS = 1.0
+# When a task ends, asyncio needs some rounds of its loop until the code that
+# awaits it runs: about one for each future in between, as in nested gathers.
+_SETTLE_ROUNDS = 50
 
 
 def _enter(function: str, *, want_async: bool) -> Branch:
@@ -146,6 +150,26 @@ def _wait(branch: Branch, pos: StepPos, name: str, ask: Callable[[], Outcome | N
             ctx.suspend()
 
 
+async def _nothing_will_go_on(ctx: RunContext) -> bool:
+    """`nothing_can_go_on`, and not just because a task that has ended is yet to
+    wake its parent (D151). There is no `await` between the last look and the
+    return, so the answer still holds when the caller gets it."""
+    if ctx.settling or not ctx.nothing_can_go_on():
+        return False
+    ctx.settling = True  # one branch at a time is enough
+    try:
+        tasks, waiting = set(ctx.tasks), set(ctx.waiting)
+        for _ in range(_SETTLE_ROUNDS):
+            await asyncio.sleep(0)
+            if ctx.dead or ctx.parking or not ctx.nothing_can_go_on():
+                return False
+            if tasks != set(ctx.tasks) or waiting != set(ctx.waiting):
+                return False
+        return True
+    finally:
+        ctx.settling = False
+
+
 async def _wait_async(
     branch: Branch,
     pos: StepPos,
@@ -155,7 +179,7 @@ async def _wait_async(
     is_sleep: bool = False,
 ) -> Any:
     ctx, loop, task = branch.run, asyncio.get_running_loop(), asyncio.current_task()
-    pause = _LOOK_SECONDS
+    pause = _FIRST_ASK_SECONDS
     while True:
         # Until the engine has answered, the wait may not be stored yet. If the
         # run were parked now, this branch would be missing from the list, and
@@ -177,7 +201,8 @@ async def _wait_async(
                 if ctx.should_stop():
                     ctx.abandon_for_stop()
                 if not ctx.parking and (
-                    ctx.nothing_can_go_on() or (is_sleep and ctx.idle_for() >= _IDLE_SECONDS)
+                    await _nothing_will_go_on(ctx)
+                    or (is_sleep and ctx.idle_for() >= _IDLE_SECONDS)
                 ):
                     ctx.parking = True
                     try:

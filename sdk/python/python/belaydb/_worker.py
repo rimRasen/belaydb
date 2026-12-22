@@ -500,6 +500,9 @@ class Worker:
             result = await definition.fn(*args, **kwargs)
         except BaseException as e:
             exc = e
+        # Busy until the end is stored. A branch that nobody awaited may still
+        # wait for something, and would otherwise suspend the finished run.
+        ctx.main.busy += 1
         try:
             await asyncio.to_thread(self._finish, ctx, exc, result)
         except BaseException:

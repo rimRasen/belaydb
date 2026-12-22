@@ -355,6 +355,7 @@ class RunContext:
         self.waiting: dict[Any, StepPos] = {}
         self.ask_now: set[Any] = set()
         self.parking = False
+        self.settling = False
         self.last_progress = time.monotonic()
 
     def idle_for(self) -> float:

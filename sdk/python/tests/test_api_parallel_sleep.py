@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 
 import pytest
 
 import belaydb
+from belaydb._runtime import RunContext
 
 
 @pytest.fixture
@@ -89,12 +91,23 @@ def test_sleep_beside_a_wait(app, clock):
     assert h.result(timeout=0) == ["slept", "m"]
 
 
-def test_g8_deadline_survives_another_suspension(app, clock):
+def test_g8_deadline_survives_another_suspension(app, clock, monkeypatch):
     """A retry in another branch suspends the run; the sleep's end stays."""
-    failures = [1]
+    failures, stored, call = [1], threading.Event(), RunContext.call
+
+    def watched(ctx, method, *args):
+        found = call(ctx, method, *args)
+        if method == "begin_sleep":
+            stored.set()
+        return found
+
+    monkeypatch.setattr(RunContext, "call", watched)
 
     @app.step(retry=belaydb.Retry(3, initial_backoff=4, max_backoff=4))
     async def flaky():
+        # Not before the other branch has stored its sleep: it starts then.
+        while not stored.is_set():
+            await asyncio.sleep(0.001)
         if failures:
             failures.pop()
             raise ConnectionError
