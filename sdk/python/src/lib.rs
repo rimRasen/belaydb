@@ -14,10 +14,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use belaydb_core::{
-    Clock, Engine as CoreEngine, EngineConfig, EngineError, FailOutcome, Lease as CoreLease,
-    ManualClock as CoreManualClock, Outcome, Payload, RetryPolicy, SleepOutcome, SplitMix64,
-    StartOutcome, StepCall, StepPos, SystemClock, WorkerId, WorkflowId, WorkflowInfo,
-    WorkflowStatus, step_idempotency_key,
+    ChildStart, Clock, Engine as CoreEngine, EngineConfig, EngineError, FailOutcome,
+    Lease as CoreLease, ManualClock as CoreManualClock, Outcome, ParkOutcome, Payload, QueueLimits,
+    RateLimit, RetryPolicy, SendOutcome, SleepOutcome, SplitMix64, StartOutcome, StepCall, StepPos,
+    SystemClock, WaitOutcome, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus,
+    step_idempotency_key,
 };
 use belaydb_storage::{Store, StoreConfig, StoreError, Synchronous};
 use pyo3::exceptions::{PyException, PyValueError};
@@ -101,7 +102,7 @@ fn engine_err(py: Python<'_>, e: EngineError) -> PyErr {
         EngineError::AlreadyFinished { .. } => AlreadyFinishedError::new_err(msg),
         EngineError::NotFailed { .. } => NotFailedError::new_err(msg),
         EngineError::PayloadTooLarge { .. } => PayloadTooLargeError::new_err(msg),
-        EngineError::InvalidArgument(_) => PyValueError::new_err(msg),
+        EngineError::InvalidArgument(_) | EngineError::QueueNotFound(_) => PyValueError::new_err(msg),
         EngineError::Corrupt(_) => storage_error(py, msg, false),
         _ => BelayError::new_err(msg),
     }
@@ -143,6 +144,13 @@ fn outcome_tuple(py: Python<'_>, o: Outcome) -> (String, Py<PyBytes>, String) {
         PyBytes::new(py, &p.bytes).unbind(),
         p.encoding,
     )
+}
+
+fn wait_tuple(py: Python<'_>, out: WaitOutcome) -> Option<(String, Py<PyBytes>, String)> {
+    match out {
+        WaitOutcome::Done(outcome) => Some(outcome_tuple(py, outcome)),
+        WaitOutcome::Waiting { .. } => None,
+    }
 }
 
 fn ms(seconds_ms: u64) -> Duration {
@@ -336,7 +344,8 @@ impl Engine {
 
     /// Returns (started, name, status, same_input). `started` is False when a
     /// run with this id already existed (G2); then the rest describes that run.
-    #[pyo3(signature = (workflow_id, name, input = None, encoding = None))]
+    #[pyo3(signature = (workflow_id, name, input = None, encoding = None, queue = None))]
+    #[allow(clippy::too_many_arguments)]
     fn start_workflow(
         &self,
         py: Python<'_>,
@@ -344,6 +353,7 @@ impl Engine {
         name: &str,
         input: Option<&[u8]>,
         encoding: Option<&str>,
+        queue: Option<&str>,
     ) -> PyResult<(bool, String, String, bool)> {
         let id = wid(workflow_id)?;
         let input = match (input, encoding) {
@@ -356,7 +366,10 @@ impl Engine {
             }
         };
         let out = py
-            .detach(|| self.engine.start_workflow(&id, name, input))
+            .detach(|| match queue {
+                Some(queue) => self.engine.start_in_queue(&id, name, input, queue),
+                None => self.engine.start_workflow(&id, name, input),
+            })
             .map_err(|e| engine_err(py, e))?;
         Ok(match out {
             StartOutcome::Started => (true, name.to_owned(), "pending".to_owned(), true),
@@ -625,6 +638,162 @@ impl Engine {
         py.detach(|| self.engine.next_wake_at())
             .map_err(|e| engine_err(py, e))
     }
+
+    /// Store a message. True if it is new, False if its key was known.
+    #[pyo3(signature = (to, topic, data, encoding, key = None))]
+    fn send(
+        &self,
+        py: Python<'_>,
+        to: &str,
+        topic: &str,
+        data: &[u8],
+        encoding: &str,
+        key: Option<&str>,
+    ) -> PyResult<bool> {
+        let (to, body) = (wid(to)?, payload(data, encoding)?);
+        let sent = py
+            .detach(|| self.engine.send(&to, topic, body, key))
+            .map_err(|e| engine_err(py, e))?;
+        Ok(sent == SendOutcome::Sent)
+    }
+
+    /// Send as a step. Returns the recorded outcome.
+    #[pyo3(signature = (lease, index, name, to, topic, data, encoding, key = None, branch = "", fingerprint = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn send_step(
+        &self,
+        py: Python<'_>,
+        lease: &Lease,
+        index: u32,
+        name: &str,
+        to: &str,
+        topic: &str,
+        data: &[u8],
+        encoding: &str,
+        key: Option<&str>,
+        branch: &str,
+        fingerprint: Option<&[u8]>,
+    ) -> PyResult<(String, Py<PyBytes>, String)> {
+        let (at, to, body) = (pos(branch, index)?, wid(to)?, payload(data, encoding)?);
+        let call = StepCall::new(name, fingerprint);
+        let out = py
+            .detach(|| {
+                self.engine
+                    .send_step(&lease.inner, at, call, &to, topic, body, key)
+            })
+            .map_err(|e| engine_err(py, e))?;
+        Ok(outcome_tuple(py, out))
+    }
+
+    /// The recorded outcome, or None while there is nothing to take.
+    #[pyo3(signature = (lease, index, name, topic, timeout_ms = None, branch = ""))]
+    #[allow(clippy::too_many_arguments)]
+    fn recv(
+        &self,
+        py: Python<'_>,
+        lease: &Lease,
+        index: u32,
+        name: &str,
+        topic: &str,
+        timeout_ms: Option<u64>,
+        branch: &str,
+    ) -> PyResult<Option<(String, Py<PyBytes>, String)>> {
+        let at = pos(branch, index)?;
+        let out = py
+            .detach(|| {
+                self.engine
+                    .recv(&lease.inner, at, name, topic, timeout_ms.map(ms))
+            })
+            .map_err(|e| engine_err(py, e))?;
+        Ok(wait_tuple(py, out))
+    }
+
+    /// Start a run as a step. Returns the recorded outcome.
+    #[pyo3(signature = (lease, index, name, child_id, workflow, data, encoding, queue = None, branch = "", fingerprint = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn start_child(
+        &self,
+        py: Python<'_>,
+        lease: &Lease,
+        index: u32,
+        name: &str,
+        child_id: Option<&str>,
+        workflow: &str,
+        data: &[u8],
+        encoding: &str,
+        queue: Option<&str>,
+        branch: &str,
+        fingerprint: Option<&[u8]>,
+    ) -> PyResult<(String, Py<PyBytes>, String)> {
+        let at = pos(branch, index)?;
+        let call = StepCall::new(name, fingerprint);
+        let child = ChildStart {
+            id: child_id.map(wid).transpose()?,
+            name: workflow.to_owned(),
+            input: Some(payload(data, encoding)?),
+            queue: queue.map(str::to_owned),
+        };
+        let out = py
+            .detach(|| self.engine.start_child(&lease.inner, at, call, child))
+            .map_err(|e| engine_err(py, e))?;
+        Ok(outcome_tuple(py, out))
+    }
+
+    /// The recorded result of another run, or None while it is unfinished.
+    #[pyo3(signature = (lease, index, name, target, timeout_ms = None, branch = ""))]
+    #[allow(clippy::too_many_arguments)]
+    fn wait_run(
+        &self,
+        py: Python<'_>,
+        lease: &Lease,
+        index: u32,
+        name: &str,
+        target: &str,
+        timeout_ms: Option<u64>,
+        branch: &str,
+    ) -> PyResult<Option<(String, Py<PyBytes>, String)>> {
+        let (at, target) = (pos(branch, index)?, wid(target)?);
+        let out = py
+            .detach(|| {
+                self.engine
+                    .wait_run(&lease.inner, at, name, &target, timeout_ms.map(ms))
+            })
+            .map_err(|e| engine_err(py, e))?;
+        Ok(wait_tuple(py, out))
+    }
+
+    /// Suspend a run whose steps at these (branch, index) all wait. False if
+    /// one of them is over by now: then the lease is kept.
+    fn park(&self, py: Python<'_>, lease: &Lease, steps: Vec<(String, u32)>) -> PyResult<bool> {
+        let steps = steps
+            .iter()
+            .map(|(branch, index)| pos(branch, *index))
+            .collect::<PyResult<Vec<_>>>()?;
+        let out = py
+            .detach(|| self.engine.park(&lease.inner, &steps))
+            .map_err(|e| engine_err(py, e))?;
+        Ok(matches!(out, ParkOutcome::Parked { .. }))
+    }
+
+    /// `rate` is (limit, period in ms).
+    #[pyo3(signature = (name, max_running = None, rate = None))]
+    fn set_queue(
+        &self,
+        py: Python<'_>,
+        name: &str,
+        max_running: Option<u32>,
+        rate: Option<(u32, u64)>,
+    ) -> PyResult<()> {
+        let limits = QueueLimits {
+            max_running,
+            rate: rate.map(|(limit, period)| RateLimit {
+                limit,
+                period: ms(period),
+            }),
+        };
+        py.detach(|| self.engine.set_queue(name, limits))
+            .map_err(|e| engine_err(py, e))
+    }
 }
 
 /// Version of the native extension (the `belaydb-py` crate).
@@ -675,6 +844,13 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Lease>()?;
     m.add_class::<ManualClock>()?;
     m.add("SLEEP_ENCODING", belaydb_core::SLEEP_ENCODING)?;
+    m.add("SEND_ENCODING", belaydb_core::SEND_ENCODING)?;
+    m.add("UNDELIVERABLE_ENCODING", belaydb_core::UNDELIVERABLE_ENCODING)?;
+    m.add("TIMEOUT_ENCODING", belaydb_core::TIMEOUT_ENCODING)?;
+    m.add("CHILD_ENCODING", belaydb_core::CHILD_ENCODING)?;
+    m.add("CHILD_CONFLICT_ENCODING", belaydb_core::CHILD_CONFLICT_ENCODING)?;
+    m.add("CANCELLED_ENCODING", belaydb_core::CANCELLED_ENCODING)?;
+    m.add("NOT_FOUND_ENCODING", belaydb_core::NOT_FOUND_ENCODING)?;
     m.add(
         "RECOVERY_LIMIT_ENCODING",
         belaydb_core::RECOVERY_LIMIT_ENCODING,

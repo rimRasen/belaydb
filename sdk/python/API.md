@@ -1,4 +1,4 @@
-# belaydb Python API (v0.1 contract)
+# belaydb Python API (contract)
 
 This is the contract for the Python SDK (milestone M5). The implementation in
 `python/belaydb/` must behave as written here, and the black-box tests in
@@ -23,4 +23,5 @@ Code and tests cite these as "API.md section N". Read only the file you need.
 | 4 Starting and observing runs (`start`, handles, history) | [`api/s04-starting-and-observing-runs.md`](api/s04-starting-and-observing-runs.md) |
 | 5 Durable sleep and suspension, 6 Workers (leases, idle, stop) | [`api/s05-s06-sleep-and-workers.md`](api/s05-s06-sleep-and-workers.md) |
 | 7 Async workflows, parallel branches | [`api/s07-async-and-parallel-branches.md`](api/s07-async-and-parallel-branches.md) |
-| 8 Errors, 9 Testing support, 10 Helpers, 11 Not in v0.1 | [`api/s08-s11-errors-testing-helpers.md`](api/s08-s11-errors-testing-helpers.md) |
+| 8 Errors, 9 Testing support, 10 Helpers, 11 Limits | [`api/s08-s11-errors-testing-helpers.md`](api/s08-s11-errors-testing-helpers.md) |
+| 12 Messages, 13 Child workflows, 14 Queues | [`api/s12-s14-messages-children-queues.md`](api/s12-s14-messages-children-queues.md) |
