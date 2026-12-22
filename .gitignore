@@ -15,6 +15,11 @@ __pycache__/
 # maturin build outputs
 /sdk/python/dist/
 node_modules/
+# napi and tsc build outputs
+*.node
+/sdk/typescript/native.cjs
+/sdk/typescript/native.d.ts
+/sdk/typescript/dist/
 .DS_Store
 docs/book/
 

@@ -1,4 +1,4 @@
-# Decisions D164 onward: transactional steps (G5), exits in workflow code (2026-12-22)
+# Decisions D164 to D169: transactional steps (G5), exits in workflow code (2026-12-22)
 
 Index and rules: [`DECISIONS.md`](../DECISIONS.md).
 

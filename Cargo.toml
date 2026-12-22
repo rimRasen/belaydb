@@ -8,6 +8,7 @@ members = [
     "crates/belaydb-crashtest",
     "crates/belaydb-bench",
     "sdk/python",
+    "sdk/typescript/native",
 ]
 
 [workspace.package]

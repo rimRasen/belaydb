@@ -1,0 +1,39 @@
+[package]
+name = "belaydb-node"
+description = "Node bindings (napi-rs) for the engine. Built into the npm packages."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+# Tested from TypeScript (../test): a Rust test binary would lack Node's symbols.
+test = false
+doctest = false
+
+[dependencies]
+belaydb-cli.workspace = true
+belaydb-core.workspace = true
+belaydb-storage.workspace = true
+napi = { version = "3.17", default-features = false, features = ["napi8"] }
+napi-derive = "3.8"
+serde_json = "1"
+
+[build-dependencies]
+napi-build = "2.7"
+
+# The workspace's lints, except for `unsafe_code`.
+[lints.rust]
+# napi's macros generate code with `allow(unsafe_code)`, which `forbid` refuses.
+# CI checks that we write none ourselves (DECISIONS D178).
+unsafe_code = "deny"
+missing_docs = "warn"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"

@@ -1,0 +1,62 @@
+{
+  "name": "belaydb",
+  "version": "0.1.0",
+  "description": "Durable execution on a single SQLite file: workflows that survive crashes, without a server.",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rimRasen/belaydb.git",
+    "directory": "sdk/typescript"
+  },
+  "keywords": [
+    "workflow",
+    "durable-execution",
+    "sqlite",
+    "retry",
+    "queue"
+  ],
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "belaydb": "dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "native.cjs",
+    "native.d.ts"
+  ],
+  "napi": {
+    "binaryName": "belaydb",
+    "packageName": "belaydb",
+    "targets": [
+      "x86_64-pc-windows-msvc",
+      "x86_64-apple-darwin",
+      "aarch64-apple-darwin",
+      "x86_64-unknown-linux-gnu",
+      "aarch64-unknown-linux-gnu",
+      "x86_64-unknown-linux-musl",
+      "aarch64-unknown-linux-musl"
+    ]
+  },
+  "scripts": {
+    "build:native": "napi build --platform --release --manifest-path native/Cargo.toml --output-dir . --js native.cjs --dts native.d.ts",
+    "build:debug": "napi build --platform --manifest-path native/Cargo.toml --output-dir . --js native.cjs --dts native.d.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "check": "tsc --noEmit",
+    "test": "node --test --test-timeout=120000 \"test/*.test.ts\""
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "^3.12.0",
+    "@types/node": "^22.20.8",
+    "typescript": "^7.1.2"
+  }
+}
