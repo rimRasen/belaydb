@@ -10,20 +10,24 @@
 //!   Python package re-exports.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use belaydb_core::{
     ChildStart, Clock, Engine as CoreEngine, EngineConfig, EngineError, FailOutcome,
     Lease as CoreLease, ManualClock as CoreManualClock, Outcome, ParkOutcome, Payload, QueueLimits,
     RateLimit, RetryPolicy, SendOutcome, SleepOutcome, SplitMix64, StartOutcome, StepCall, StepPos,
-    SystemClock, WaitOutcome, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus,
+    StepTransaction, SystemClock, WaitOutcome, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus,
     step_idempotency_key,
 };
-use belaydb_storage::{Store, StoreConfig, StoreError, Synchronous};
-use pyo3::exceptions::{PyException, PyValueError};
+use belaydb_storage::rusqlite::types::Value;
+use belaydb_storage::{
+    SqlParams, SqlResult, Store, StoreConfig, StoreError, Synchronous,
+    Transaction as CoreTransaction,
+};
+use pyo3::exceptions::{PyException, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyDict};
+use pyo3::types::{PyBool, PyBytes, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
 pyo3::create_exception!(
     _native,
@@ -42,6 +46,12 @@ pyo3::create_exception!(
     DatabaseReplacedError,
     StorageError,
     "The write-ahead log was deleted under the open database (assumption A7)."
+);
+pyo3::create_exception!(
+    _native,
+    SqlError,
+    BelayError,
+    "The user's SQL failed or was refused, or its transaction is over."
 );
 pyo3::create_exception!(_native, NotFoundError, BelayError, "Unknown workflow id.");
 pyo3::create_exception!(
@@ -95,10 +105,146 @@ fn with_retryable(py: Python<'_>, err: PyErr, retryable: bool) -> PyErr {
 
 fn store_err(py: Python<'_>, e: StoreError) -> PyErr {
     let (msg, retryable) = (e.to_string(), e.is_retryable());
+    match e {
+        StoreError::Sql { code, .. } => return sql_err(py, msg, code),
+        StoreError::TransactionTooLong { .. } | StoreError::TransactionOver => {
+            return sql_err(py, msg, None);
+        }
+        StoreError::InsideTransaction => return BelayError::new_err(msg),
+        _ => {}
+    }
     if matches!(e, StoreError::WalReplaced { .. }) {
         return with_retryable(py, DatabaseReplacedError::new_err(msg), retryable);
     }
     storage_error(py, msg, retryable)
+}
+
+fn sql_err(py: Python<'_>, msg: String, code: Option<i32>) -> PyErr {
+    let err = SqlError::new_err(msg);
+    // As in `with_retryable`.
+    let _ = err.value(py).setattr("sqlite_errorcode", code);
+    err
+}
+
+fn sql_value(v: &Bound<'_, PyAny>) -> PyResult<Value> {
+    if v.is_none() {
+        Ok(Value::Null)
+    } else if v.is_instance_of::<PyBool>() || v.is_instance_of::<PyInt>() {
+        Ok(Value::Integer(v.extract()?)) // OverflowError beyond 64 bits
+    } else if v.is_instance_of::<PyFloat>() {
+        Ok(Value::Real(v.extract()?))
+    } else if v.is_instance_of::<PyString>() {
+        Ok(Value::Text(v.extract()?))
+    } else if v.is_instance_of::<PyBytes>() {
+        Ok(Value::Blob(v.extract()?))
+    } else {
+        Err(PyTypeError::new_err(format!(
+            "SQL parameters must be None, bool, int, float, str or bytes, not {}",
+            v.get_type().name()?
+        )))
+    }
+}
+
+fn sql_params(params: &Bound<'_, PyAny>) -> PyResult<SqlParams> {
+    if let Ok(named) = params.cast::<PyDict>() {
+        let pairs = named
+            .iter()
+            .map(|(k, v)| Ok((k.extract()?, sql_value(&v)?)));
+        return Ok(SqlParams::Named(pairs.collect::<PyResult<_>>()?));
+    }
+    // Not any iterable: a str would silently become one value per character.
+    if !params.is_instance_of::<PyList>() && !params.is_instance_of::<PyTuple>() {
+        return Err(PyTypeError::new_err(
+            "SQL parameters must be a list, a tuple or a dict",
+        ));
+    }
+    let values = params.try_iter()?.map(|v| sql_value(&v?));
+    Ok(SqlParams::Positional(values.collect::<PyResult<_>>()?))
+}
+
+type SqlRows<'py> = (Vec<String>, Vec<Bound<'py, PyTuple>>, u64, Option<i64>);
+
+/// (columns, rows, rowcount, lastrowid) for Python.
+fn sql_result(py: Python<'_>, result: SqlResult) -> PyResult<SqlRows<'_>> {
+    let value = |v: Value| -> PyResult<Bound<'_, PyAny>> {
+        Ok(match v {
+            Value::Null => py.None().into_bound(py),
+            Value::Integer(n) => n.into_pyobject(py)?.into_any(),
+            Value::Real(x) => x.into_pyobject(py)?.into_any(),
+            Value::Text(s) => s.into_pyobject(py)?.into_any(),
+            Value::Blob(b) => PyBytes::new(py, &b).into_any(),
+        })
+    };
+    let rows = result.rows.into_iter().map(|row| {
+        let row = row.into_iter().map(value).collect::<PyResult<Vec<_>>>()?;
+        PyTuple::new(py, row)
+    });
+    Ok((
+        result.columns,
+        rows.collect::<PyResult<_>>()?,
+        result.changed,
+        result.last_insert_rowid,
+    ))
+}
+
+enum OpenTransaction {
+    Step(Box<StepTransaction>),
+    Plain(CoreTransaction<EngineError>),
+}
+
+/// An open write transaction; `None` once it is over.
+#[pyclass(frozen, module = "belaydb._native")]
+struct Transaction {
+    inner: Mutex<Option<OpenTransaction>>,
+}
+
+impl Transaction {
+    fn new(tx: OpenTransaction) -> Self {
+        Self {
+            inner: Mutex::new(Some(tx)),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Option<OpenTransaction>> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[pymethods]
+impl Transaction {
+    fn execute<'py>(
+        &self,
+        py: Python<'py>,
+        sql: String,
+        params: &Bound<'py, PyAny>,
+    ) -> PyResult<SqlRows<'py>> {
+        let params = sql_params(params)?;
+        let result = py.detach(|| match &*self.lock() {
+            Some(OpenTransaction::Step(tx)) => tx.execute(sql, params),
+            Some(OpenTransaction::Plain(tx)) => tx.execute(sql, params),
+            None => Err(StoreError::TransactionOver.into()),
+        });
+        sql_result(py, result.map_err(|e| engine_err(py, e))?)
+    }
+
+    /// Commit, with the step's result if it is a step's transaction.
+    fn commit(&self, py: Python<'_>, data: &[u8], encoding: &str) -> PyResult<()> {
+        let result = payload(data, encoding)?;
+        py.detach(|| {
+            let tx = self.lock().take();
+            match tx {
+                Some(OpenTransaction::Step(tx)) => tx.commit(result),
+                Some(OpenTransaction::Plain(tx)) => tx.commit(|_| Ok(())),
+                None => Err(StoreError::TransactionOver.into()),
+            }
+        })
+        .map_err(|e| engine_err(py, e))
+    }
+
+    /// Undo everything. Does nothing if the transaction is over.
+    fn rollback(&self, py: Python<'_>) {
+        py.detach(|| drop(self.lock().take()));
+    }
 }
 
 fn engine_err(py: Python<'_>, e: EngineError) -> PyErr {
@@ -485,6 +631,44 @@ impl Engine {
         let call = StepCall::new(name, fingerprint);
         py.detach(|| self.engine.record_step(&lease.inner, at, call, o))
             .map_err(|e| engine_err(py, e))
+    }
+
+    /// Begin a step whose SQL commits together with its result (G5).
+    #[pyo3(signature = (lease, index, name, branch = "", fingerprint = None))]
+    fn begin_step(
+        &self,
+        py: Python<'_>,
+        lease: &Lease,
+        index: u32,
+        name: &str,
+        branch: &str,
+        fingerprint: Option<&[u8]>,
+    ) -> PyResult<Transaction> {
+        let at = pos(branch, index)?;
+        let call = StepCall::new(name, fingerprint);
+        py.detach(|| self.engine.begin_step(&lease.inner, at, call))
+            .map(|tx| Transaction::new(OpenTransaction::Step(Box::new(tx))))
+            .map_err(|e| engine_err(py, e))
+    }
+
+    fn begin_transaction(&self, py: Python<'_>) -> PyResult<Transaction> {
+        py.detach(|| self.engine.begin_transaction())
+            .map(|tx| Transaction::new(OpenTransaction::Plain(tx)))
+            .map_err(|e| engine_err(py, e))
+    }
+
+    /// Run a statement of the user that only reads.
+    fn query<'py>(
+        &self,
+        py: Python<'py>,
+        sql: &str,
+        params: &Bound<'py, PyAny>,
+    ) -> PyResult<SqlRows<'py>> {
+        let params = sql_params(params)?;
+        let result = py
+            .detach(|| self.engine.query(sql, &params))
+            .map_err(|e| engine_err(py, e))?;
+        sql_result(py, result)
     }
 
     /// None if the sleep is over (or zero); else the wake-up deadline in ms.
@@ -882,6 +1066,8 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Engine>()?;
     m.add_class::<Lease>()?;
     m.add_class::<ManualClock>()?;
+    m.add_class::<Transaction>()?;
+    m.add("SqlError", py.get_type::<SqlError>())?;
     m.add("SLEEP_ENCODING", belaydb_core::SLEEP_ENCODING)?;
     m.add("SEND_ENCODING", belaydb_core::SEND_ENCODING)?;
     m.add(

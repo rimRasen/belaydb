@@ -10,6 +10,7 @@ All public errors derive from `belaydb.BelayError(Exception)`.
 |---|---|
 | `StorageError` | Database failure; `.retryable: bool` (busy) |
 | `DatabaseReplacedError` | A `StorageError`, never retryable: the write-ahead log was deleted under the open database, usually by another copy of SQLite in this process (assumption A7). Every call on this `App` fails from then on, and `run_worker` ends with it. Close the `App`, then open the file again |
+| `SqlError` | Your own SQL failed or was refused, or its transaction is over; `.sqlite_errorcode` (section 15) |
 | `NotFoundError` | Unknown workflow id |
 | `AlreadyFinishedError` | Changing a run in a terminal state |
 | `WorkflowConflictError` | `start` with an existing id of another workflow |

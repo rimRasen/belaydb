@@ -583,3 +583,72 @@ def test_sync_steps_in_threads_belong_to_the_branch_that_started_them(tmp_path, 
     clock.advance(61)
     drain(app)
     assert h.result(timeout=5) == [["A0", "A1"], ["B0", "B1"]]
+
+
+class Custom(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("where", ["workflow", "step", "async", "async step", "branch", "cancel"])
+def test_exit_in_workflow_code_fails_the_run_once(tmp_path, where):
+    """`sys.exit` (argparse calls it) used to give the run back at once: the
+    worker ran it again without end, hundreds of times a second. In a parallel
+    branch it stopped the event loop, and with it every async run."""
+    app = belaydb.App(tmp_path / "exit.db")
+    calls = []
+
+    def leave():
+        calls.append(1)
+        assert len(calls) < 5, "runs again and again"
+        raise SystemExit("bye") if len(calls) % 2 else Custom("bye")
+
+    @app.step()
+    def step():
+        leave()
+
+    @app.step()
+    async def async_step():
+        leave()
+
+    @app.step()
+    async def slow():
+        await asyncio.sleep(0.3)
+        return "fine"
+
+    @app.workflow()
+    def sync_wf():
+        leave() if where == "workflow" else step()
+
+    @app.workflow()
+    async def async_wf():
+        if where == "async":
+            leave()
+        elif where == "async step":
+            await async_step()
+        elif where == "branch":
+            await asyncio.gather(async_step(), slow())
+        else:
+            calls.append(1)
+            asyncio.current_task().cancel()
+            await asyncio.sleep(5)
+
+    @app.workflow()
+    async def other():
+        return [await slow(), await slow()]
+
+    wf = sync_wf if where in ("workflow", "step") else async_wf
+    beside = app.start(other)
+    handle = app.start(wf)
+    worker = threading.Thread(
+        target=app.run_worker, kwargs={"until_idle": True, "poll_interval": 0.01}, daemon=True
+    )
+    worker.start()
+    worker.join(20)
+    assert not worker.is_alive(), "the worker hangs"
+    with pytest.raises(belaydb.WorkflowFailedError) as e:
+        handle.result(timeout=0)
+    expected = "CancelledError" if where == "cancel" else "SystemExit"
+    assert e.value.error_type == expected
+    assert e.value.message == ("" if where == "cancel" else "bye")
+    assert calls == [1]
+    assert beside.result(timeout=0) == ["fine", "fine"]

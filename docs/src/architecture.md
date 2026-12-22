@@ -59,6 +59,7 @@ sleep(lease, index, name, duration)   -> Elapsed | Sleeping { wake_at }         
 fail_step(lease, index, name, err, policy) -> RetryScheduled { wake_at } | GaveUp
 next_wake_at()                        earliest pending deadline, for idle workers
 record_step(lease, index, name, outcome)                                             (G3, G6)
+begin_step(lease, step)               -> transaction: execute(sql), commit(result)  (G5, G6)
 complete(lease, outcome)              final Ok or Err outcome                        (G7)
 cancel(workflow_id)                   no lease needed; idempotent
 retry_failed(workflow_id)             failed -> pending, keeping recorded steps      (G7)

@@ -182,11 +182,23 @@ Detection of network file systems is **best effort**. Known gaps:
 - FUSE file systems are deliberately allowed, because the planned power-loss
   tests run on LazyFS, which is a FUSE file system.
 
+## The user's SQL
+
+`Store::transaction` gives out a write transaction that is driven from another
+thread, one statement at a time; `Store::query` runs a statement on a read
+connection (D164 to D168). An open transaction is alone in its batch. Its owner
+may take `max_transaction` (4 s) in total between statements. An SQLite
+authorizer, switched on only while a statement of the user runs, keeps it away
+from the engine's tables, from transaction control and from the settings. The
+engine's names are therefore reserved: the tables above, and everything that
+starts with `belaydb_`, which all new engine tables must.
+
 ## Errors
 
 `StoreError` variants: `Sqlite`, `Busy`, `Io`, `UnsupportedLocation`,
 `ForeignDatabase`, `SchemaTooNew`, `WalUnavailable`, `TransactionFailed`,
-`WriterStopped`, `OperationPanicked`, `Forked`, `WalReplaced`. Only `Busy` is reported as retryable
+`WriterStopped`, `OperationPanicked`, `Forked`, `WalReplaced`, and for the
+user's SQL `Sql`, `TransactionTooLong`, `TransactionOver`, `InsideTransaction`. Only `Busy` is reported as retryable
 (`is_retryable()`). SQLite "busy" and "locked" errors are both mapped to
 `Busy`.
 

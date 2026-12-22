@@ -41,6 +41,7 @@ belaydb.App(
     clock: belaydb.ManualClock | None = None,
     max_recoveries: int = 20,
     max_payload_bytes: int = 2 * 1024 * 1024,
+    transaction_timeout: float = 4.0,
 )
 ```
 
@@ -60,6 +61,8 @@ belaydb.App(
 - `max_payload_bytes`: largest workflow input, step result and workflow
   result, as JSON. Larger ones raise `belaydb.PayloadTooLargeError` (section
   3). At least 131,072 (128 KiB), so that errors always fit.
+- `transaction_timeout`: seconds that user code may keep a transaction open
+  (section 15).
 - **Fork.** An `App` can't be used in a process forked after it was opened
   (`multiprocessing` with the `fork` method, `gunicorn --preload`): its methods
   raise `belaydb.StorageError`. Open an `App` in each process.

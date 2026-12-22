@@ -5,7 +5,7 @@ Not public API: the ``belaydb`` package builds the SDK on top of it
 """
 
 import os
-from typing import Literal
+from typing import Any, Literal
 
 SLEEP_ENCODING: str
 """Encoding tag of a durable sleep's checkpoint; its bytes are the deadline (ms) as text."""
@@ -29,6 +29,9 @@ class StorageError(BelayError):
     retryable: bool
 
 class DatabaseReplacedError(StorageError): ...
+class SqlError(BelayError):
+    sqlite_errorcode: int | None
+
 class NotFoundError(BelayError): ...
 class AlreadyFinishedError(BelayError): ...
 class LeaseLostError(BelayError): ...
@@ -85,6 +88,20 @@ class Lease:
     def expires_at_ms(self) -> int: ...
 
 OutcomeTuple = tuple[Literal["ok", "err"], bytes, str]
+
+# (columns, rows, rowcount, lastrowid)
+SqlRows = tuple[list[str], list[tuple[Any, ...]], int, int | None]
+
+class Transaction:
+    """An open write transaction."""
+
+    def execute(self, sql: str, params: Any) -> SqlRows: ...
+    def commit(self, data: bytes, encoding: str) -> None:
+        """Commit; a step's transaction takes the step's result, others ignore it."""
+        ...
+    def rollback(self) -> None:
+        """Undo everything. Does nothing if the transaction is over."""
+        ...
 
 class Engine:
     def __init__(
@@ -194,6 +211,16 @@ class Engine:
         branch: str = "",
         fingerprint: bytes | None = None,
     ) -> tuple[Literal["ok", "err"], bytes, str]: ...
+    def begin_step(
+        self,
+        lease: Lease,
+        index: int,
+        name: str,
+        branch: str = "",
+        fingerprint: bytes | None = None,
+    ) -> Transaction: ...
+    def begin_transaction(self) -> Transaction: ...
+    def query(self, sql: str, params: Any) -> SqlRows: ...
     def begin_sleep(
         self,
         lease: Lease,

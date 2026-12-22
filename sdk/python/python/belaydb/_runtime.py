@@ -37,11 +37,13 @@ from belaydb._errors import (
     NotInStepError,
     NotInWorkflowError,
     PayloadTooLargeError,
+    SqlError,
     StepError,
     StorageError,
 )
 from belaydb._fingerprint import fingerprint
 from belaydb._log import emit, run_fields
+from belaydb._transactions import Transaction
 
 
 JSON = "json"
@@ -382,10 +384,13 @@ class RunContext:
     # Every engine call made on behalf of workflow code goes through here, so
     # the error mapping of API.md section 6 is in one place.
     def call(self, method: str, *args: Any) -> Any:
+        return self.guarded(getattr(self.engine, method), *args)
+
+    def guarded(self, f: Callable[..., Any], *args: Any) -> Any:
         if self.dead or self.abandoned.is_set():
             raise self.stop_with(_Abandoned("run no longer owned by this worker"))
         try:
-            return getattr(self.engine, method)(*args)
+            return f(*args)
         except LeaseLostError:
             self.abandoned.set()
             emit(
@@ -396,7 +401,7 @@ class RunContext:
                 **run_fields(self.lease),
             )
             raise self.stop_with(_Abandoned("lease lost")) from None
-        except PayloadTooLargeError:
+        except (PayloadTooLargeError, SqlError):
             raise  # the workflow's own error, like a value that is not JSON
         except DivergenceError as e:
             raise self.stop_with(_Diverged(str(e))) from None
@@ -583,6 +588,59 @@ def call_sync_step(step: StepDef, args: tuple, kwargs: dict) -> Any:
     data = encode_json(result)
     ctx.record_ok(pos, step.name, data, args_print)
     return json.loads(data)
+
+
+def call_transaction_step(step: StepDef, engine: Any, args: tuple, kwargs: dict) -> Any:
+    """Like `call_sync_step`, but the step's SQL and its result are committed
+    in one transaction (G5, API.md section 15). `engine` returns the App's
+    engine, for calls outside workflow code."""
+    branch = current_branch()
+    if branch is None:
+        native = engine().begin_transaction()
+        try:
+            result = step.fn(Transaction(native), *args, **kwargs)
+            native.commit(b"", JSON)
+        finally:
+            native.rollback()  # does nothing after a commit
+        return result
+    ctx = branch.run
+    pos = branch.next_pos()
+    args_print = step.fingerprint(args, kwargs)
+    found = ctx.lookup(pos, step.name, args_print)
+    if found is not None:
+        return recorded_value(found, step.name)
+    if ctx.should_stop():
+        ctx.abandon_for_stop()
+    native = ctx.call("begin_step", ctx.lease, pos.index, step.name, pos.branch, args_print)
+    try:
+        data, failure = _try_transaction(ctx, pos, step, native, args, kwargs)
+    finally:
+        # Before the failure is reported, which is a write of its own. After a
+        # commit this does nothing.
+        native.rollback()
+    if failure is not None:
+        raise ctx.report_failure(pos, step, failure, args_print) from failure
+    return json.loads(data)
+
+
+def _try_transaction(
+    ctx: RunContext, pos: StepPos, step: StepDef, native: Any, args: tuple, kwargs: dict
+) -> tuple[bytes, Exception | None]:
+    """Run the function and commit: its encoded result, or why the step failed."""
+    token = _step_var.set((ctx.workflow_id, pos))
+    try:
+        result = step.fn(Transaction(native, ctx.guarded), *args, **kwargs)
+    except Exception as exc:
+        return b"", exc
+    finally:
+        _step_var.reset(token)
+    # Not serializable: raised into the workflow, as in `call_sync_step`.
+    data = encode_json(result)
+    try:
+        ctx.guarded(native.commit, data, JSON)
+    except SqlError as exc:  # a deferred constraint, or the time is over
+        return b"", exc
+    return data, None
 
 
 async def _run_async_step(

@@ -121,6 +121,8 @@ impl Acked {
 pub struct Counts {
     pub started: u64,
     pub steps: u64,
+    /// Those of `steps` that wrote to the user's tables (G5).
+    pub transactional: u64,
     pub completed: u64,
     /// By the event's number.
     pub family: [u64; Event::ALL.len()],
@@ -136,7 +138,10 @@ impl Counts {
     pub fn add(&mut self, ack: Ack) {
         match ack {
             Ack::Started(_) => self.started += 1,
-            Ack::Step(..) => self.steps += 1,
+            Ack::Step(run, idx) => {
+                self.steps += 1;
+                self.transactional += u64::from(is_transactional(run, idx));
+            }
             Ack::Completed(_) => self.completed += 1,
             Ack::Family(_, event) => self.family[event as usize] += 1,
         }
@@ -144,7 +149,11 @@ impl Counts {
 
     /// Whether every kind occurred. If not, some guarantee went untested.
     pub fn all_kinds(&self) -> bool {
-        self.started > 0 && self.steps > 0 && self.completed > 0 && !self.family.contains(&0)
+        self.started > 0
+            && self.steps > self.transactional
+            && self.transactional > 0
+            && self.completed > 0
+            && !self.family.contains(&0)
     }
 }
 
@@ -152,8 +161,8 @@ impl std::fmt::Display for Counts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} started, {} steps, {} completed",
-            self.started, self.steps, self.completed
+            "{} started, {} steps ({} transactional), {} completed",
+            self.started, self.steps, self.transactional, self.completed
         )?;
         for (event, n) in Event::ALL.iter().zip(self.family) {
             if n > 0 {

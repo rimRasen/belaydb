@@ -90,7 +90,7 @@ duplicates, which together behave like exactly-once.
 Real exactly-once is possible in one case: when the step's only effect is a
 write to the *same* SQLite database. Then the write and the checkpoint can be
 committed in one transaction, so either both happen or neither does
-(guarantee G5).
+(guarantee G5). That is what [transaction steps](transactions.md) are for.
 
 ## Transaction
 

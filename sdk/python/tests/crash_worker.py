@@ -8,6 +8,9 @@ worker forever. The parent kills this process at random moments.
 Each step appends "<step> <pid>" to LOG_PATH, flushed and fsynced, *before*
 returning: it stands for an external side effect that has happened even if
 the process dies before the engine records the step's result.
+
+s1 and s3 are transaction steps (G5): they also insert a row into the table
+`rows`, before that effect. The parent creates the table.
 """
 
 from __future__ import annotations
@@ -43,8 +46,9 @@ def s0(order: str) -> str:
     return order + ":s0"
 
 
-@app.step(name="s1")
-def s1(prev: str) -> str:
+@app.transaction_step(name="s1")
+def s1(tx: belaydb.Transaction, prev: str) -> str:
+    tx.execute("INSERT INTO rows VALUES ('s1')")
     effect("s1")
     return prev + ":s1"
 
@@ -55,8 +59,9 @@ def s2(prev: str) -> str:
     return prev + ":s2"
 
 
-@app.step(name="s3")
-def s3(prev: str) -> str:
+@app.transaction_step(name="s3")
+def s3(tx: belaydb.Transaction, prev: str) -> str:
+    tx.execute("INSERT INTO rows VALUES ('s3')")
     effect("s3")
     return prev + ":s3"
 

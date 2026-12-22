@@ -40,8 +40,9 @@ Both are called with parentheses (`@app.workflow()`), always.
      retry policy allows another attempt, the run is suspended (section 5)
      and the call does not return. If not, the failure is recorded and
      `belaydb.StepError` is raised into the workflow (also on replay).
-     `BaseException`s that are not `Exception`s (`KeyboardInterrupt`,
-     `SystemExit`) are not caught as step failures.
+     `BaseException`s that are not `Exception`s (`SystemExit` from
+     `sys.exit()`, `KeyboardInterrupt`) are not caught as step failures: they
+     go through to the workflow, unrecorded and without a retry.
      A step's error is recorded as `{"type": <exception class __name__>,
      "message": str(exc)}` of the last failed execution; `StepError` carries
      the same `.error_type` and `.message`. A `StepError` that the workflow
@@ -88,5 +89,6 @@ Both are called with parentheses (`@app.workflow()`), always.
   since a branch may be cancelled before it repeats all its steps. Nor is a
   workflow that raises.
 - **Workflow result.** Returning a value completes the run with that value
-  (JSON). Raising an `Exception` completes the run as failed with
-  `{"type": <exception class __name__>, "message": str(exc)}`.
+  (JSON). Raising an exception completes the run as failed with
+  `{"type": <exception class __name__>, "message": str(exc)}`. That includes
+  `SystemExit` and `asyncio.CancelledError`; neither stops the worker.

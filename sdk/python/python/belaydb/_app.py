@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import math
@@ -10,8 +11,9 @@ import threading
 import time
 import uuid
 import warnings
+from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any, Callable, Literal, NamedTuple, TypeVar
+from typing import Any, Callable, Concatenate, Literal, NamedTuple, ParamSpec, TypeVar
 
 from belaydb import _native
 from belaydb._errors import (
@@ -32,6 +34,7 @@ from belaydb._runtime import (
     StepDef,
     call_async_step,
     call_sync_step,
+    call_transaction_step,
     current_branch,
     decode_payload,
     encode_json,
@@ -40,8 +43,11 @@ from belaydb._runtime import (
     validate_name,
     workflow_def,
 )
+from belaydb._transactions import SqlParams, SqlResult, Transaction
 
 F = TypeVar("F", bound=Callable[..., Any])
+P = ParamSpec("P")
+R = TypeVar("R")
 
 _STEP_ATTR = "__belaydb_step__"
 
@@ -93,6 +99,11 @@ def _check_int(name: str, value: int, low: int, high: int) -> int:
     return value
 
 
+def _refuse_in_workflow(what: str, why: str) -> None:
+    if current_branch() is not None:
+        raise RuntimeError(f"{what} can't be used in workflow code, only in a step: {why}")
+
+
 class App:
     """A belaydb application over one database file (API.md section 2)."""
 
@@ -105,6 +116,7 @@ class App:
         clock: _native.ManualClock | None = None,
         max_recoveries: int = 20,
         max_payload_bytes: int = 2 * 1024 * 1024,
+        transaction_timeout: float = 4.0,
     ) -> None:
         lease_seconds = _check_seconds("lease_seconds", lease_seconds)
         self.lease_seconds = lease_seconds
@@ -117,6 +129,9 @@ class App:
             max_recoveries=_check_int("max_recoveries", max_recoveries, 0, 0xFFFF_FFFF),
             max_payload_bytes=_check_int(
                 "max_payload_bytes", max_payload_bytes, _MIN_PAYLOAD_LIMIT, 1_000_000_000
+            ),
+            max_transaction_ms=seconds_to_ms(
+                _check_seconds("transaction_timeout", transaction_timeout)
             ),
         )
         self._pid = os.getpid()
@@ -254,6 +269,77 @@ class App:
             return wrapper  # type: ignore[return-value]
 
         return decorate
+
+    def transaction_step(
+        self,
+        name: str | None = None,
+        retry: Retry | None = None,
+        check_args: bool = True,
+    ) -> Callable[[Callable[Concatenate[Transaction, P], R]], Callable[P, R]]:
+        """A step whose SQL and result are committed together (API.md section 15)."""
+        if callable(name):
+            raise TypeError("use @app.transaction_step() with parentheses")
+        if not isinstance(check_args, bool):
+            raise TypeError("check_args must be True or False")
+        if retry is not None and not isinstance(retry, Retry):
+            raise TypeError("retry must be a belaydb.Retry")
+
+        def decorate(fn: Callable[Concatenate[Transaction, P], R]) -> Callable[P, R]:
+            if not callable(fn):
+                raise TypeError("@app.transaction_step() decorates a function")
+            step_name = validate_name("step", name if name is not None else fn.__qualname__)
+            if inspect.iscoroutinefunction(fn):
+                raise TypeError(
+                    "a transaction step must be a plain `def`: while it waits for something "
+                    "else, nobody can write to the database"
+                )
+            signature = inspect.signature(fn)
+            params = list(signature.parameters.values())
+            if not params or params[0].kind not in (
+                inspect.Parameter.POSITIONAL_ONLY,
+                inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            ):
+                raise TypeError("a transaction step gets the transaction as its first parameter")
+            # What the caller passes: without the transaction.
+            signature = signature.replace(parameters=params[1:])
+            definition = StepDef(
+                fn=fn,
+                name=step_name,
+                retry=retry if retry is not None else NO_RETRY,
+                timeout=None,
+                is_async=False,
+                check_args=check_args,
+                signature=signature,
+            )
+
+            @functools.wraps(fn)
+            def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
+                return call_transaction_step(definition, lambda: self._engine, args, kwargs)
+
+            wrapper.__signature__ = signature  # type: ignore[attr-defined]
+            setattr(wrapper, _STEP_ATTR, definition)
+            return wrapper
+
+        return decorate
+
+    # --- the user's own SQL (API.md section 15)
+
+    @contextlib.contextmanager
+    def transaction(self) -> Iterator[Transaction]:
+        """A write transaction outside workflow code: commits at the end of the
+        block, or undoes everything if the block raises."""
+        _refuse_in_workflow("app.transaction", "it would run again on every replay")
+        native = self._engine.begin_transaction()
+        try:
+            yield Transaction(native)
+            native.commit(b"", JSON)
+        finally:
+            native.rollback()  # does nothing after a commit
+
+    def query(self, sql: str, params: SqlParams = ()) -> SqlResult:
+        """Run one statement that only reads."""
+        _refuse_in_workflow("app.query", "a replay could read something else")
+        return SqlResult(self._engine.query(sql, params))
 
     def _workflow_def(self, name: str) -> WorkflowDef | None:
         with self._lock:

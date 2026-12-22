@@ -360,11 +360,16 @@ def test_except_exception_does_not_swallow_suspension(app, clock):
 
 
 def test_base_exception_in_step_is_not_a_step_failure(app):
+    """It fails the run (D169), without a retry of the step or a record of it."""
+
     class Interrupt(BaseException):
         pass
 
+    calls = []
+
     @app.step(retry=belaydb.Retry(max_attempts=5))
     def s():
+        calls.append(1)
         raise Interrupt()
 
     @app.workflow()
@@ -372,17 +377,12 @@ def test_base_exception_in_step_is_not_a_step_failure(app):
         s()
 
     h = app.start(wf)
-    stop = threading.Event()
-
-    # The run is released, so the worker would re-claim it forever: stop it.
-    def stopper():
-        stop.wait(0.3)
-        stop.set()
-
-    threading.Thread(target=stopper).start()
-    app.run_worker(stop=stop, poll_interval=0.01)
-    assert h.status() == "pending"
+    app.run_worker(until_idle=True, poll_interval=0.01)
+    with pytest.raises(belaydb.WorkflowFailedError) as e:
+        h.result(timeout=0)
+    assert e.value.error_type == "Interrupt"
     assert h.history() == []
+    assert calls == [1]
 
 
 # ------------------------------------------------------------------ sleep

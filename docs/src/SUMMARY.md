@@ -4,6 +4,7 @@
 
 - [Python quickstart](python.md)
 - [Messages, child workflows, queues](messaging.md)
+- [Your own tables: transaction steps](transactions.md)
 - [Command line](cli.md)
 - [Concepts](concepts.md)
 - [Guarantees](guarantees.md)

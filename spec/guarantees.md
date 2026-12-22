@@ -27,7 +27,7 @@ This is the contract the engine makes. Every guarantee gets at least one test th
 | G2 | Idempotent start | Starting a workflow ID that already exists never creates a second run; the caller learns the existing run's status. |
 | G3 | Checkpoint durability | Once `record_step` returns for (run, index), every later lookup returns the recorded outcome byte-for-byte, so a worker that replays the run does not execute the step again. A worker that looked the step up *before* it was recorded (its lease expired while it was stalled) may still execute it once more; it cannot record anything (G6). One exception, on request only: retrying a failed run (G7) discards a recorded *failure* that is the last step of its branch, so that step runs again. |
 | G4 | At-least-once steps | A step whose outcome was not recorded may execute again after a crash. A run that loses its worker more than `max_recoveries` times in a row (default 20) without recording a step, a sleep or a step failure is failed instead of being tried forever. Each execution receives the same stable idempotency key derived from (workflow ID, step index) for use with external systems. |
-| G5 | Exactly-once transactional steps (**planned for v0.2, not in v0.1**) | A transactional step's own database writes and its checkpoint commit atomically: after any crash, either both are present or neither is. |
+| G5 | Exactly-once transactional steps (v0.2) | The SQL that a transactional step runs through its transaction and the step's checkpoint are committed in one transaction, which also checks the lease (G6): after any crash, either both are present or neither is. If the step fails, its SQL leaves nothing behind. This covers only that SQL, not other effects of the step. |
 | G6 | Single owner | At most one lease on a run is valid at any instant. Every write made under a lease (record step, renew, release, complete) checks, in the same transaction, that the run is pending, the lease's owner and attempt number match the stored ones, and the lease has not expired; otherwise it fails with `LeaseLost`. Each claim increments the attempt number, so a worker whose lease expired can never write again for that run, whatever any clock says. |
 | G7 | One terminal state | A run reaches at most one terminal state (completed, failed, cancelled), and once reached it never changes by itself. The only way out is an explicit request to retry a *failed* run (`retry_failed`), which puts it back to pending; completed and cancelled are final. |
 | G8 | Durable timers | A run suspended by a durable sleep or a retry delay is never handed to a worker (`claim`) before its deadline, measured by the wall clock when the claim commits, and the deadline is stored so no crash loses it. A backward clock jump can only delay waking. Once due, the run is handed out by the next `claim` call; how soon that happens depends on how often workers poll (`next_wake_at` tells them when), and the SDK documents its poll interval. |
@@ -39,7 +39,7 @@ This is the contract the engine makes. Every guarantee gets at least one test th
 
 ## How each is tested
 
-See the correctness report (`docs/src/correctness.md`). G1, G3 and the durability of G7 are tested through the engine under process crash on three OSes and under simulated power loss (LazyFS, Linux) with a negative control; G3, G6, G7 and G10 by the seeded simulator and the model-based test; G2 and G11 by unit tests. G9, G12 and G13 are tested by scenario tests and by a second seeded simulator that compares every answer with an exact reference; G9 and G13 also under process crash and simulated power loss, G12 not.
+See the correctness report (`docs/src/correctness.md`). G1, G3 and the durability of G7 are tested through the engine under process crash on three OSes and under simulated power loss (LazyFS, Linux) with a negative control; G3, G6, G7 and G10 by the seeded simulator and the model-based test; G2 and G11 by unit tests. G9, G12 and G13 are tested by scenario tests and by a second seeded simulator that compares every answer with an exact reference; G9 and G13 also under process crash and simulated power loss, G12 not. G5 is tested by scenario tests and under process crash and simulated power loss, not by the simulators.
 
 ## Not guaranteed (stated so nobody assumes otherwise)
 
@@ -51,4 +51,4 @@ See the correctness report (`docs/src/correctness.md`). G1, G3 and the durabilit
 
 ## Open questions
 
-- None. (G5 is not in v0.1: decision D127.)
+- None.

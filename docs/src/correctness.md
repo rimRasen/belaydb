@@ -49,6 +49,19 @@ all 16,203 acknowledged calls were intact after 100 simulated power cuts,
 among them 904 messages from outside and 918 children (CI run 51017294893,
 2026-12-22); the negative control lost calls in 30 of 30 iterations.
 
+**Transactional steps (since 2026-12-22, G5).** Every other run now has steps that
+also insert a row into a table of the user and add one to a counter there. No
+constraint would hide a second execution. After every crash the rows must be
+exactly those of the recorded transactional steps, and the counter must equal
+their number. 300 process kills on Windows: 25,710 acknowledged calls intact,
+2,013 of them transactional steps. 100 simulated power cuts: 26,623
+acknowledged calls intact (CI run 51058851535; transactional steps among them,
+but not counted separately); the negative control lost calls in 30 of 30
+iterations. Planted for comparison: with the row and the checkpoint in two
+transactions, the test failed within the first kills (540 steps, 543 rows). 11
+bugs planted in the storage layer and the engine were each caught by their
+unit tests.
+
 **Before 2026-12-21** these tests inserted rows through the storage layer and
 never called the engine. That version had 93,169 acknowledged writes survive
 100 power cuts (CI run 50515570410, 2026-12-19).
@@ -239,6 +252,16 @@ messages, never released: a run could be parked while its main line was still
 asking for a message. Both have tests that failed before the fix. Of twelve
 bugs then planted in the engine and the SDK, eleven were caught at once; the twelfth, a
 sleep one millisecond short after an early wake-up, needed a sharper test.
+
+**Transaction steps (2026-12-22).** 27 tests of the API, among them a disk error
+that the step's own code swallows. The kill test of the SDK has two transaction
+steps, and compares their rows with the history after every kill. 12 bugs planted
+in the SDK were caught.
+
+**`sys.exit()` in workflow code (found 2026-12-22, also in 0.1.0).** It made the
+worker run the workflow again without end, some 400 times a second, and in a
+parallel branch it stopped all async runs of the worker. Now the run fails with
+`SystemExit` (D169). Six tests, all of which failed before the fix.
 
 **A second copy of SQLite in the process (found 2026-12-22).** On Linux and
 macOS, reading the file with Python's `sqlite3` in the process that runs

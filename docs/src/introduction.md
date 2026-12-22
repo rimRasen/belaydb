@@ -58,7 +58,8 @@ This engine is the wrong choice if:
 - **You need exactly-once effects in external systems** (for example "send
   this email exactly once"). No engine can promise that on its own. This one
   gives you a stable idempotency key per step; the receiving system must use
-  it to ignore duplicates.
+  it to ignore duplicates. For your own tables in the same file it can:
+  [transaction steps](transactions.md).
 - **You want a hosted service or a web dashboard.** Neither is planned before
   v1.0. There is a [command line](cli.md) instead.
 - **You need cron schedules.** Not built yet; see the [roadmap](roadmap.md).

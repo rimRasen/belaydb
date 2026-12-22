@@ -124,22 +124,12 @@ def _classify(ctx: RunContext, exc: BaseException | None, result: Any) -> _Outco
             return _Outcome("complete", "ok", encode_json(result))
         except (TypeError, ValueError) as e:
             return _failed(type(e).__name__, str(e))
-    if isinstance(exc, Exception):
-        payload = failure_payload(exc)
-        return _Outcome("complete", "err", encode_json(payload), type(exc).__name__)
-    # KeyboardInterrupt, SystemExit, CancelledError...: not a workflow
-    # failure. Give the run back so another worker can take it.
-    emit(
-        logging.WARNING,
-        "run_interrupted",
-        "run %s interrupted by %s; releasing it",
-        ctx.workflow_id,
-        type(exc).__name__,
-        **run_fields(ctx.lease),
-        error_type=type(exc).__name__,
-    )
-    ctx.release_on_exit = True
-    return _Outcome("abandon")
+    # Also SystemExit, KeyboardInterrupt and CancelledError. Workflow code runs
+    # on the worker's own threads, where Ctrl-C never arrives, and the worker
+    # cancels nothing before its runs have ended: so the code itself raised it
+    # and would again. Giving the run back would repeat it without end
+    # (DECISIONS D169).
+    return _Outcome("complete", "err", encode_json(failure_payload(exc)), type(exc).__name__)
 
 
 def _decode_input(lease: Any) -> tuple[list[Any], dict[str, Any]]:
@@ -404,7 +394,14 @@ class Worker:
             def serve() -> None:
                 asyncio.set_event_loop(loop)
                 loop.call_soon(ready.set)
-                loop.run_forever()
+                while True:
+                    # asyncio lets these two out of the loop when a task raises
+                    # them. The task has its exception, so its run fails; the
+                    # other runs must go on.
+                    try:
+                        return loop.run_forever()
+                    except (SystemExit, KeyboardInterrupt):
+                        pass
 
             thread = threading.Thread(target=serve, name="belaydb-async", daemon=True)
             thread.start()

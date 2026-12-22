@@ -310,7 +310,8 @@ like). Two copies of SQLite in one process don't see each other's locks.
   just before may be lost. Close the `App` or restart the process.
 
 Use the `belaydb` command or a separate process to look into the file, and
-keep your own tables in another file.
+use `app.query()` and [transaction steps](transactions.md) for your own tables
+(not in 0.1.0; there, keep them in another file).
 
 ## Errors
 
@@ -319,8 +320,8 @@ Every public error derives from `belaydb.BelayError`: `StorageError`,
 `WorkflowFailedError`, `WorkflowCancelledError`, `StepError`,
 `DivergenceError`, `NotInWorkflowError` (sleep outside a workflow),
 `NotInStepError` (`idempotency_key()` outside a step), `NotFailedError`
-(`retry()` of a run that has not failed), `PayloadTooLargeError` and
-`LeaseLostError`.
+(`retry()` of a run that has not failed), `PayloadTooLargeError`,
+`SqlError` (your own SQL) and `LeaseLostError`.
 
 ## Current limitations
 

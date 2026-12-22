@@ -1,4 +1,4 @@
-"""Real-process crash recovery test for the Python SDK (G1, G3, G4).
+"""Real-process crash recovery test for the Python SDK (G1, G3, G4, G5).
 
 A child process (crash_worker.py) runs a worker on a temporary database. We
 kill it (Popen.kill: SIGKILL / TerminateProcess) at random moments and start
@@ -11,7 +11,9 @@ Checks:
 - G3: a step whose result was recorded before a kill never executed again
   after that kill (its line count in the log stops growing);
 - G4: a step may appear more than once in the log only if it was not yet
-  recorded when a process died.
+  recorded when a process died;
+- G5: after every kill, the rows that the transaction steps inserted are
+  exactly those of the recorded steps.
 
 Randomness is seeded; the seed is printed and included in every assertion
 message. Reproduce with BELAYDB_CRASH_SEED=<seed>.
@@ -31,6 +33,7 @@ import belaydb
 
 WORKER = Path(__file__).with_name("crash_worker.py")
 STEPS = ["s0", "s1", "s2", "s3", "s4"]
+TRANSACTIONAL = ["s1", "s3"]
 EXPECTED = ["o-1:s0", "o-1:s0:s1", "o-1:s0:s1:s2", "o-1:s0:s1:s2:s3", "o-1:s0:s1:s2:s3:s4"]
 KILL_PHASE_SECONDS = 15.0
 MAX_KILLS = 12
@@ -59,6 +62,12 @@ def status(app: belaydb.App) -> str | None:
         return None
 
 
+def check_rows(app: belaydb.App, ctx: str) -> None:
+    rows = [name for (name,) in app.query("SELECT name FROM rows ORDER BY name")]
+    recorded = [name for name in sorted(recorded_steps(app)) if name in TRANSACTIONAL]
+    assert rows == recorded, ctx
+
+
 def spawn(db: Path, log: Path) -> subprocess.Popen:
     return subprocess.Popen(
         [sys.executable, str(WORKER), str(db), str(log)],
@@ -67,7 +76,7 @@ def spawn(db: Path, log: Path) -> subprocess.Popen:
     )
 
 
-def test_g3_g4_crash_recovery_real_processes(tmp_path):
+def test_g3_g4_g5_crash_recovery_real_processes(tmp_path):
     seed = int(os.environ.get("BELAYDB_CRASH_SEED", random.randrange(2**32)))
     print(f"crash recovery seed: {seed}")
     rng = random.Random(seed)
@@ -81,6 +90,8 @@ def test_g3_g4_crash_recovery_real_processes(tmp_path):
     kills = 0
 
     with belaydb.App(db) as observer:
+        with observer.transaction() as tx:
+            tx.execute("CREATE TABLE rows (name TEXT)")
         deadline = time.monotonic() + KILL_PHASE_SECONDS
         while kills < MAX_KILLS and time.monotonic() < deadline:
             proc = spawn(db, log)
@@ -88,6 +99,7 @@ def test_g3_g4_crash_recovery_real_processes(tmp_path):
             proc.kill()
             proc.wait(timeout=10)
             kills += 1
+            check_rows(observer, f"after kill #{kills} {ctx}")
             snapshots.append((set(recorded_steps(observer)), log_counts(log)))
             if status(observer) == "completed":
                 break
@@ -107,6 +119,7 @@ def test_g3_g4_crash_recovery_real_processes(tmp_path):
         assert status(observer) == "completed", f"run did not complete {ctx}"
         assert observer.handle("crash-run").result(timeout=5) == EXPECTED, ctx
 
+        check_rows(observer, ctx)
         recs = recorded_steps(observer)
         assert sorted(recs) == STEPS, ctx
         for name, value in zip(STEPS, EXPECTED, strict=True):

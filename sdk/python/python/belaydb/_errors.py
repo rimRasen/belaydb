@@ -16,6 +16,7 @@ from belaydb._native import (
     NotFailedError,
     NotFoundError,
     PayloadTooLargeError,
+    SqlError,
     StepAlreadyRecordedError,
     StorageError,
 )
@@ -33,6 +34,7 @@ __all__ = [
     "NotInStepError",
     "NotInWorkflowError",
     "PayloadTooLargeError",
+    "SqlError",
     "StepAlreadyRecordedError",
     "StepError",
     "StorageError",
