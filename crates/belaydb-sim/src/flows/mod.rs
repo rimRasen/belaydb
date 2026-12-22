@@ -108,6 +108,8 @@ enum Step {
     Recv(&'static str, Option<u64>),
     /// Two branches that wait at the same time.
     RecvTwice([(&'static str, Option<u64>); 2]),
+    /// One branch waits while another one sleeps.
+    RecvAndSleep(&'static str, u64),
 }
 
 fn root(n: usize) -> String {
@@ -123,7 +125,7 @@ fn program(seed: u64, id: &str) -> Vec<Step> {
     let mut steps = Vec::new();
     for i in 0..1 + pick(5) {
         let timeout = |n: usize| (n > 0).then_some(n as u64 * 4_000);
-        steps.push(match pick(12) {
+        steps.push(match pick(13) {
             0 => Step::Work,
             1 | 2 => Step::Sleep(1 + pick(15_000) as u64),
             3 | 4 => Step::Send {
@@ -136,6 +138,7 @@ fn program(seed: u64, id: &str) -> Vec<Step> {
                 queue: QUEUES.get(pick(4)).copied(),
             },
             8 | 9 => Step::Recv(TOPICS[pick(2)], timeout(pick(5))),
+            12 => Step::RecvAndSleep(TOPICS[pick(2)], 1 + pick(15_000) as u64),
             10 => Step::RecvTwice([
                 (TOPICS[pick(2)], timeout(pick(5))),
                 (TOPICS[pick(2)], timeout(pick(5))),
@@ -342,22 +345,27 @@ impl Sim {
             return self.complete(w, slot);
         };
         let pos = StepPos::from(next);
+        // Branches are numbered per run; two per step at most.
+        let in_branch = |i: u32| {
+            let branch = (2 * next + i).to_string();
+            StepPos::new(&branch, 0).unwrap_or_else(|e| unreachable!("{e}"))
+        };
+        let mut nap = None;
         let waits: Vec<(StepPos, Want, Option<u64>)> = match step {
             Step::Recv(topic, t) => vec![(pos.clone(), Want::Topic(topic), t)],
             Step::Join(at, t) => vec![(pos.clone(), Want::Run(format!("{id}/{at}")), t)],
             Step::RecvTwice(both) => (0u32..)
                 .zip(both)
-                .map(|(i, (topic, t))| {
-                    // Branches are numbered per run; two per step at most.
-                    let branch = (2 * next + i).to_string();
-                    let pos = StepPos::new(&branch, 0).unwrap_or_else(|e| unreachable!("{e}"));
-                    (pos, Want::Topic(topic), t)
-                })
+                .map(|(i, (topic, t))| (in_branch(i), Want::Topic(topic), t))
                 .collect(),
+            Step::RecvAndSleep(topic, d) => {
+                nap = Some((in_branch(1), d));
+                vec![(in_branch(0), Want::Topic(topic), None)]
+            }
             _ => Vec::new(),
         };
         if !waits.is_empty() {
-            return self.wait_step(w, slot, &waits);
+            return self.wait_step(w, slot, &waits, nap);
         }
         // G3: what is recorded is found, exactly.
         let want = self.model.run(&id).steps.get(&pos).cloned();
@@ -431,6 +439,7 @@ impl Sim {
         w: usize,
         slot: usize,
         waits: &[(StepPos, Want, Option<u64>)],
+        nap: Option<(StepPos, u64)>,
     ) -> SimResult<()> {
         let (id, lease) = {
             let active = &self.workers[w][slot];
@@ -478,6 +487,19 @@ impl Sim {
             if !self.draining && self.pick(4) == 0 {
                 self.outside_send(false)?;
             }
+        }
+        if let Some((pos, d)) = nap
+            && !self.model.run(&id).steps.contains_key(&pos)
+        {
+            let wake_at_ms = self.now() + d;
+            self.model.sleep(&id, &pos, wake_at_ms);
+            let got = self
+                .engine
+                .sleep(&lease, pos, "s", Duration::from_millis(d));
+            let want = SleepOutcome::Sleeping { wake_at_ms };
+            self.expect("G8", format!("w{w} {id} sleeps {d} in a branch"), got, want)?;
+            self.drop_active(w, slot);
+            return Ok(());
         }
         if waiting.is_empty() {
             self.workers[w][slot].next += 1;
@@ -733,7 +755,11 @@ impl Sim {
             if idle {
                 let now = self.now();
                 match self.model.next_wake(now).filter(|t| *t > now) {
-                    Some(t) if round % 2 == 0 => {
+                    // One millisecond early: nothing may be claimable yet.
+                    Some(t) if round % 4 == 0 && t - now > 1 => {
+                        self.clock.advance(Duration::from_millis(t - now - 1));
+                    }
+                    Some(t) if round % 4 != 3 => {
                         self.clock.advance(Duration::from_millis(t - now));
                     }
                     _ => {

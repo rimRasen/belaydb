@@ -101,9 +101,9 @@ fn g12_rate_limit_is_a_sliding_window() {
     // "a" lost its worker. Taking it over is no start.
     assert_eq!(ids(&f.claim()), ["a", "b"]);
     assert_eq!(f.engine.next_wake_at().unwrap(), Some(t(60)));
-    f.advance(19);
+    f.clock.advance(Duration::from_millis(19_999));
     assert_eq!(f.claim(), []);
-    f.advance(1);
+    f.clock.advance(Duration::from_millis(1));
     f.claim_only("c");
     assert_eq!(f.engine.next_wake_at().unwrap(), Some(t(100)));
     // Back in time: starts in the "future" still count (D146).
