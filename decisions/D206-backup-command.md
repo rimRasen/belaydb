@@ -1,4 +1,4 @@
-# Decisions: the backup command
+# Decisions: the backup command, a parking race
 
 Index: [`DECISIONS.md`](../DECISIONS.md).
 
@@ -8,3 +8,9 @@ Index: [`DECISIONS.md`](../DECISIONS.md).
 - It doesn't go through `Store::open`: that refuses older schema versions, and a copy is wanted most just before an upgrade. It changes nothing in the source, not even its log.
 - The check of the copy opens it read-write. SQLite's `integrity_check` leaves out CHECK constraints on a read-only connection; found because a planted bug was not caught.
 - Rejected for now: `app.backup()` in the SDKs (nobody asked; the command works while workers run) and keeping several copies (a date in the name does it).
+
+**D207. Python: before a run is parked, asyncio gets 50 rounds to show that something moves (2026-12-22, extends D151).** The release check of 0.2.0 failed once on Windows: a failed run stayed "pending". There were two windows in which D151's rule was wrong. When a task has ended, its parent runs only some rounds of the event loop later (one for each future in between), and until then every task seems to wait. And once the workflow function has returned, a branch that nobody awaited is alone and parks the run while its end is being stored. Beside a sleep the run went on when the sleep was over; beside a `recv` without a timeout, perhaps never.
+- Now the rule must hold for 50 rounds without any task ending, starting or beginning to wait, and a finished workflow counts as busy.
+- Rejected: looking at asyncio's private `_ready` queue, which would be exact but can change with any Python version; waiting for some milliseconds, which proves nothing on a slow machine.
+- The limit is a wait nested in more than about 50 futures. TypeScript has neither window: it looks from `setImmediate`, after everything that was ready has run, and its `drain` waits for open operations.
+- 0.2.0 was held back for this, although a new round of checks means waiting for GitHub's Macs again: a published version can't be replaced.

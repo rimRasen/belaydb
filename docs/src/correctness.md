@@ -76,13 +76,15 @@ improved until it caught them; a few turned out to change nothing.
 On macOS, the first one is only noticed, not prevented. It is forbidden there and on
 Linux ([assumption A7](guarantees.md)).
 
-**Before publishing.** The four most serious:
+**Before publishing.** The five most serious:
 
 - Parallel branches could get each other's saved results. All 162 Python tests
   passed; a code review found it.
 - A step that took longer than its lease could start again for ever. Also found by
   that review.
 - A run could miss a message that arrived while it went to sleep.
+- A run could go to sleep just as one of its parallel branches had finished, and then
+  react only after the sleep, or never. The last check before 0.2.0 found it, by chance.
 - After a retry, an old run could have switched to new code and paid a second time.
 
 **What we learned from them:** a test only finds what its author thought of. The
