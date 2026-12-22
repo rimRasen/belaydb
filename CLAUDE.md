@@ -46,5 +46,5 @@ CI also runs `cargo deny`, the power-loss test (Linux only), and nightly runs wi
 - Run cargo from PowerShell: in Git Bash, `link` is the wrong program.
 - `CC=gcc` is set globally and breaks the SQLite build. First: `Remove-Item Env:CC -ErrorAction SilentlyContinue`.
 - Set a short `CARGO_TARGET_DIR`, or long paths fail with `LNK1104`.
-- After every Claude Code turn a global hook deletes cargo's build folders (D71, D72), so the first build of a turn is a full one.
+- When a Claude Code turn ends and the drive has less than 30 GB free, a global hook deletes cargo's build folders (D72, D134). The next build is then a full one; otherwise builds stay incremental.
 - The fork and power-loss tests can't run here; CI runs them.
