@@ -169,8 +169,12 @@ fn run(seed: u64, iterations: u64) -> Result<(), String> {
     let mut rng = SplitMix64::from_seed(seed);
     let mut totals = Totals::default();
     let mut done = 0;
-    while done < iterations {
-        let kills = KILLS_PER_DATABASE.min(iterations - done);
+    // On a slow machine `iterations` short lives may not get around to every
+    // kind of call. Then go on until they have, within reason.
+    let most = iterations.saturating_mul(10);
+    while done < iterations || (done < most && !totals.acked.all_kinds()) {
+        let left = if done < iterations { iterations } else { most } - done;
+        let kills = KILLS_PER_DATABASE.min(left);
         crash_one_database(&mut rng, kills, &mut totals)
             .map_err(|e| format!("database created at iteration {done}: {e}"))?;
         done += kills;
@@ -178,13 +182,13 @@ fn run(seed: u64, iterations: u64) -> Result<(), String> {
 
     if !totals.acked.all_kinds() {
         return Err(format!(
-            "not every kind of call was acknowledged in {iterations} runs ({}); \
+            "not every kind of call was acknowledged in {done} runs ({}); \
              the harness did not test them",
             totals.acked
         ));
     }
     eprintln!(
-        "crash loop: ok, all acknowledged calls intact after {iterations} kills: {} \
+        "crash loop: ok, all acknowledged calls intact after {done} kills: {} \
          ({} of them on runs left by a killed process; {} processes killed before their \
          first ack) (seed={seed})",
         totals.acked, totals.resumed, totals.silent
