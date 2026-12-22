@@ -75,6 +75,7 @@ fn g16_a_run_starts_at_its_time_and_can_be_claimed_at_once() {
         (lease.name.as_str(), lease.input.unwrap()),
         ("flow", json("[7]"))
     );
+    assert_eq!(f.engine.queues().unwrap()[0].running, 1);
     let info = f.engine.schedules().unwrap().remove(0);
     assert_eq!(info.last_at_ms, Some(START + 30 * MINUTE));
     assert_eq!(info.next_at_ms, START + (24 * 60 + 30) * MINUTE);

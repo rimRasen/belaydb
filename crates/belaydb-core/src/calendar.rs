@@ -85,26 +85,21 @@ impl Calendar {
     fn search(&self, ms: i64, forward: bool) -> Option<i64> {
         let start = Timestamp::from_millisecond(ms).ok()?;
         let mut date = self.zone.to_datetime(start).date();
-        let mut best: Option<i64> = None;
-        // A clock change can move a planned time over midnight, or over the
-        // whole next day if a day was skipped (Samoa, 2011). So one more day
-        // is looked at after the first match, and the search begins a day early.
-        date = if forward {
-            date.checked_sub(1.day()).ok()?
-        } else {
-            date.checked_add(1.day()).ok()?
-        };
+        if forward {
+            // A skipped time moves on, perhaps into the next day.
+            date = date.checked_sub(1.day()).ok()?;
+        }
+        // The first day with a match has the right one. Every day has the same
+        // times, so one that moved into the next day is planned there anyway.
         for _ in 0..LONGEST_SEARCH_DAYS {
-            let had_match = best.is_some();
-            for at in self.times_on(date) {
-                if forward && at > ms {
-                    best = Some(best.map_or(at, |b| b.min(at)));
-                } else if !forward && at <= ms {
-                    best = Some(best.map_or(at, |b| b.max(at)));
-                }
-            }
-            if had_match {
-                break;
+            let times = self.times_on(date).into_iter();
+            let found = if forward {
+                times.filter(|at| *at > ms).min()
+            } else {
+                times.filter(|at| *at <= ms).max()
+            };
+            if found.is_some() {
+                return found;
             }
             date = if forward {
                 date.checked_add(1.day()).ok()?
@@ -112,7 +107,7 @@ impl Calendar {
                 date.checked_sub(1.day()).ok()?
             };
         }
-        best
+        None
     }
 
     fn matches_date(&self, date: Date) -> bool {
@@ -357,6 +352,13 @@ mod tests {
         // Samoa had no 2011-12-30. What was planned then runs a day later.
         let samoa = |cron, n| next(cron, "Pacific/Apia", "2011-12-29T12:00:00Z", n);
         assert_eq!(samoa("0 8 30 12 *", 1), ["2011-12-30T18:00"]);
+        // Asked on the 31st, before 8:00.
+        let planned = Calendar::new("0 8 30 12 *", "Pacific/Apia").unwrap();
+        let morning = ms("2011-12-30T12:00:00Z");
+        assert_eq!(
+            planned.next_after(morning),
+            Some(ms("2011-12-30T18:00:00Z"))
+        );
         assert_eq!(
             samoa("0 8,20 * * *", 4),
             [
