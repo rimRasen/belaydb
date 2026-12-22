@@ -1,0 +1,74 @@
+# TypeScript SDK: build the native module and the package, then type-check and
+# test it on each OS. Each OS does everything in one job, so a missing macOS
+# runner holds up nothing else (DECISIONS D159).
+name: TypeScript SDK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - "sdk/typescript/**"
+      - "crates/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/typescript.yml"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The macros of napi need `unsafe`, so the compiler can't forbid it in this
+  # crate as it does in all others (DECISIONS D178).
+  no-unsafe:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          if grep -rnw unsafe sdk/typescript/native/src; then
+            echo "::error::no unsafe code in the native module, please"
+            exit 1
+          fi
+
+  test:
+    name: test (${{ matrix.os }}, node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: ["24"]
+        include:
+          # The oldest version that package.json allows.
+          - os: ubuntu-latest
+            node: "22.13.0"
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: sdk/typescript
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # No install scripts: nothing here needs one.
+      - run: npm ci --ignore-scripts
+      - run: npm run build:native
+      - run: npm run build
+      - run: npm run check
+      # For the test in which both languages work on one file.
+      - if: matrix.os == 'ubuntu-latest'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install ../python
+          echo "BELAYDB_PYTHON=$RUNNER_TEMP/venv/bin/python" >> "$GITHUB_ENV"
+      - run: npm test
+        env:
+          BELAYDB_KILLS: "40"
+          # Node 22 runs .ts files only with this flag; newer ones ignore it.
+          NODE_OPTIONS: --experimental-strip-types
