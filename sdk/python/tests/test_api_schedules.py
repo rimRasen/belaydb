@@ -202,7 +202,7 @@ def assert_each_tick_ran_once(path):
     clock = belaydb.ManualClock(START + TICKS * 60_000 + 40_000)
     with belaydb.App(path, clock=clock) as app:
 
-        @app.step()
+        @app.step(name="work")  # as in PROGRAM, which may have died after it
         def work():
             return 1
 
@@ -224,6 +224,19 @@ def test_g16_several_processes_at_the_same_times(tmp_path):
     args = [sys.executable, "-c", PROGRAM, str(tmp_path / "s.db")]
     workers = [subprocess.Popen([*args, str(tmp_path / f"{n}"), "1"]) for n in range(3)]
     assert [w.wait(60) for w in workers] == [0, 0, 0]
+    assert_each_tick_ran_once(tmp_path / "s.db")
+
+
+def test_g16_killed_between_the_step_and_the_end_of_a_run(tmp_path):
+    """The last run has its step, but not its end. Another program finishes it."""
+    program = PROGRAM.replace("    return work()\n", f"""    done = work()
+    if tick == {TICKS}:
+        import os
+        os._exit(9)
+    return done
+""")
+    args = [sys.executable, "-c", program, str(tmp_path / "s.db"), str(tmp_path / "tick"), "1"]
+    assert subprocess.run(args, timeout=60).returncode == 9
     assert_each_tick_ran_once(tmp_path / "s.db")
 
 
