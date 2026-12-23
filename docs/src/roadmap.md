@@ -20,8 +20,8 @@ plan uses exit criteria, not dates. Current state is tracked in
 | – | [Transactional steps](transactions.md) (G5) | G5 tested under crashes and power loss | Done, in 0.2.0 |
 | M9 | [TypeScript SDK](typescript.md) | napi-rs prebuilt binaries, npm | Built, not on npm yet |
 | M10 | Observability + GC | [OpenTelemetry](telemetry.md), [retention](retention.md) | Done, in 0.2.0 |
-| M11 | v0.2 release + launch | Blog posts and launch announcements | Planned |
-| M12 | Versioning, cron, Litestream, report v1 | v0.3 | Planned |
+| M11 | v0.2 release + launch | Blog posts and launch announcements | 0.2.0 published on 2026-12-23; announcements planned |
+| M12 | [Versioning](changing-code.md), [cron](schedules.md), [backups](backup.md), [report v1](correctness.md) | v0.3 | Built, not released |
 
 ## What each release contains
 

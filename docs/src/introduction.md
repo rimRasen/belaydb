@@ -44,6 +44,8 @@ If the vocabulary above is new to you, read [Concepts](concepts.md) first.
 | Transaction steps | Done, in 0.2.0 |
 | M9 TypeScript SDK | Built, not on npm yet |
 | M10 Deleting old runs, traces and metrics | Done, in 0.2.0 |
+| M11 v0.2 release | Done: 0.2.0 published on 2026-12-23 |
+| M12 Changing code, schedules, backups | Built, not released |
 
 See the [Roadmap](roadmap.md) for what comes next.
 
