@@ -8,6 +8,7 @@ What to do next. Finished work moves to `progress/` (M0 to M5 and the 2026-12-21
 
 ## Next (in order)
 The owner said on 2026-12-22: keep working through the milestones, and fix any bug on the way. Releases need their word.
+0. **Merge the branch `intel-mac-builds` (D210)** once its release rehearsal, [run 51461550357](https://github.com/rimRasen/belaydb/actions/runs/51461550357), is green on the Apple-chip Macs. Restart dropped jobs with `gh run rerun 51461550357 --failed`. After the merge, check the wheel job of "Python SDK" on `main`: the rehearsal does not run that workflow. Then delete the branch and this line.
 1. **Launch posts** (PLAN §12): drafts are in `drafts/` (ignored by Git, only on this machine). The owner posts them, after using belaydb for a while with `job_watcher.py`.
 2. On this machine TypeScript 7 fails under a path over 260 characters: copy `sdk/typescript` to a short path.
 3. **M3 follow-ups:** torn-write faults; power cut during open.
@@ -16,7 +17,7 @@ The owner said on 2026-12-22: keep working through the milestones, and fix any b
 
 ## To investigate
 - **Long waits (D208), found with our own `job_watcher.py`:** a run that loops for days reads a long history on every resume. Wanted: going on in a fresh run, and a step that can say "not yet" without counting as an error.
-- **macOS jobs on GitHub (measured 2026-12-22, 10:55 to 15:06 UTC):** Apple-chip Macs (`macos-15`, `macos-latest`) are scarce: 19 jobs dropped by GitHub, mostly after 15 minutes without a machine, 26 got one. Intel Macs (`macos-15-intel`): 11 of 11 ran. No macOS job that got a machine failed its tests. Ideas: build the Apple-chip wheel on an Intel Mac (cross-compile), so that one missing machine no longer blocks all Python package tests in `release.yml`; push less often while a release waits.
+- **macOS jobs on GitHub (measured 2026-12-22, 10:55 to 15:06 UTC):** Apple-chip Macs (`macos-15`, `macos-latest`) are scarce: 19 jobs dropped by GitHub, mostly after 15 minutes without a machine, 26 got one. Intel Macs (`macos-15-intel`): 11 of 11 ran. No macOS job that got a machine failed its tests. Since D210 only tests need an Apple chip, no build. Left to do: push less often while a release waits.
 - Crash-loop throughput falls as restarts accumulate; check `Store::open` time and WAL size across restarts (ties to WAL checkpointing, PLAN §5.7).
 - Group commit batches are about half the thread count (D63). Consider a bounded wait once latency targets exist.
 - FULL commit cost on this machine varies 0.6-2 ms between runs (D63).

@@ -149,4 +149,4 @@ Don't delete a release to fix it. Deleting breaks everybody who uses it, and doe
 
 - Don't rename `release.yml` or the two environments without changing them on PyPI and crates.io too.
 - The actions in `release.yml` are pinned to exact commits. To update one, replace both the commit and the version in the comment.
-- The macOS builds use GitHub's macOS 15 machines, which GitHub switches off by 29 November 2027. Change `macos-15` and `macos-15-intel` before then.
+- The macOS builds use GitHub's macOS 15 machines, which GitHub switches off by 29 November 2027. Change `macos-15` and `macos-15-intel` before then. The Intel ones also build the packages for Apple chips (D210).
