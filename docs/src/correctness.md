@@ -1,6 +1,6 @@
 # Correctness report
 
-Version 1, 2026-12-22, for the code after 0.2.0 (database format 11).
+Version 1, numbers of 2026-12-23, for the code after 0.2.0 (database format 11).
 
 belaydb makes [16 promises](guarantees.md). This report says for each one how it
 was tested, what the tests found, and what nobody has shown yet.
@@ -43,17 +43,18 @@ test.
 
 | What | Amount | Broken promises |
 |---|---|---|
-| Processes killed, nightly runs of 2026-12-21 and 22 | 9,000 kills, 2,874,002 confirmed calls checked | 0 |
-| First simulator, same nights | 120,000 random worlds, 56 million calls, 1.3 million crashes | 0 |
-| Second simulator, the later night | 60,000 random worlds, 303,401 children, 502,642 messages taken | 0 |
-| Damaged files, same nights | 80,000 files, no panic and no hang | 0 |
-| Power cuts, 0.2.0 ([run 51104629151](https://github.com/rimRasen/belaydb/actions/runs/51104629151)) | 100 cuts, 23,914 confirmed calls checked | 0 |
-| The newest code, on our own machine, all with new seeds | 3,200 random worlds in each simulator, 300 kills, 3,000 random call sequences, 4,000 damaged files, 60,000 programs with changed code, 3,200 random schedules | 0 |
+| Processes killed | 4,500 kills, 764,268 confirmed calls checked | 0 |
+| First simulator | 60,000 random worlds, 28 million calls, 661,916 crashes | 0 |
+| Second simulator | 60,000 random worlds, 221,327 children, 334,861 messages taken, 373,197 runs deleted | 0 |
+| Random call sequences against the reference model | 25,600 sequences | 0 |
+| Damaged files | 40,000 files, no panic and no hang | 0 |
+| Programs with changed code (G15) | 50,000 random programs | 0 |
+| Schedules (G16) | 3,000 random schedules | 0 |
+| Power cuts, 0.2.0 ([run 51134125152](https://github.com/rimRasen/belaydb/actions/runs/51134125152)) | 100 cuts, 25,074 confirmed calls checked | 0 |
 
-Both nightly runs are from before deletion, transaction steps, changed code and
-schedules were built, and the first of them also from before messages, children and
-queues. From now on they also run random programs with changed code (G15) and random
-schedules (G16). Each night uses other seeds.
+All rows but the last are one nightly run of 2026-12-23 ([run 51303884882](https://github.com/rimRasen/belaydb/actions/runs/51303884882)),
+on the code after 0.2.0. Such a run starts every night, with other seeds. Transaction
+steps are in the kills and the power cuts, but not in the simulators.
 
 **Can these tests fail?** With `synchronous=NORMAL`, which is known to lose data in a
 power cut, the same test lost calls in 28 of 30 cuts. And we planted well over a

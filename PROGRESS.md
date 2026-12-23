@@ -4,12 +4,11 @@ What to do next. Finished work moves to `progress/` (M0 to M5 and the 2026-12-21
 
 ## State
 - **0.2.0 is published** (2026-12-23, tag `v0.2.0`, commit `135824b`): PyPI (7 wheels, sdist), crates.io (3 crates), GitHub release. 0.1.0 came out on 2026-12-21. npm has nothing yet.
-- M0 to M12 are built, and transactional steps (G5). On `main` but not released: changing code (`patched`), schedules, `belaydb backup`, the correctness report, the agent and job watcher examples (schema v10 and v11). They would be 0.3.0.
+- M0 to M12 are built, and transactional steps (G5). On `main` but not released: changing code (`patched`), schedules, `belaydb backup`, the correctness report, the agent and job watcher examples (schema v10 and v11). They would be 0.3.0. Every check on `9220d80` is green, macOS and `cargo deny` included, and so is the first nightly run with G15 and G16.
 
 ## Next (in order)
 The owner said on 2026-12-22: keep working through the milestones, and fix any bug on the way. Releases need their word.
-1. **After the push of 2026-12-23:** CI must confirm macOS, and that `cargo deny` accepts `jiff` (Unlicense OR MIT). The first nightly run on this code should replace the older numbers in `docs/src/correctness.md`.
-   **Launch posts** (PLAN §12): drafts are in `drafts/` (ignored by Git, only on this machine). The owner posts them, after using belaydb for a while with `job_watcher.py`.
+1. **Launch posts** (PLAN §12): drafts are in `drafts/` (ignored by Git, only on this machine). The owner posts them, after using belaydb for a while with `job_watcher.py`.
 2. On this machine TypeScript 7 fails under a path over 260 characters: copy `sdk/typescript` to a short path.
 3. **M3 follow-ups:** torn-write faults; power cut during open.
 4. **`belaydb doctor`** (assumption A1, D120): hints about disks that lie about fsync. Decide first what it can honestly claim.
