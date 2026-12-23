@@ -17,6 +17,7 @@ The owner said on 2026-12-22: keep working through the milestones, and fix any b
 
 ## To investigate
 - **The job watcher can't say "this run waits for your approval"**; it goes on watching. Found during the release of 0.2.0.
+- **The job watcher restarts runs that a person cancelled** while their jobs were still waiting for a machine: they look like dropped ones (seen on 2026-12-23). GitHub's own drops come after about 15 minutes; that could tell them apart.
 - **Long waits (D208), found with our own `job_watcher.py`:** a run that loops for days reads a long history on every resume. Wanted: going on in a fresh run, and a step that can say "not yet" without counting as an error.
 - **macOS jobs on GitHub (measured 2026-12-22, 10:55 to 15:06 UTC):** Apple-chip Macs (`macos-15`, `macos-latest`) are scarce: 19 jobs dropped by GitHub, mostly after 15 minutes without a machine, 26 got one. Intel Macs (`macos-15-intel`): 11 of 11 ran. No macOS job that got a machine failed its tests. Ideas: build the Apple-chip wheel on an Intel Mac (cross-compile), so that one missing machine no longer blocks all Python package tests in `release.yml`; push less often while a release waits.
 - Crash-loop throughput falls as restarts accumulate; check `Store::open` time and WAL size across restarts (ties to WAL checkpointing, PLAN §5.7).

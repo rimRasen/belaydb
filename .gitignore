@@ -27,6 +27,9 @@ docs/book/
 .claude/settings.local.json
 .claude/worktrees/
 
+# SpannerCG's index of the code, built with `spannercg index`
+/.spannercg/
+
 # The owner's private notes
 /EXPLAINED.md
 /sdk/typescript/test/tmp-*/
