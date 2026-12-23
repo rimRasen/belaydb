@@ -8,7 +8,7 @@ All notable changes, by release. Versions follow [Semantic Versioning](https://s
 
 - Changing workflow code while runs are unfinished: `if belaydb.patched("name"):` (Python; `patched_async` in async workflows) and `await patched("name")` (TypeScript). Runs that were already past that point keep the old code, all others take the new. `belaydb show` lists the changes that a run took. See `docs/src/changing-code.md`.
 - Schedules: `app.schedule("weekly", "0 8 * * MON", workflow, timezone="Europe/Berlin")` starts a workflow by the calendar, one run per planned time with any number of workers. Also `app.unschedule`, `app.schedules`, and the commands `belaydb schedules` and `unschedule`. See `docs/src/schedules.md`.
-- Example `job_watcher.py`: watches the GitHub jobs of a commit for days, and restarts those that never got a machine. The Python guide explains how to wait for something outside.
+- Example `job_watcher.py`: watches the GitHub jobs of a commit for days, and restarts those that never got a machine. It also tells you when a run waits for your approval. The Python guide explains how to wait for something outside.
 - `belaydb backup app.db copy.db` saves a complete, checked copy while workers run. The guide `docs/src/backup.md` also covers restoring, and Litestream with measured results.
 - The database format is now version 11. 0.2.0 can't open the file afterwards.
 - Example: an AI agent that survives being killed, `sdk/python/examples/durable_agent.py`.

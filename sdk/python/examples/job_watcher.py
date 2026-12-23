@@ -3,8 +3,9 @@
     python job_watcher.py add OWNER/REPO COMMIT   watch a commit, tag or branch
     python job_watcher.py run                     do the watching; stop with Ctrl-C
 
-Jobs that never got a machine are restarted. When all jobs are green, or one
-really failed, you get a desktop notification. Close it, restart the computer,
+Jobs that never got a machine are restarted, unless somebody cancelled their run.
+You get a desktop notification when all jobs are green, when one really failed, and
+when a run waits for an approval; that one is yours to give, on GitHub. Close it, restart the computer,
 start it again: it goes on where it was.
 
 Needs `pip install belaydb` and GitHub's `gh`, logged in. What it changes on
@@ -29,7 +30,7 @@ MAX_RESTARTS = 50
 SOUND = {"success", "skipped", "neutral"}
 
 
-def api(path: str, method: str = "GET") -> dict:
+def api(path: str, method: str = "GET"):
     """Call GitHub through `gh`, which has the login."""
     done = subprocess.run(
         ["gh", "api", "-X", method, path], capture_output=True, text=True, encoding="utf-8", timeout=60
@@ -77,33 +78,51 @@ class StillRunning(Exception):
     """Nothing to decide yet. The step is retried a minute later."""
 
 
-def judge(runs: list[dict], jobs: dict[int, list[dict]], restarted: list) -> dict:
+def judge(runs: list[dict], jobs: dict[int, list[dict]], holds: dict, restarted: list, asked: list) -> dict:
     """What the jobs of a commit add up to. Raises StillRunning."""
-    failed, cancelled, dropped, busy = [], [], [], not runs
+    failed, cancelled, dropped, approvals, asks, busy = [], [], [], [], [], not runs
     for run in runs:
-        over = run["status"] == "completed"
+        attempt = [run["id"], run["run_attempt"]]
         # GitHub needs a moment until a restart shows.
-        if [run["id"], run["run_attempt"]] in restarted:
+        if attempt in restarted:
             busy = True
             continue
-        busy |= not over
+        over, end = run["status"] == "completed", run["conclusion"]
+        waiting = any(job["status"] != "completed" for job in jobs[run["id"]])
+        busy |= waiting or not over
+        bad = []
         for job in jobs[run["id"]]:
-            name = f"{run['name']} / {job['name']}"
             if job["status"] != "completed" or job["conclusion"] in SOUND:
                 continue
+            bad.append(name := f"{run['name']} / {job['name']}")
             if job["conclusion"] != "cancelled":
                 failed.append(name)
+            elif end == "cancelled":
+                pass  # the whole run was cancelled, see below
             elif job["runner_id"]:
                 cancelled.append(name)  # it was running: somebody stopped it
             elif over:
-                dropped.append([run["id"], run["run_attempt"], name])
-    if failed or cancelled:
-        return {"state": "failed" if failed else "cancelled", "jobs": failed or cancelled}
+                dropped.append([*attempt, name])
+        # A job that got no machine looks the same whether GitHub dropped it or somebody
+        # cancelled the run. The run tells: dropped jobs make it a "failure".
+        if end == "cancelled":
+            cancelled.append(run["name"])
+        elif over and end not in SOUND and not bad and not waiting:
+            failed.append(f"{run['name']} ({end})")  # it never got as far as having jobs
+        new = [name for name in holds.get(run["id"], []) if [*attempt, name] not in asked]
+        if new:
+            approvals.append(f"{run['name']}: {', '.join(new)} {run['html_url']}")
+            asks += [[*attempt, name] for name in new]
+    if failed:
+        return {"state": "failed", "jobs": failed}
+    if approvals:
+        return {"state": "waits for approval", "jobs": approvals, "asks": asks}
     if dropped:
         return {"state": "dropped", "jobs": dropped}
     if busy:
         raise StillRunning
-    return {"state": "green", "jobs": []}
+    # Last, because whoever cancelled it knows. It must not end the watch of the other runs.
+    return {"state": "cancelled" if cancelled else "green", "jobs": cancelled}
 
 
 def make_app(db: str | Path, **options) -> belaydb.App:
@@ -113,10 +132,16 @@ def make_app(db: str | Path, **options) -> belaydb.App:
     # step for every look and read thousands of them again after each restart.
     # A failed look, because the network is down, is retried the same way.
     @app.step(name="look", retry=belaydb.Retry(LOOKS, initial_backoff=LOOK_EVERY, max_backoff=LOOK_EVERY))
-    def look(repo: str, commit: str, restarted: list) -> dict:
+    def look(repo: str, commit: str, restarted: list, asked: list) -> dict:
         runs = pages(f"repos/{repo}/actions/runs?head_sha={commit}", "workflow_runs")
         jobs = {r["id"]: pages(f"repos/{repo}/actions/runs/{r['id']}/jobs", "jobs") for r in runs}
-        return judge(runs, jobs, restarted)
+        holds = {}
+        for run, its_jobs in jobs.items():
+            if any(job["status"] == "waiting" for job in its_jobs):
+                pending = api(f"repos/{repo}/actions/runs/{run}/pending_deployments")
+                # Without reviewers it's only a timer.
+                holds[run] = [p["environment"]["name"] for p in pending if p["reviewers"]]
+        return judge(runs, jobs, holds, restarted, asked)
 
     @app.step(name="restart", retry=belaydb.Retry(10, initial_backoff=10, max_backoff=300))
     def restart(repo: str, run: int, attempt: int) -> None:
@@ -132,16 +157,20 @@ def make_app(db: str | Path, **options) -> belaydb.App:
     @app.workflow(name="watch")
     def watch(repo: str, commit: str) -> str:
         restarted: list = []
+        asked: list = []
         while True:
             try:
-                found = look(repo, commit, restarted)
+                found = look(repo, commit, restarted, asked)
             except belaydb.StepError as error:
                 found = {"state": "gave up", "jobs": [str(error)]}
             if found["state"] == "dropped" and len(restarted) >= MAX_RESTARTS:
                 found = {"state": "gave up", "jobs": [f"{len(restarted)} restarts were not enough"]}
             if found["state"] != "dropped":
                 tell(f"{repo} {commit[:7]} {found['state']}", ", ".join(found["jobs"]) or "all jobs")
-                return found["state"]
+                if "asks" not in found:
+                    return found["state"]
+                asked = [*asked, *found["asks"]]
+                continue
             for run, attempt in sorted({(run, attempt) for run, attempt, _ in found["jobs"]}):
                 restart(repo, run, attempt)
                 restarted = [*restarted, [run, attempt]]
