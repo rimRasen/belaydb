@@ -214,8 +214,10 @@ jobs:
             runner: ubuntu-24.04
             target: aarch64-unknown-linux-musl
             manylinux: musllinux_1_2
+          # Built on an Intel Mac, because GitHub has too few Apple-chip ones
+          # (D210). The tests below run on an Apple chip.
           - name: macos-arm64
-            runner: macos-15
+            runner: macos-15-intel
             target: aarch64-apple-darwin
           - name: macos-x86_64
             runner: macos-15-intel
@@ -404,8 +406,8 @@ jobs:
           PY
 
   # The native module for Node. For Linux in containers with an old C library,
-  # so that it runs on older systems too; each on its own kind of processor, so
-  # nothing is cross-compiled.
+  # so that it runs on older systems too. Each is built on its own kind of
+  # processor, except the one for Apple chips (D210).
   node-native:
     name: node module (${{ matrix.name }})
     strategy:
@@ -426,7 +428,8 @@ jobs:
             runner: ubuntu-24.04-arm
             image: rust@sha256:ee8a7478373f5dd94e46fdea48778a0f01714a98c87103fe3906613aa39eca35
           - name: darwin-arm64
-            runner: macos-15
+            runner: macos-15-intel
+            target: aarch64-apple-darwin
           - name: darwin-x64
             runner: macos-15-intel
           - name: win32-x64-msvc
@@ -444,8 +447,15 @@ jobs:
         with:
           persist-credentials: false
       - name: Build
-        if: "!matrix.image"
+        if: "!matrix.image && !matrix.target"
         run: cargo build --release --locked -p belaydb-node
+      - name: Build for another processor
+        if: matrix.target
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup target add "$TARGET"
+          cargo build --release --locked -p belaydb-node --target "$TARGET"
       # manylinux has no Rust, so it gets the runner's. Alpine needs its own, and
       # by default Rust would link the C library in, which a module can't have.
       - name: Build in a container
@@ -465,10 +475,11 @@ jobs:
       - name: Name it as the loader expects
         env:
           NAME: ${{ matrix.name }}
+          BUILT: target/${{ matrix.target }}/release
         run: |
           mkdir node
           for file in libbelaydb_node.so libbelaydb_node.dylib belaydb_node.dll; do
-            if [ -f "target/release/$file" ]; then cp "target/release/$file" "node/belaydb.$NAME.node"; fi
+            if [ -f "$BUILT/$file" ]; then cp "$BUILT/$file" "node/belaydb.$NAME.node"; fi
           done
           ls -l node
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

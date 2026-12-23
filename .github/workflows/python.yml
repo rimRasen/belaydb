@@ -34,14 +34,20 @@ jobs:
           - os: ubuntu-latest
             # 3.11 is the oldest CPython the abi3 wheel claims to support.
             pythons: '["3.x", "3.11"]'
+          # An Apple-chip Mac, of which GitHub has too few. So an Intel Mac
+          # builds the wheel, and only the test waits for one (D210).
           - os: macos-latest
             pythons: '["3.x"]'
+            build-os: macos-15-intel
+            build-target: aarch64-apple-darwin
           - os: windows-latest
             pythons: '["3.x"]'
     uses: ./.github/workflows/python-one-os.yml
     with:
       os: ${{ matrix.os }}
       pythons: ${{ matrix.pythons }}
+      build-os: ${{ matrix.build-os }}
+      build-target: ${{ matrix.build-target }}
 
   sdist:
     runs-on: ubuntu-latest

@@ -15,6 +15,14 @@ on:
         description: Python versions to test, as a JSON list
         type: string
         required: true
+      build-os:
+        description: Runner that builds the wheel, if not the one that tests it
+        type: string
+        default: ""
+      build-target:
+        description: Rust target of the wheel, if the building runner has another processor
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -24,7 +32,7 @@ env:
 
 jobs:
   wheel:
-    runs-on: ${{ inputs.os }}
+    runs-on: ${{ inputs.build-os || inputs.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,6 +42,7 @@ jobs:
       - uses: PyO3/maturin-action@v1
         with:
           working-directory: sdk/python
+          target: ${{ inputs.build-target }}
           command: build
           args: --release --out dist
           # Linux wheels are built in a manylinux container so they run on
