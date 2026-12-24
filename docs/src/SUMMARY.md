@@ -8,6 +8,7 @@
 - [Messages, child workflows, queues](messaging.md)
 - [Your own tables: transaction steps](transactions.md)
 - [Starting workflows on a schedule](schedules.md)
+- [Workflows that run for months](long-running.md)
 - [Changing workflow code](changing-code.md)
 - [Deleting old runs](retention.md)
 - [Backups](backup.md)

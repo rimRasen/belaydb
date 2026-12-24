@@ -21,7 +21,7 @@ plan uses exit criteria, not dates. Current state is tracked in
 | M9 | [TypeScript SDK](typescript.md) | napi-rs prebuilt binaries, npm | Built, not on npm yet |
 | M10 | Observability + GC | [OpenTelemetry](telemetry.md), [retention](retention.md) | Done, in 0.2.0 |
 | M11 | v0.2 release + launch | Blog posts and launch announcements | 0.2.0 published on 2026-12-23; announcements planned |
-| M12 | [Versioning](changing-code.md), [cron](schedules.md), [backups](backup.md), [report v1](correctness.md) | v0.3 | Built, not released |
+| M12 | [Versioning](changing-code.md), [long-running workflows](long-running.md), [cron](schedules.md), [backups](backup.md), [report v1](correctness.md) | v0.3 | Built, not released |
 
 ## What each release contains
 

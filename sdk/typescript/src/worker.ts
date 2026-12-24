@@ -263,13 +263,17 @@ export class Worker {
       });
     await Promise.race([code, run.interrupted]);
 
-    if (!run.interrupt && result?.ok) await Promise.race([nothingDropped(run), run.interrupted]);
+    if (run.interrupt?.kind === "continued") await nothingDropped(run);
+    else if (!run.interrupt && result?.ok) await Promise.race([nothingDropped(run), run.interrupted]);
     // Why the run had to stop decides first, whatever its code returned.
     const { interrupt } = run;
     if (interrupt?.kind === "suspended") {
       const message = `run ${run.lease.workflowId} suspended`;
       run.recording.ended("suspended");
       return run.emit({ level: "debug", event: "run_suspended", message });
+    }
+    if (interrupt?.kind === "continued") {
+      return this.#complete(run, undefined, interrupt.input, true);
     }
     if (interrupt?.kind === "abandoned") {
       if (interrupt.release) await this.#giveBack(run.lease);
@@ -292,14 +296,21 @@ export class Worker {
     return this.#complete(run, undefined, data);
   }
 
-  async #complete(run: Run, failure?: { type: string; message: string }, data = ""): Promise<void> {
+  async #complete(
+    run: Run,
+    failure?: { type: string; message: string },
+    data = "",
+    continues = false,
+  ): Promise<void> {
     const id = run.lease.workflowId;
     run.end(); // its code can't write any more
     const write = (ok: boolean, text: string): Promise<void> =>
       this.#core.call((engine) => engine.complete(run.lease, ok, text));
     try {
       try {
-        await write(!failure, failure ? JSON.stringify(failure) : data);
+        if (continues) {
+          await this.#core.call((engine) => engine.continueAsNew(run.lease, data));
+        } else await write(!failure, failure ? JSON.stringify(failure) : data);
       } catch (error) {
         if (!(error instanceof PayloadTooLargeError)) throw error;
         failure = failureOf(error);
@@ -322,6 +333,11 @@ export class Worker {
       run.recording.ended("failed", errorType);
       const message = `run ${id} failed (${errorType})`;
       run.emit({ level: "warn", event: "run_failed", message, errorType });
+    } else if (continues) {
+      const round = run.lease.round + 1;
+      run.recording.ended("continued");
+      const message = `run ${id} goes on in round ${round}`;
+      run.emit({ level: "info", event: "run_continued", message, round });
     } else {
       run.recording.ended("completed");
       run.emit({ level: "info", event: "run_completed", message: `run ${id} completed` });
@@ -346,9 +362,10 @@ export class Worker {
  * Only the main line: a branch may have been given up earlier this time. */
 async function nothingDropped(run: Run): Promise<void> {
   const called = run.main.steps;
-  const id = run.lease.workflowId;
+  const { lease } = run;
+  const id = lease.workflowId;
   // Not `run.call`: that one never settles if it fails.
-  const found = await run.core.call((engine) => engine.recordedFrom(id, called)).catch((e) => {
+  const found = await run.core.call((engine) => engine.recordedFrom(lease, called)).catch((e) => {
     if (!run.failed(e)) throw e;
     return null;
   });

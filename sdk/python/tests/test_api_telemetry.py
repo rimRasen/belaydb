@@ -270,3 +270,17 @@ def test_a_missing_api_is_reported_at_once(tmp_path, monkeypatch):
         pass  # without telemetry it isn't needed
     with pytest.raises(TypeError, match="telemetry"):
         belaydb.App(tmp_path / "t.db", telemetry="yes")  # type: ignore[arg-type]
+
+
+def test_a_round_that_ends_is_continued_not_completed(tmp_path, clock, spans):
+    with belaydb.App(tmp_path / "t.db", clock=clock, telemetry=True) as app:
+
+        @app.workflow(name="rounds")
+        def rounds(n):
+            if n < 3:
+                belaydb.continue_as_new(n + 1)
+
+        app.start(rounds, 1)
+        drain(app)
+    outcomes = [s.attributes["belaydb.outcome"] for s in spans()]
+    assert outcomes == ["continued", "continued", "completed"]

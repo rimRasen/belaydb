@@ -26,7 +26,7 @@ import time
 import unicodedata
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, NamedTuple, NoReturn
 
 from belaydb import _native
 from belaydb._errors import (
@@ -77,6 +77,14 @@ class _Suspended(_RunInterrupt):
     """The run gave its lease back (sleep or scheduled retry)."""
 
 
+class _Continued(_RunInterrupt):
+    """The round is over; the next one begins with this input (section 20)."""
+
+    def __init__(self, data: bytes) -> None:
+        super().__init__("continue_as_new")
+        self.data = data
+
+
 class _Abandoned(_RunInterrupt):
     """The run must stop with no further writes (lease lost, storage error, stop)."""
 
@@ -89,7 +97,7 @@ class _Diverged(_RunInterrupt):
         self.message = message
 
 
-_PRIORITY: dict[type, int] = {_Suspended: 0, _Abandoned: 1, _Diverged: 2}
+_PRIORITY: dict[type, int] = {_Suspended: 0, _Continued: 0, _Abandoned: 1, _Diverged: 2}
 
 
 # --------------------------------------------------------------------------
@@ -337,6 +345,9 @@ class RunContext:
         self.recording = Recording()  # of this execution; the worker replaces it
         self.workflow_id: str = lease.workflow_id
         self.name: str = lease.name
+        self.round: int = lease.round
+        # The workflow function; the worker sets it.
+        self.fn: Callable[..., Any] | None = None
         self.is_async = is_async
         self._lease = lease
         self._lock = threading.Lock()
@@ -469,7 +480,7 @@ class RunContext:
     # --- step protocol (sync; async code runs these via asyncio.to_thread)
 
     def lookup(self, pos: StepPos, name: str, args: bytes | None) -> Recorded | None:
-        found = self.call("lookup_step", self.workflow_id, pos.index, name, pos.branch, args)
+        found = self.call("lookup_step", self.lease, pos.index, name, pos.branch, args)
         if found is None:
             return None
         kind, data, encoding, attempts = found
@@ -487,7 +498,7 @@ class RunContext:
         legitimately be cancelled before it repeats all its steps.
         """
         called = self.main.steps_called()
-        found = self.call("recorded_from", self.workflow_id, called, "")
+        found = self.call("recorded_from", self.lease, called, "")
         if found is not None:
             _branch, index, name = found
             raise self.stop_with(
@@ -549,8 +560,8 @@ class RunContext:
 _branch_var: contextvars.ContextVar[Branch | None] = contextvars.ContextVar(
     "belaydb_branch", default=None
 )
-# (workflow_id, step position) while a step function executes.
-_step_var: contextvars.ContextVar[tuple[str, StepPos] | None] = contextvars.ContextVar(
+# (workflow_id, step position, round) while a step function executes.
+_step_var: contextvars.ContextVar[tuple[str, StepPos, int] | None] = contextvars.ContextVar(
     "belaydb_step", default=None
 )
 
@@ -587,7 +598,7 @@ def call_sync_step(step: StepDef, args: tuple, kwargs: dict) -> Any:
         return recorded_value(found, step.name)
     if ctx.should_stop():
         ctx.abandon_for_stop()
-    token = _step_var.set((ctx.workflow_id, pos))
+    token = _step_var.set((ctx.workflow_id, pos, ctx.round))
     try:
         with ctx.record_step(pos, step.name) as recording:
             failure: Exception | None = None
@@ -648,7 +659,7 @@ def _try_transaction(
     ctx: RunContext, pos: StepPos, step: StepDef, native: Any, args: tuple, kwargs: dict
 ) -> tuple[bytes, Exception | None]:
     """Run the function and commit: its encoded result, or why the step failed."""
-    token = _step_var.set((ctx.workflow_id, pos))
+    token = _step_var.set((ctx.workflow_id, pos, ctx.round))
     try:
         result = step.fn(Transaction(native, ctx.guarded), *args, **kwargs)
     except Exception as exc:
@@ -692,7 +703,7 @@ async def _execute_async_step(
         return recorded_value(found, step.name)
     if ctx.should_stop():
         ctx.abandon_for_stop()
-    token = _step_var.set((ctx.workflow_id, pos))
+    token = _step_var.set((ctx.workflow_id, pos, ctx.round))
     failure: Exception | None = None
     try:
         with ctx.record_step(pos, step.name) as recording:
@@ -782,5 +793,28 @@ def idempotency_key() -> str:
     cur = _step_var.get()
     if cur is None:
         raise NotInStepError("idempotency_key() can only be called inside a running step")
-    workflow_id, pos = cur
-    return _native.step_idempotency_key(workflow_id, pos.index, pos.branch)
+    workflow_id, pos, round_ = cur
+    return _native.step_idempotency_key(workflow_id, pos.index, pos.branch, round_)
+
+
+def continue_as_new(*args: Any, **kwargs: Any) -> NoReturn:
+    """Call this workflow again from its beginning, as the same run but with
+    these arguments and an empty history. Never returns (API.md section 20)."""
+    branch = _branch_var.get()
+    if branch is None or _step_var.get() is not None:
+        raise NotInWorkflowError("continue_as_new() can only be called in the workflow itself")
+    ctx = branch.run
+    # Work of a branch that goes on would be lost with the round.
+    if branch is not ctx.main or any(
+        b is not ctx.main and not task.done() for task, b in ctx.tasks.items()
+    ):
+        raise BelayError(
+            "continue_as_new() was called while a parallel branch is unfinished; "
+            "await or cancel its task first, and call it in the workflow itself"
+        )
+    if ctx.fn is not None:
+        # In this round it can still be repaired; the next one would begin
+        # with arguments that never fit.
+        # Not of what a decorator wraps: it may add or take away arguments.
+        inspect.signature(ctx.fn, follow_wrapped=False).bind(*args, **kwargs)
+    raise ctx.stop_with(_Continued(encode_json({"args": list(args), "kwargs": kwargs})))

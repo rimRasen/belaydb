@@ -37,6 +37,7 @@ from belaydb._runtime import (
     RunContext,
     _Abandoned,
     _branch_var,
+    _Continued,
     _Diverged,
     _RunInterrupt,
     _Suspended,
@@ -64,7 +65,7 @@ class _Outcome:
     def __init__(
         self, action: str, kind: str = "", data: bytes = b"", error_type: str = ""
     ) -> None:
-        self.action = action  # "complete" | "suspended" | "abandon"
+        self.action = action  # "complete" | "continue" | "suspended" | "abandon"
         self.kind = kind
         self.data = data
         self.error_type = error_type
@@ -82,7 +83,7 @@ def _interrupt_of(exc: BaseException) -> BaseException | None:
     if isinstance(exc, _RunInterrupt):
         return exc
     if isinstance(exc, BaseExceptionGroup):
-        for kind in (_Diverged, _Abandoned, _Suspended):
+        for kind in (_Diverged, _Abandoned, _Continued, _Suspended):
             sub = exc.subgroup(kind)
             if sub is not None:
                 return _first_leaf(sub)
@@ -118,11 +119,15 @@ def _classify(ctx: RunContext, exc: BaseException | None, result: Any) -> _Outco
             error=interrupt.message,
         )
         return _failed("DivergenceError", interrupt.message)
-    if exc is None:
+    if exc is None or isinstance(interrupt, _Continued):
+        # The code of the run has ended, so only this check may ask again.
+        ctx.dead = False
         try:
             ctx.check_nothing_dropped()
         except _RunInterrupt as e:
             return _classify(ctx, e, None)
+        if isinstance(interrupt, _Continued):
+            return _Outcome("continue", data=interrupt.data)
         try:
             return _Outcome("complete", "ok", encode_json(result))
         except (TypeError, ValueError) as e:
@@ -394,6 +399,7 @@ class Worker:
             self.engine, lease, is_async=definition.is_async, telemetry=self.app._telemetry
         )
         ctx.stop_event = self.stop
+        ctx.fn = definition.fn
         emit(
             logging.DEBUG,
             "run_started",
@@ -539,7 +545,10 @@ class Worker:
             return
         try:
             try:
-                self.engine.complete(ctx.lease, outcome.kind, outcome.data, JSON)
+                if outcome.action == "continue":
+                    self.engine.continue_as_new(ctx.lease, outcome.data, JSON)
+                else:
+                    self.engine.complete(ctx.lease, outcome.kind, outcome.data, JSON)
             except PayloadTooLargeError as e:
                 outcome = _failed(type(e).__name__, str(e))
                 self.engine.complete(ctx.lease, outcome.kind, outcome.data, JSON)
@@ -554,7 +563,12 @@ class Worker:
             emit(logging.ERROR, "engine_error", message, run, e, **about, error=str(e))
         else:
             # Only now: before the commit it would be a claim, not a fact.
-            if outcome.kind == "ok":
+            if outcome.action == "continue":
+                ctx.recording.ended("continued")
+                message = "run %s goes on in round %d"
+                begins = ctx.round + 1
+                emit(logging.INFO, "run_continued", message, run, begins, **about, round=begins)
+            elif outcome.kind == "ok":
                 ctx.recording.ended("completed")
                 emit(logging.INFO, "run_completed", "run %s completed", run, **about)
             else:

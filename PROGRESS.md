@@ -4,7 +4,7 @@ What to do next. Finished work moves to `progress/` (M0 to M5 and the 2026-12-21
 
 ## State
 - **0.2.0 is published** (2026-12-23, tag `v0.2.0`, commit `135824b`): PyPI (7 wheels, sdist), crates.io (3 crates), GitHub release. 0.1.0 came out on 2026-12-21. npm has nothing yet.
-- M0 to M12 are built, and transactional steps (G5). On `main` but not released: changing code (`patched`), schedules, `belaydb backup`, the correctness report, the agent and job watcher examples (schema v10 and v11). They would be 0.3.0. Every check on `9220d80` is green, macOS and `cargo deny` included, and so is the first nightly run with G15 and G16.
+- M0 to M12 are built, and transactional steps (G5). On `main` but not released: changing code (`patched`), schedules, `belaydb backup`, the correctness report, the agent and job watcher examples, `continue_as_new` (schema v10 to v12). They would be 0.3.0. Every check on `9220d80` is green, macOS and `cargo deny` included, and so is the first nightly run with G15 and G16.
 
 ## Next (in order)
 The owner said on 2026-12-22: keep working through the milestones, and fix any bug on the way. Releases need their word.
@@ -15,7 +15,7 @@ The owner said on 2026-12-22: keep working through the milestones, and fix any b
 5. **Small engine follow-up (D124):** name filter on `claim`.
 
 ## To investigate
-- **Long waits (D208), found with our own `job_watcher.py`:** a run that loops for days reads a long history on every resume. Wanted: going on in a fresh run, and a step that can say "not yet" without counting as an error.
+- **Long waits (D208), found with our own `job_watcher.py`:** a run that loops for days reads a long history on every resume. `continue_as_new` (D211) solves that. Still wanted: a step that can say "not yet" without counting as an error.
 - **macOS jobs on GitHub (measured 2026-12-22, 10:55 to 15:06 UTC):** Apple-chip Macs (`macos-15`, `macos-latest`) are scarce: 19 jobs dropped by GitHub, mostly after 15 minutes without a machine, 26 got one. Intel Macs (`macos-15-intel`): 11 of 11 ran. No macOS job that got a machine failed its tests. Since D210 only tests need an Apple chip, no build. Left to do: push less often while a release waits.
 - Crash-loop throughput falls as restarts accumulate; check `Store::open` time and WAL size across restarts (ties to WAL checkpointing, PLAN §5.7).
 - Group commit batches are about half the thread count (D63). Consider a bounded wait once latency targets exist.

@@ -29,7 +29,13 @@ from belaydb._errors import (
 from belaydb._log import JsonLogFormatter
 from belaydb._native import ManualClock, sqlite_version, version
 from belaydb._patches import patched, patched_async
-from belaydb._runtime import Retry, current_workflow_id, idempotency_key, sleep
+from belaydb._runtime import (
+    Retry,
+    continue_as_new,
+    current_workflow_id,
+    idempotency_key,
+    sleep,
+)
 from belaydb._transactions import SqlResult, Transaction
 from belaydb._waits import (
     ChildHandle,
@@ -72,6 +78,7 @@ __all__ = [
     "WorkflowConflictError",
     "WorkflowFailedError",
     "WorkflowHandle",
+    "continue_as_new",
     "current_workflow_id",
     "idempotency_key",
     "patched",

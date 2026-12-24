@@ -1,0 +1,23 @@
+# Decisions: going on in a fresh run
+
+**D211. `continue_as_new`: a run starts over in place (2026-12-24, owner's go-ahead).** Every resume reads the whole history, so a workflow that loops for months gets slower and slower (found with `job_watcher.py`, D208). Now it can end its round and begin the next one with new arguments and an empty history.
+
+*How it works*
+- **Same run, same ID, same row.** One transaction deletes the steps, retry counters, waits and `patched` marks, stores the new input and adds 1 to `round` (the first is 1). So there can't be two runs, or none, whatever crashes. This is the new guarantee G17.
+- Handles, `result()`, a waiting parent, the queue and unfinished children keep working, because the ID stays. Unread messages stay too. Cancelling still reaches children of earlier rounds.
+- The run is claimable again at once. Its fencing number (`attempt`) goes on counting, so an old worker stays locked out. `recoveries` starts at 0.
+- **The round is part of idempotency keys and of the default child IDs**, from the second round on (`4:run1:r2:0`, `run1/r2-0`). Otherwise step 0 of round 2 would have the key of step 0 of round 1, and a payment service would ignore the second payment. In the first round nothing changes, so runs from older versions keep their keys.
+- **Starting the same ID again** compares with the input of the *first* round (columns `first_input`, `first_input_encoding`). Otherwise `start` with the original arguments would suddenly be a conflict (G2).
+- **A lookup needs the lease.** A stale worker of an earlier round could otherwise look up "step 0" by run ID and get the result of a later round (G10). So the engine's `lookup_step`, `find_step` and `recorded_from` take a `RunRef`: with a lease they check the round and answer `LeaseLost`; with an ID, as the command line does, they read the present round.
+- Schema v12: `round`, `first_input`, `first_input_encoding`.
+
+*In the SDKs*
+- Python: `belaydb.continue_as_new(*args, **kwargs)`; TypeScript: `await continueAsNew(...args)`. The call never returns: like a suspension, it can't be swallowed by `except Exception`.
+- Allowed only in the workflow itself, not in a step, and only while no parallel branch has work open; otherwise that work would write into a round that is over. A wrong call raises an error, which fails the run visibly.
+- `job_watcher.py` does *not* use it: it waits in one retried step and restarts at most 50 times, so its history stays short, and it must run on the published 0.2.0. The example in the guide is run by a test instead.
+
+*Rejected*
+- **A new run with a new ID**, linked to the old one: every handle, waiting parent, message sender and queue limit would have to follow the chain, and "two runs or none" would become possible bugs.
+- **A return value** (`return ContinueAsNew(...)`): forgetting the `return`, or calling it in a helper, would silently end the workflow.
+- **Doing it automatically** after N steps: only the workflow knows what it still needs.
+- **Keeping the old history**: it would grow without end, which is the problem to solve. `belaydb show` prints the round.

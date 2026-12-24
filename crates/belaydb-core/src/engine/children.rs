@@ -32,12 +32,18 @@ pub struct ChildStart {
     pub queue: Option<String>,
 }
 
-/// `parent/2`, or `parent/1.0-2` in branch `1.0`. A `/` in place of the `-`
+/// `parent/2`, or `parent/1.0-2` in branch `1.0`; in round 3 `parent/r3-2` and
+/// `parent/r3-1.0-2`. A `/` in place of the `-`
 /// would give the child 2 of `p/1` the same ID as step 2 in branch 1 of `p`.
-fn default_child_id(parent: &WorkflowId, pos: &StepPos) -> EngineResult<WorkflowId> {
+fn default_child_id(lease: &Lease, pos: &StepPos) -> EngineResult<WorkflowId> {
+    let parent = &lease.workflow_id;
+    let round = match lease.round {
+        1 => String::new(),
+        n => format!("r{n}-"),
+    };
     let branch = pos.branch();
     let dash = if branch.is_empty() { "" } else { "-" };
-    WorkflowId::new(format!("{parent}/{branch}{dash}{}", pos.index())).map_err(|_| {
+    WorkflowId::new(format!("{parent}/{round}{branch}{dash}{}", pos.index())).map_err(|_| {
         EngineError::InvalidArgument(format!(
             "the ID of a child of {parent} would be longer than {MAX_ID_LEN} bytes; give it one"
         ))
@@ -95,7 +101,7 @@ impl Engine {
         let (call, pos) = (OwnedCall::new(call.into())?, step.into());
         let id = match child.id {
             Some(id) => id,
-            None => default_child_id(&lease.workflow_id, &pos)?,
+            None => default_child_id(lease, &pos)?,
         };
         if id == lease.workflow_id {
             return Err(EngineError::InvalidArgument(

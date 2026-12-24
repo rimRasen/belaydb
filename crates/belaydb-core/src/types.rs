@@ -241,8 +241,36 @@ pub struct Lease {
     pub owner: WorkerId,
     /// Fencing token: number of times this run has been claimed.
     pub attempt: u32,
+    /// Which round of the run this is, from 1 (see
+    /// [`crate::Engine::continue_as_new`]).
+    pub round: u32,
     /// Wall-clock expiry, ms since the Unix epoch.
     pub expires_at_ms: u64,
+}
+
+/// The run whose history a caller asks for, and in which round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunRef<'a> {
+    /// The run.
+    pub id: &'a WorkflowId,
+    /// The lease under which the caller executes it, if it does. Then only the
+    /// round of that lease will do, but the lease may have expired.
+    pub lease: Option<&'a Lease>,
+}
+
+impl<'a> From<&'a WorkflowId> for RunRef<'a> {
+    fn from(id: &'a WorkflowId) -> Self {
+        Self { id, lease: None }
+    }
+}
+
+impl<'a> From<&'a Lease> for RunRef<'a> {
+    fn from(lease: &'a Lease) -> Self {
+        Self {
+            id: &lease.workflow_id,
+            lease: Some(lease),
+        }
+    }
 }
 
 /// What [`crate::Engine::claim_reporting`] did.
@@ -342,6 +370,8 @@ pub struct WorkflowInfo {
     pub queue: Option<String>,
     /// The run that started it as a child, if any.
     pub parent_id: Option<WorkflowId>,
+    /// Its round, from 1 (see [`crate::Engine::continue_as_new`]).
+    pub round: u32,
 }
 
 /// Which runs [`crate::Engine::list_runs`] returns.
@@ -670,9 +700,19 @@ impl std::fmt::Display for StepPos {
 /// Stable idempotency key for one step of one run (G4). Same value on every
 /// retry of that step, different for every other step. Length-prefixed so no
 /// choice of workflow ID can collide with another (ID, position) pair.
-pub fn step_idempotency_key(workflow_id: &WorkflowId, step: impl Into<StepPos>) -> String {
-    let id = workflow_id.as_str();
-    format!("{}:{}:{}", id.len(), id, step.into())
+///
+/// Positions begin at 0 again in every round, so later rounds are in the key.
+/// The first is not: its keys are those from before there were rounds.
+pub fn step_idempotency_key(
+    workflow_id: &WorkflowId,
+    round: u32,
+    step: impl Into<StepPos>,
+) -> String {
+    let (id, step) = (workflow_id.as_str(), step.into());
+    match round {
+        0 | 1 => format!("{}:{}:{}", id.len(), id, step),
+        _ => format!("{}:{}:r{}:{}", id.len(), id, round, step),
+    }
 }
 
 #[cfg(test)]
@@ -692,16 +732,22 @@ mod tests {
     fn g4_idempotency_keys_are_stable_and_unambiguous() {
         let a = WorkflowId::new("a:1").unwrap_or_else(|e| panic!("{e}"));
         let b = WorkflowId::new("a").unwrap_or_else(|e| panic!("{e}"));
-        assert_eq!(step_idempotency_key(&a, 2), step_idempotency_key(&a, 2));
+        assert_eq!(
+            step_idempotency_key(&a, 1, 2),
+            step_idempotency_key(&a, 1, 2)
+        );
         // Naive "id:index" would make ("a:1", 2) and ("a", "1:2") look alike.
-        assert_ne!(step_idempotency_key(&a, 2), step_idempotency_key(&b, 12));
-        assert_ne!(step_idempotency_key(&a, 2), "a:1:2");
+        assert_ne!(
+            step_idempotency_key(&a, 1, 2),
+            step_idempotency_key(&b, 1, 12)
+        );
+        assert_ne!(step_idempotency_key(&a, 1, 2), "a:1:2");
         // Main-line keys keep the format they had before branches existed.
-        assert_eq!(step_idempotency_key(&b, 2), "1:a:2");
+        assert_eq!(step_idempotency_key(&b, 1, 2), "1:a:2");
         let keys: std::collections::BTreeSet<String> = ["", "0", "1", "0.0", "0.1"]
             .iter()
             .flat_map(|branch| (0..3).map(move |i| pos(branch, i)))
-            .map(|p| step_idempotency_key(&b, p))
+            .map(|p| step_idempotency_key(&b, 1, p))
             .collect();
         assert_eq!(keys.len(), 15);
     }

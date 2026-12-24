@@ -130,7 +130,7 @@ def _value(outcome: Any, about: str, workflow: str = "") -> Any:
 def _once(branch: Branch, pos: StepPos, name: str, args: bytes | None, run: Callable[[], Any]) -> Any:
     """The recorded outcome of a step that never waits; `run` it if there is none."""
     ctx = branch.run
-    found = ctx.call("lookup_step", ctx.workflow_id, pos.index, name, pos.branch, args)
+    found = ctx.call("lookup_step", ctx.lease, pos.index, name, pos.branch, args)
     return found if found is not None else run()
 
 

@@ -241,6 +241,11 @@ impl Lease {
     }
 
     #[napi(getter)]
+    pub fn round(&self) -> u32 {
+        self.kept.lease.round
+    }
+
+    #[napi(getter)]
     pub fn attempt(&self) -> u32 {
         self.kept.lease.attempt
     }
@@ -666,12 +671,12 @@ impl Engine {
     pub fn lookup_step<'e>(
         &self,
         env: &'e Env,
-        workflow_id: String,
+        lease: &Lease,
         step: StepRef,
     ) -> Result<Object<'e>> {
-        let (id, at) = (wid(&workflow_id)?, step.pos()?);
+        let (lease, at) = (lease.kept.lease.clone(), step.pos()?);
         self.call(env, move |engine| {
-            let found = engine.find_step(&id, at, step.call())?;
+            let found = engine.find_step(&lease, at, step.call())?;
             Ok(found.map(|s| Recorded::new(s.outcome, s.attempts)))
         })
     }
@@ -782,19 +787,29 @@ impl Engine {
         self.call(env, move |engine| engine.complete(&lease, outcome))
     }
 
+    /// End this round of the run and begin the next one with this input (G17).
+    #[napi(ts_return_type = "Promise<void>")]
+    pub fn continue_as_new<'e>(
+        &self,
+        env: &'e Env,
+        lease: &Lease,
+        input: String,
+    ) -> Result<Object<'e>> {
+        let lease = lease.kept.lease.clone();
+        let (Outcome::Ok(input) | Outcome::Err(input)) = outcome(true, input)?;
+        self.call(env, move |engine| {
+            engine.continue_as_new(&lease, Some(input))
+        })
+    }
+
     /// The name of the first recorded step of the main line at or after
     /// `index`, with its index.
     #[napi(ts_return_type = "Promise<StepRef | null>")]
-    pub fn recorded_from<'e>(
-        &self,
-        env: &'e Env,
-        workflow_id: String,
-        index: u32,
-    ) -> Result<Object<'e>> {
-        let id = wid(&workflow_id)?;
+    pub fn recorded_from<'e>(&self, env: &'e Env, lease: &Lease, index: u32) -> Result<Object<'e>> {
+        let lease = lease.kept.lease.clone();
         let at = StepPos::new("", index).map_err(invalid)?;
         self.call(env, move |engine| {
-            let found = engine.recorded_from(&id, at)?;
+            let found = engine.recorded_from(&lease, at)?;
             Ok(found.map(|(at, name)| StepRef {
                 branch: at.branch(),
                 index: at.index(),
@@ -1124,9 +1139,14 @@ pub fn random_worker_id() -> String {
 
 /// Stable key for a step of a run (G4).
 #[napi]
-pub fn idempotency_key(workflow_id: String, branch: String, index: u32) -> Result<String> {
+pub fn idempotency_key(
+    workflow_id: String,
+    round: u32,
+    branch: String,
+    index: u32,
+) -> Result<String> {
     let at = StepPos::new(&branch, index).map_err(invalid)?;
-    Ok(step_idempotency_key(&wid(&workflow_id)?, at))
+    Ok(step_idempotency_key(&wid(&workflow_id)?, round, at))
 }
 
 /// The operator command line. `args` starts with the program's name; returns

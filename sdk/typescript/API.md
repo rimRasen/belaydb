@@ -116,3 +116,7 @@ With the App option `telemetry`, the module `@opentelemetry/api` of the applicat
 ## 16. Schedules
 
 `await app.schedule(name, cron, workflow, args, { timezone, queue, maxDelayMs })` creates a schedule in the database or replaces it (G16); workers then start the workflow at the planned times. `await app.unschedule(name)` deletes it and returns whether there was one. `await app.schedules()` returns all as `ScheduleInfo`: `name`, `workflow`, `cron`, `timezone`, `queue`, `maxDelayMs`, `nextAt` and `lastAt` as `Date`; what isn't set is missing. The rules are those of section 19 of the [Python contract](../python/api/s19-schedules.md). A wrong cron expression, time zone, queue, name or `maxDelayMs` throws `RangeError`, a wrong type `TypeError`. In workflow code all three throw a `BelayError`.
+
+## 17. Going on in a fresh round
+
+`await continueAsNew(...args)` ends this round of the run and calls the workflow again from its beginning, as the same run but with these arguments and an empty history (G17). The rules are those of section 20 of the [Python contract](../python/api/s20-continue-as-new.md), with these differences: the promise never settles, so `finally` blocks don't run either; and it throws `BelayError` while any operation of the workflow is unfinished, also a step that was called without `await`. The number and types of the arguments are not checked.

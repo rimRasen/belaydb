@@ -115,7 +115,7 @@ jobs:
           POWERLOSS_ITERATIONS: ${{ inputs.iterations || '100' }}
         run: >
           cargo test -p belaydb-crashtest --test power_loss --
-          --ignored --exact g1_g3_g5_g7_g9_g13_acknowledged_calls_survive_power_loss
+          --ignored --exact g1_g3_g5_g7_g9_g13_g17_acknowledged_calls_survive_power_loss
           --test-threads=1 --nocapture
 
       - name: Unmount LazyFS

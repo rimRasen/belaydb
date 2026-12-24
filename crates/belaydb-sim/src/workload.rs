@@ -663,7 +663,7 @@ impl Sim {
         let name = spec.name.as_str();
         let wid = self.workers[w].id.clone();
         self.report.calls += 1;
-        match self.engine.lookup_step(&lease.workflow_id, idx, name) {
+        match self.engine.lookup_step(&lease, idx, name) {
             Ok(Some(found)) => {
                 if self.expected.get(&(run, idx)) != Some(&found) {
                     let want = self.expected.get(&(run, idx)).cloned();
@@ -693,7 +693,7 @@ impl Sim {
         }
 
         // Execute the step: the side effect happens in the outside world.
-        let key = step_idempotency_key(&lease.workflow_id, idx);
+        let key = step_idempotency_key(&lease.workflow_id, lease.round, idx);
         let count = self.effects.entry(key).or_insert(0);
         *count += 1;
         if *count > 1 {

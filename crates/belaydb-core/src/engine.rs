@@ -31,7 +31,7 @@ use crate::error::{EngineError, EngineResult};
 use crate::rng::{RandomSource, SplitMix64};
 use crate::types::{
     Claimed, FailOutcome, Lease, MAX_FINGERPRINT_LEN, MAX_ID_LEN, Outcome, ParkOutcome, Payload,
-    RetryPolicy, RetryingStep, RunDetails, RunFilter, RunState, SendOutcome, SleepOutcome,
+    RetryPolicy, RetryingStep, RunDetails, RunFilter, RunRef, RunState, SendOutcome, SleepOutcome,
     StartOutcome, StepCall, StepPos, StepRecord, WaitOutcome, WaitingStep, WorkerId, WorkflowId,
     WorkflowInfo, WorkflowStatus,
 };
@@ -41,6 +41,7 @@ mod messages;
 mod patches;
 mod prune;
 mod queues;
+mod rounds;
 mod schedules;
 mod transactions;
 mod waits;
@@ -443,7 +444,9 @@ fn create_run(c: &Connection, run: &NewRun<'_>, now: i64) -> EngineResult<StartO
     };
     let existing: Option<(String, String, bool)> = c
         .query_row(
-            "SELECT name, status, input IS ?2 AND input_encoding IS ?3
+            "SELECT name, status,
+                    CASE round WHEN 1 THEN input IS ?2 AND input_encoding IS ?3
+                    ELSE first_input IS ?2 AND first_input_encoding IS ?3 END
              FROM workflows WHERE id = ?1",
             params![run.id.as_str(), bytes, encoding],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
@@ -651,14 +654,14 @@ impl Engine {
                      wake_at_ms = NULL, waiting = 0, updated_at_ms = ?3,
                      first_claimed_at_ms = coalesce(first_claimed_at_ms, ?3)
                  WHERE id = ?4
-                 RETURNING name, input, input_encoding, attempt",
+                 RETURNING name, input, input_encoding, attempt, round",
             )?;
-            type Row = (String, Option<Vec<u8>>, Option<String>, i64);
+            type Row = (String, Option<Vec<u8>>, Option<String>, i64, i64);
             let mut leases = Vec::with_capacity(found.len());
             for (_, id) in found {
-                let (name, input, encoding, attempt): Row = take
+                let (name, input, encoding, attempt, round): Row = take
                     .query_row(params![worker.as_str(), expires, now, id], |r| {
-                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
                     })?;
                 leases.push(Lease {
                     workflow_id: WorkflowId::new(id)?,
@@ -666,6 +669,7 @@ impl Engine {
                     input: payload_from(input, encoding)?,
                     owner: worker.clone(),
                     attempt: to_u32(attempt, "attempt")?,
+                    round: to_u32(round, "round")?,
                     expires_at_ms: to_u64(expires),
                 });
             }
@@ -715,13 +719,17 @@ impl Engine {
     /// failed there and is waiting for its retry, so that the caller finds
     /// out before it runs the wrong step.
     /// `None` means the step has not finished yet and must be executed.
+    ///
+    /// Workers pass their lease as `run`: if the run is in another round by
+    /// now, this fails with [`EngineError::LeaseLost`]. With only the ID, it
+    /// looks at the round the run is in.
     pub fn lookup_step<'a>(
         &self,
-        workflow_id: &WorkflowId,
+        run: impl Into<RunRef<'a>>,
         step: impl Into<StepPos>,
         call: impl Into<StepCall<'a>>,
     ) -> EngineResult<Option<Outcome>> {
-        let found = self.find_step(workflow_id, step, call)?;
+        let found = self.find_step(run, step, call)?;
         Ok(found.map(|s| s.outcome))
     }
 
@@ -729,12 +737,16 @@ impl Engine {
     /// the step.
     pub fn find_step<'a>(
         &self,
-        workflow_id: &WorkflowId,
+        run: impl Into<RunRef<'a>>,
         step: impl Into<StepPos>,
         call: impl Into<StepCall<'a>>,
     ) -> EngineResult<Option<StepRecord>> {
-        let (pos, call) = (step.into(), call.into());
+        let (run, pos, call) = (run.into(), step.into(), call.into());
+        let workflow_id = run.id;
         let row = self.store.read(|c| {
+            if let Err(lost) = run.check_round(c)? {
+                return Ok(Err(lost));
+            }
             let row = c
                 .prepare_cached(&format!("{STEP_SELECT} AND branch = ?2 AND idx = ?3"))?
                 .query_row(
@@ -778,21 +790,25 @@ impl Engine {
     /// SDKs ask this when workflow code returns, with the number of steps the
     /// branch called: a recorded step beyond that is one the code used to
     /// call and no longer does, which no lookup would ever notice (G10).
-    pub fn recorded_from(
+    pub fn recorded_from<'a>(
         &self,
-        workflow_id: &WorkflowId,
+        run: impl Into<RunRef<'a>>,
         from: impl Into<StepPos>,
     ) -> EngineResult<Option<(StepPos, String)>> {
-        let from = from.into();
+        let (run, from) = (run.into(), from.into());
         let row: Option<(i64, String)> = self.store.read(|c| {
-            Ok(c.query_row(
-                "SELECT idx, name FROM steps
+            if let Err(lost) = run.check_round(c)? {
+                return Ok(Err(lost));
+            }
+            Ok(Ok(c
+                .query_row(
+                    "SELECT idx, name FROM steps
                  WHERE workflow_id = ?1 AND branch = ?2 AND idx >= ?3 ORDER BY idx LIMIT 1",
-                params![workflow_id.as_str(), from.branch(), from.index()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?)
-        })?;
+                    params![run.id.as_str(), from.branch(), from.index()],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?))
+        })??;
         row.map(|(idx, name)| {
             Ok((
                 StepPos::new(&from.branch(), to_u32(idx, "step index")?)?,
@@ -1393,7 +1409,7 @@ fn stored_pos(branch: &str, idx: i64) -> EngineResult<StepPos> {
 
 const INFO_SELECT: &str = "SELECT id, name, status, output, output_encoding, attempt, lease_owner,
         lease_expires_at_ms, created_at_ms, updated_at_ms, wake_at_ms, recoveries, waiting,
-        queue, parent_id FROM workflows";
+        queue, parent_id, round FROM workflows";
 
 /// [`RunState`] in SQL, with the current time as `?4`. Must agree with
 /// [`state_at`].
@@ -1443,6 +1459,7 @@ fn info_from_row(
     let waiting: bool = r.get(12)?;
     let queue: Option<String> = r.get(13)?;
     let parent: Option<String> = r.get(14)?;
+    let round: i64 = r.get(15)?;
     Ok((|| {
         let status = WorkflowStatus::from_db(&status)?;
         let payload = payload_from(output, output_encoding)?;
@@ -1466,6 +1483,7 @@ fn info_from_row(
             updated_at_ms: to_u64(updated),
             queue,
             parent_id: parent.map(WorkflowId::new).transpose()?,
+            round: to_u32(round, "round")?,
         })
     })())
 }

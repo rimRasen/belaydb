@@ -16,7 +16,7 @@ use std::time::Duration;
 use belaydb_core::{
     ChildStart, Clock, Engine as CoreEngine, EngineConfig, EngineError, FailOutcome,
     Lease as CoreLease, ManualClock as CoreManualClock, Outcome, ParkOutcome, Payload, PruneFilter,
-    QueueLimits, RateLimit, RetryPolicy, Schedule, SendOutcome, SleepOutcome, SplitMix64,
+    QueueLimits, RateLimit, RetryPolicy, RunRef, Schedule, SendOutcome, SleepOutcome, SplitMix64,
     StartOutcome, StepCall, StepPos, StepTransaction, SystemClock, WaitOutcome, WorkerId,
     WorkflowId, WorkflowInfo, WorkflowStatus, step_idempotency_key,
 };
@@ -390,6 +390,10 @@ impl Lease {
         self.inner.attempt
     }
     #[getter]
+    fn round(&self) -> u32 {
+        self.inner.round
+    }
+    #[getter]
     fn expires_at_ms(&self) -> u64 {
         self.inner.expires_at_ms
     }
@@ -419,11 +423,43 @@ fn info_dict<'py>(py: Python<'py>, info: WorkflowInfo) -> PyResult<Bound<'py, Py
     d.set_item("status", status_str(info.status))?;
     d.set_item("outcome", info.outcome.map(|o| outcome_tuple(py, o)))?;
     d.set_item("attempt", info.attempt)?;
+    d.set_item("round", info.round)?;
     d.set_item("lease_owner", info.lease_owner)?;
     d.set_item("lease_expires_at_ms", info.lease_expires_at_ms)?;
     d.set_item("created_at_ms", info.created_at_ms)?;
     d.set_item("updated_at_ms", info.updated_at_ms)?;
     Ok(d)
+}
+
+/// The run whose history is asked for.
+#[derive(FromPyObject)]
+enum RunArg<'py> {
+    Lease(PyRef<'py, Lease>),
+    Id(String),
+}
+
+/// Owns what a [`RunRef`] borrows.
+enum AskedRun<'a> {
+    Lease(&'a CoreLease),
+    Id(WorkflowId),
+}
+
+impl RunArg<'_> {
+    fn as_run(&self) -> PyResult<AskedRun<'_>> {
+        Ok(match self {
+            RunArg::Lease(lease) => AskedRun::Lease(&lease.inner),
+            RunArg::Id(id) => AskedRun::Id(wid(id)?),
+        })
+    }
+}
+
+impl<'a> From<&'a AskedRun<'a>> for RunRef<'a> {
+    fn from(run: &'a AskedRun<'a>) -> Self {
+        match run {
+            AskedRun::Lease(lease) => (*lease).into(),
+            AskedRun::Id(id) => id.into(),
+        }
+    }
 }
 
 /// The engine over one database file.
@@ -609,25 +645,40 @@ impl Engine {
         ))
     }
 
+    /// End this round of the run and begin the next one with this input (G17).
+    fn continue_as_new(
+        &self,
+        py: Python<'_>,
+        lease: &Lease,
+        data: &[u8],
+        encoding: &str,
+    ) -> PyResult<()> {
+        let engine = self.open()?;
+        let input = payload(data, encoding)?;
+        py.detach(|| engine.continue_as_new(&lease.inner, Some(input)))
+            .map_err(|e| engine_err(py, e))
+    }
+
     /// None, or (kind, bytes, encoding, attempts) with kind 'ok' | 'err'.
+    /// `run`: a lease, or an ID for whichever round the run is in.
     #[allow(clippy::type_complexity)] // the Python return type
-    #[pyo3(signature = (workflow_id, index, name, branch = "", fingerprint = None))]
+    #[pyo3(signature = (run, index, name, branch = "", fingerprint = None))]
     fn lookup_step(
         &self,
         py: Python<'_>,
-        workflow_id: &str,
+        run: RunArg<'_>,
         index: u32,
         name: &str,
         branch: &str,
         fingerprint: Option<&[u8]>,
     ) -> PyResult<Option<(String, Py<PyBytes>, String, u32)>> {
         let engine = self.open()?;
-        let id = wid(workflow_id)?;
+        let run = run.as_run()?;
         let at = pos(branch, index)?;
         let found = py
             .detach(|| {
                 let call = StepCall::new(name, fingerprint);
-                engine.find_step(&id, at, call)
+                engine.find_step(&run, at, call)
             })
             .map_err(|e| engine_err(py, e))?;
         Ok(found.map(|step| {
@@ -817,20 +868,20 @@ impl Engine {
     }
 
     /// (branch, index, name) of the first recorded step of `branch` at or
-    /// after `index`, or None.
-    #[pyo3(signature = (workflow_id, index, branch = ""))]
+    /// after `index`, or None. `run`: as in `lookup_step`.
+    #[pyo3(signature = (run, index, branch = ""))]
     fn recorded_from(
         &self,
         py: Python<'_>,
-        workflow_id: &str,
+        run: RunArg<'_>,
         index: u32,
         branch: &str,
     ) -> PyResult<Option<(String, u32, String)>> {
         let engine = self.open()?;
-        let id = wid(workflow_id)?;
+        let run = run.as_run()?;
         let at = pos(branch, index)?;
         let found = py
-            .detach(|| engine.recorded_from(&id, at))
+            .detach(|| engine.recorded_from(&run, at))
             .map_err(|e| engine_err(py, e))?;
         Ok(found.map(|(at, name)| (at.branch(), at.index(), name)))
     }
@@ -1165,10 +1216,11 @@ fn random_worker_id() -> String {
 }
 
 /// Stable idempotency key for step `index` of run `workflow_id` (G4).
-#[pyfunction(name = "step_idempotency_key", signature = (workflow_id, index, branch = ""))]
-fn idempotency_key(workflow_id: &str, index: u32, branch: &str) -> PyResult<String> {
+#[pyfunction(name = "step_idempotency_key", signature = (workflow_id, index, branch = "", round = 1))]
+fn idempotency_key(workflow_id: &str, index: u32, branch: &str, round: u32) -> PyResult<String> {
     Ok(step_idempotency_key(
         &wid(workflow_id)?,
+        round,
         pos(branch, index)?,
     ))
 }

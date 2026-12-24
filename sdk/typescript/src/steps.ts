@@ -123,7 +123,7 @@ function recorded<R>(
     // Both now, in the order of the calls, and before anyone can change the
     // arguments.
     const step = stepRef(branch.next(), def.name, def.checkArgs ? fingerprint(args) : undefined);
-    const found = await run.call((engine) => engine.lookupStep(run.lease.workflowId, step));
+    const found = await run.call((engine) => engine.lookupStep(run.lease, step));
     if (found) return stepValue(run, def.name, found) as R;
     if (run.stopping) {
       op.block(); // start nothing new; the run is handed back
@@ -359,7 +359,7 @@ function currentStep(what: string): { at: Position; signal: AbortSignal; run: Ru
 /** A key that is the same whenever this step of this run is tried again (G4). */
 export function idempotencyKey(): string {
   const { at, run } = currentStep("idempotencyKey");
-  return translated(() => native.idempotencyKey(run.lease.workflowId, at.branch, at.index));
+  return translated(() => native.idempotencyKey(run.lease.workflowId, run.lease.round, at.branch, at.index));
 }
 
 /** Aborted when the step's `timeoutMs` is over. Pass it to `fetch` and the like. */

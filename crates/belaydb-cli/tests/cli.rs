@@ -321,6 +321,7 @@ STEP  NAME        RESULT   TRIES  AT                    CONTENT
     assert_eq!(shown["unread"], json!([{"topic": "other", "messages": 1}]));
     assert_eq!(shown["steps"][0]["outcome"]["payload"]["text"], "top/0");
 
+    assert_eq!(f.json("--json show {db} top")["round"], 1);
     let child = f.run("show {db} top/0").out;
     assert!(child.contains("queue     mail\nparent    top\n"), "{child}");
 

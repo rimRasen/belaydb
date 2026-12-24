@@ -83,6 +83,7 @@ app.run_worker(
 | `worker_started`, `worker_stopped` | INFO | |
 | `run_started`, `run_suspended` | DEBUG | |
 | `run_completed` | INFO | |
+| `run_continued` | INFO | `round`: the one that begins (section 20) |
 | `run_failed` | WARNING | `error_type` |
 | `run_diverged` (followed by `run_failed`) | WARNING | `error` |
 | `run_given_up` (recovery limit reached) | ERROR | `workflow_id`, `workflow` |

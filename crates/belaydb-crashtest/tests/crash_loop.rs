@@ -12,6 +12,8 @@
 //! - `complete`: the run is completed with exactly that output;
 //! - `send`, `recv`, `start_child`, `wait_run`: their effects are all there,
 //!   once, and no run waits for something that has arrived (G9, G13);
+//! - `continue_as_new`: the run is in exactly one round, with the input and
+//!   the steps of that round, and no round was skipped or run twice (G17);
 //!
 //! and `PRAGMA integrity_check` passes. Runs left behind by a killed process
 //! are taken over by a later one once their lease expires, so replay from
@@ -51,10 +53,10 @@ const MAX_RUN_MS: u64 = 300;
 /// lets kills land in the creation of the database again and again.
 const KILLS_PER_DATABASE: u64 = 50;
 
-/// G1, G3, G5, G7, G9, G13: every call acknowledged before a process kill is
+/// G1, G3, G5, G7, G9, G13, G17: every call acknowledged before a process kill is
 /// intact after reopening.
 #[test]
-fn g1_g3_g5_g7_g9_g13_acknowledged_calls_survive_process_kill() {
+fn g1_g3_g5_g7_g9_g13_g17_acknowledged_calls_survive_process_kill() {
     let seed = seed("CRASHTEST_SEED");
     let iterations = env_u64("CRASHTEST_ITERATIONS").unwrap_or(DEFAULT_ITERATIONS);
     // Printed up front too, so a hang (e.g. a stuck child) can be replayed.
@@ -79,7 +81,8 @@ fn checker_notices_lost_and_altered_calls() {
             assert!(acked.insert(ack), "{ack} acknowledged twice");
         }
         let both = [false, true].map(|t| acked.newest_completed(t));
-        if !both.contains(&None) && acked.newest_family().is_some() {
+        if !both.contains(&None) && acked.newest_family().is_some() && acked.newest_loop().is_some()
+        {
             break;
         }
     }
@@ -171,6 +174,47 @@ fn checker_notices_lost_and_altered_calls() {
         lost.contains(&Ack::Family(n, Event::ChildStarted)),
         "{lost:?}"
     );
+
+    // The loops: a round run twice, one left out, a switch that did half of
+    // its work, and a loop that is gone.
+    let n = acked
+        .newest_loop()
+        .unwrap_or_else(|| panic!("no loop was completed"));
+    let looped = |statement: &str| {
+        let copy = dir.path().join("loop.db");
+        std::fs::copy(&db, &copy).unwrap_or_else(|e| panic!("{e}"));
+        let store = Store::open(StoreConfig::new(&copy)).unwrap_or_else(|e| panic!("{e}"));
+        let statement = statement.replace("RUN", &n.to_string());
+        let changed = store.write(move |c| Ok(c.execute_batch(&statement)?));
+        changed.unwrap_or_else(|e| panic!("{e}"));
+        drop(store);
+        verify(&copy, &acked)
+    };
+    for (damage, said) in [
+        ("INSERT INTO laps VALUES (RUN, 2)", "these rounds ran"),
+        (
+            "DELETE FROM laps WHERE run = RUN AND round = 2",
+            "these rounds ran",
+        ),
+        (
+            "UPDATE workflows SET round = 3 WHERE id = 'lRUN'",
+            "wrong content",
+        ),
+        (
+            "UPDATE steps SET payload = x'00' WHERE workflow_id = 'lRUN'",
+            "not from round",
+        ),
+        ("DELETE FROM workflows WHERE id = 'lRUN'", "don't exist"),
+    ] {
+        let got = looped(damage);
+        assert!(
+            matches!(&got, Err(e) if e.contains(said)),
+            "{damage}: {got:?}"
+        );
+    }
+    let lost = looped("DELETE FROM workflows WHERE id = 'lRUN'; DELETE FROM laps WHERE run = RUN");
+    let lost = lost.unwrap_or_else(|e| panic!("{e}"));
+    assert!(lost.contains(&Ack::Loop(n, 0)), "{lost:?}");
 
     sql("UPDATE workflows SET input = x'00' WHERE id = ?1");
     assert!(verify(&db, &acked).is_err_and(|e| e.contains(&id)));

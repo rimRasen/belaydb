@@ -318,6 +318,13 @@ const MIGRATIONS: &[&str] = &[
         last_at_ms     INTEGER
     ) STRICT;
     "#,
+    // v12: rounds of a run (G17, DECISIONS D211). The first input is stored
+    // from the second round on, when `input` holds another one.
+    r#"
+    ALTER TABLE workflows ADD COLUMN round INTEGER NOT NULL DEFAULT 1 CHECK (round >= 1);
+    ALTER TABLE workflows ADD COLUMN first_input BLOB;
+    ALTER TABLE workflows ADD COLUMN first_input_encoding TEXT;
+    "#,
 ];
 
 /// Check ownership and bring the schema up to [`SCHEMA_VERSION`].
@@ -501,6 +508,33 @@ mod tests {
         conn.execute("DELETE FROM workflows", [])
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(row("SELECT CAST(count(*) AS TEXT) FROM steps"), "0");
+    }
+
+    /// v11 -> v12: every run is in its first round, and nothing else changes (D211).
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn upgrades_v11_with_every_run_in_its_first_round() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v11.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys = ON; PRAGMA application_id = {APPLICATION_ID};
+             {} PRAGMA user_version = 11;
+             INSERT INTO workflows (id, name, status, input, input_encoding, created_at_ms, updated_at_ms)
+             VALUES ('w', 'flow', 'pending', x'31', 'json', 0, 7);",
+            MIGRATIONS[..11].concat()
+        ))
+        .unwrap();
+
+        migrate(&conn, &path).unwrap();
+
+        let sql = "SELECT round = 1 AND input = x'31' AND first_input IS NULL AND updated_at_ms = 7
+                   FROM workflows";
+        assert!(conn.query_row(sql, [], |r| r.get::<_, bool>(0)).unwrap());
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
     }
 
     /// v10 -> v11 adds the empty table for schedules (D200). Every row stays.

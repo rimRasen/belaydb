@@ -25,6 +25,28 @@ pub enum Ack {
     Completed(u64),
     /// Something happened in this family of runs (G9, G13).
     Family(u64, Event),
+    /// A loop got this far (G17): 0 is its start, then come the steps of the
+    /// first round, the switch to the second one, its steps and so on. In
+    /// place of a last switch, the run completes.
+    Loop(u64, u32),
+}
+
+/// Registered name of a loop, run `l{n}`.
+pub const LOOP_NAME: &str = "loop";
+/// Rounds of a loop.
+pub const LOOP_ROUNDS: u32 = 4;
+/// Steps in each round. The first is transactional and adds the row
+/// `(run, round)` to the user's table `laps`.
+pub const LOOP_STEPS: u32 = 2;
+
+/// Workflow ID of loop `n`.
+pub fn loop_id(n: u64) -> EngineResult<WorkflowId> {
+    WorkflowId::new(format!("l{n}"))
+}
+
+/// Inverse of [`loop_id`]. `None` for any other run.
+pub fn loop_number(id: &str) -> Option<u64> {
+    id.strip_prefix('l')?.parse().ok()
 }
 
 /// Registered name of a family's parent, run `p{n}`.
@@ -102,6 +124,7 @@ impl std::fmt::Display for Ack {
             Ack::Step(run, idx) => write!(f, "step w{run} {idx}"),
             Ack::Completed(run) => write!(f, "completed w{run}"),
             Ack::Family(n, event) => write!(f, "family {n} {event:?}"),
+            Ack::Loop(n, progress) => write!(f, "loop {n} {progress}"),
         }
     }
 }
@@ -125,6 +148,10 @@ impl std::str::FromStr for Ack {
                     _ => Err(format!("bad family event: {line:?}")),
                 }
             }
+            ["loop", n, progress] => match (n.parse(), progress.parse()) {
+                (Ok(n), Ok(progress)) => Ok(Ack::Loop(n, progress)),
+                _ => Err(format!("bad loop progress: {line:?}")),
+            },
             _ => Err(format!("not an acknowledgement: {line:?}")),
         }
     }
@@ -178,6 +205,12 @@ pub enum Slot {
     Message,
     /// The message a parent gets from its child.
     Reply,
+    /// Input of a loop in this round.
+    LoopInput(u32),
+    /// The result of a loop's step: round, index.
+    LoopStep(u32, u32),
+    /// Output of a loop.
+    LoopOutput,
 }
 
 impl Slot {
@@ -203,7 +236,7 @@ pub fn expected_bytes(run: u64, slot: Slot) -> Vec<u8> {
         Slot::Input => format!("w{run}/input:"),
         Slot::Step(idx) => format!("w{run}/{idx}:"),
         Slot::Output => format!("w{run}/output:"),
-        family => format!("p{run}/{family:?}:"),
+        other => format!("p{run}/{other:?}:"),
     };
     // FNV-1a, only to turn the label into a seed.
     let seed = label.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
@@ -236,9 +269,14 @@ mod tests {
     #[test]
     fn acknowledgements_round_trip() {
         let family = Event::ALL.map(|e| Ack::Family(7, e));
-        for ack in [Ack::Started(7), Ack::Step(7, 3), Ack::Completed(7)]
-            .into_iter()
-            .chain(family)
+        for ack in [
+            Ack::Started(7),
+            Ack::Step(7, 3),
+            Ack::Completed(7),
+            Ack::Loop(7, 5),
+        ]
+        .into_iter()
+        .chain(family)
         {
             assert_eq!(ack.to_string().parse(), Ok(ack));
         }
@@ -250,6 +288,8 @@ mod tests {
             "step w7 x",
             "completed w",
             "family 7 X",
+            "loop 7",
+            "loop 7 x",
         ] {
             assert!(bad.parse::<Ack>().is_err(), "{bad:?}");
         }
@@ -261,7 +301,12 @@ mod tests {
         let mut seen = std::collections::BTreeSet::new();
         for run in 0..200 {
             let steps = (0..step_count(run)).map(Slot::Step);
-            for slot in steps.chain([Slot::Input, Slot::Output]).chain(Slot::FAMILY) {
+            let rounds = (1..=LOOP_ROUNDS).flat_map(|r| {
+                let steps = (0..LOOP_STEPS).map(move |i| Slot::LoopStep(r, i));
+                steps.chain([Slot::LoopInput(r)])
+            });
+            let single = [Slot::Input, Slot::Output, Slot::LoopOutput];
+            for slot in steps.chain(rounds).chain(single).chain(Slot::FAMILY) {
                 let bytes = expected_bytes(run, slot);
                 assert_eq!(bytes, expected_bytes(run, slot));
                 assert!(seen.insert(bytes), "run {run} {slot:?}");

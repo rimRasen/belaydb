@@ -12,7 +12,7 @@
 //! exactly the right bytes, families of runs are consistent (G9, G13), and `PRAGMA integrity_check` passes. Later iterations resume the runs that
 //! earlier ones left unfinished.
 //!
-//! - `g1_g3_g5_g7_g9_g13_acknowledged_calls_survive_power_loss`: default
+//! - `g1_g3_g5_g7_g9_g13_g17_acknowledged_calls_survive_power_loss`: default
 //!   `synchronous=FULL`. Checks G1 (durable start), G3 (checkpoint durability),
 //!   the durability of G7 (a completed run stays completed), messages (G9) and
 //!   children (G13) under power loss: any missing acknowledged call fails it.
@@ -58,11 +58,11 @@ const MAX_RUN_MS: u64 = 400;
 /// How long LazyFS may take to report that it cleared its cache.
 const CLEAR_CACHE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// G1, G3, G7, G9, G13 under power loss: with `synchronous=FULL`, every acknowledged
+/// G1, G3, G7, G9, G13, G17 under power loss: with `synchronous=FULL`, every acknowledged
 /// call survives LazyFS dropping all unsynced data.
 #[test]
 #[ignore = "needs a LazyFS mount; run by the power-loss CI workflow"]
-fn g1_g3_g5_g7_g9_g13_acknowledged_calls_survive_power_loss() {
+fn g1_g3_g5_g7_g9_g13_g17_acknowledged_calls_survive_power_loss() {
     let env = LazyFs::from_env();
     let seed = seed("POWERLOSS_SEED");
     let iterations = env_u64("POWERLOSS_ITERATIONS").unwrap_or(DEFAULT_ITERATIONS);

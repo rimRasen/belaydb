@@ -17,7 +17,8 @@ providers are looked up when the App is created.
 | `run <workflow>` | each execution of a run; always the root of a trace | `belaydb.workflow`, `belaydb.workflow_id`, `belaydb.attempt`, `belaydb.worker_id`, `belaydb.outcome`, `error.type` |
 | `step <step>` | each execution of a step in a workflow, below the run's span and current while the function runs; for a transaction step until after the commit | `belaydb.workflow`, `belaydb.workflow_id`, `belaydb.step`, `belaydb.step_position`, `belaydb.outcome`, `error.type` |
 
-- `belaydb.outcome` of a run: `completed`, `failed`, `suspended`, `abandoned`. The
+- `belaydb.outcome` of a run: `completed`, `failed`, `suspended`,
+  `continued` (section 20), `abandoned`. The
   first two only once the end is stored. Of a step: `ok`, `error`, `interrupted`.
   `ok` says that the function returned, not that its result is stored already.
 - `error.type` is the class name of the error, and only there if there is one; the

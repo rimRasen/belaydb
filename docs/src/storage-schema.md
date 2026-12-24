@@ -21,7 +21,7 @@ file cannot both run it: the second waits, then sees the new version and does
 nothing. A file written by a newer engine is refused (`SchemaTooNew`), never
 "downgraded". Released migrations are never edited; changes are appended.
 
-**Current schema, v11** (all tables `STRICT`, so SQLite enforces column types):
+**Current schema, v12** (all tables `STRICT`, so SQLite enforces column types):
 
 `workflows`: one row per run.
 
@@ -35,6 +35,8 @@ nothing. A file written by a newer engine is refused (`SchemaTooNew`), never
 | `attempt` | Non-negative counter |
 | `wake_at_ms` | Deadline of a suspended run (durable sleep or retry delay), else null; not claimable before it (v4) |
 | `waiting` | 1 while the run is parked until a message or the end of another run, 0 if it only sleeps (v6). Only such a run is woken by one; its `wake_at_ms` is then the earliest timeout |
+| `round` | Which round the run is in, from 1 (`continue_as_new`, v12). `steps` and the other tables of its history only hold the current one |
+| `first_input`, `first_input_encoding` | The input of round 1, set from round 2 on: starting the same ID again compares with it (v12) |
 | `parent_id` | The run that started it as a child, else null (v7) |
 | `queue` | Its queue, else null (v8) |
 | `first_claimed_at_ms` | When it first started, for the rate limit; only set in queues (v8) |

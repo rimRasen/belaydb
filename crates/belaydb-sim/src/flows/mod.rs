@@ -72,13 +72,15 @@ pub struct Report {
     pub retried: u64,
     /// Runs deleted.
     pub pruned: u64,
+    /// Runs that went on in a fresh round.
+    pub rounds: u64,
     /// Hash of the event trace; equal seeds must give equal hashes.
     pub trace_hash: u64,
 }
 
 impl Report {
     /// The counters, by name.
-    pub fn counters(&self) -> [(&'static str, u64); 14] {
+    pub fn counters(&self) -> [(&'static str, u64); 15] {
         [
             ("taken", self.taken),
             ("duplicates", self.duplicates),
@@ -94,6 +96,7 @@ impl Report {
             ("fenced", self.fenced),
             ("retried", self.retried),
             ("pruned", self.pruned),
+            ("rounds", self.rounds),
         ]
     }
 }
@@ -128,10 +131,24 @@ fn root(n: usize) -> String {
     format!("r{n}")
 }
 
-/// The program of the run `id`. It depends only on the seed and the ID, so
-/// every replay sees the same one (A5).
-fn program(seed: u64, id: &str) -> Vec<Step> {
-    let mut rng = SplitMix64::from_seed(seed ^ fnv1a(id.bytes()));
+/// How many rounds the run `id` has before it ends.
+fn rounds(id: &str) -> u32 {
+    [1, 1, 2, 3][(fnv1a(id.bytes()) >> 8) as usize % 4]
+}
+
+/// The IDs of children that the parent didn't name.
+fn child_id(id: &str, round: u32, at: u32) -> String {
+    match round {
+        1 => format!("{id}/{at}"),
+        _ => format!("{id}/r{round}-{at}"),
+    }
+}
+
+/// The program of the run `id` in one round. It depends only on the seed, the
+/// ID and the round, so every replay sees the same one (A5).
+fn program(seed: u64, id: &str, round: u32) -> Vec<Step> {
+    let salt = u64::from(round - 1) << 32;
+    let mut rng = SplitMix64::from_seed(seed ^ salt ^ fnv1a(id.bytes()));
     let mut pick = |n: usize| usize::try_from(rng.next_below(n as u64)).unwrap_or(0);
     let depth = id.matches('/').count();
     let mut steps = Vec::new();
@@ -192,6 +209,8 @@ struct Sim {
     zombies: Vec<Lease>,
     /// Bodies of all messages accepted, by destination.
     sent: BTreeMap<String, Vec<String>>,
+    /// Those that a run took in the rounds before its current one.
+    taken_before: BTreeMap<String, Vec<String>>,
     bodies: u64,
     draining: bool,
     trace: Vec<String>,
@@ -231,6 +250,7 @@ impl Sim {
             workers: (0..WORKERS).map(|_| Vec::new()).collect(),
             zombies: Vec::new(),
             sent: BTreeMap::new(),
+            taken_before: BTreeMap::new(),
             bodies: 0,
             draining: false,
             trace: Vec::new(),
@@ -329,6 +349,10 @@ impl Sim {
             let id = lease.workflow_id.as_str().to_owned();
             let attempt = self.model.run(&id).attempt;
             self.expect("G6", format!("attempt of {id}"), Ok(lease.attempt), attempt)?;
+            let round = self.model.run(&id).round;
+            let input = (round > 1).then(|| text("json", &round.to_string()));
+            let got = (lease.round, lease.input.clone());
+            self.expect("G17", format!("round of {id}"), Ok(got), (round, input))?;
             self.workers[w].push(Active { lease, id, next: 0 });
         }
         // G12 once more, straight from the database's own count.
@@ -361,7 +385,10 @@ impl Sim {
         let active = &self.workers[w][slot];
         let (id, next, lease) = (active.id.clone(), active.next, active.lease.clone());
         let now = self.now();
-        let Some(step) = program(self.seed, &id).get(next as usize).cloned() else {
+        let Some(step) = program(self.seed, &id, lease.round)
+            .get(next as usize)
+            .cloned()
+        else {
             return self.complete(w, slot);
         };
         let pos = StepPos::from(next);
@@ -373,7 +400,7 @@ impl Sim {
         let mut nap = None;
         let waits: Vec<(StepPos, Want, Option<u64>)> = match step {
             Step::Recv(topic, t) => vec![(pos.clone(), Want::Topic(topic), t)],
-            Step::Join(at, t) => vec![(pos.clone(), Want::Run(format!("{id}/{at}")), t)],
+            Step::Join(at, t) => vec![(pos.clone(), Want::Run(child_id(&id, lease.round, at)), t)],
             Step::RecvTwice(both) => (0u32..)
                 .zip(both)
                 .map(|(i, (topic, t))| (in_branch(i), Want::Topic(topic), t))
@@ -397,9 +424,7 @@ impl Sim {
         }
         // G3: what is recorded is found, exactly.
         let want = self.model.run(&id).steps.get(&pos).cloned();
-        let got = self
-            .engine
-            .lookup_step(&lease.workflow_id, pos.clone(), "s");
+        let got = self.engine.lookup_step(&lease, pos.clone(), "s");
         if self
             .expect("G3", format!("lookup {id} {pos}"), got, want)?
             .is_some()
@@ -439,7 +464,7 @@ impl Sim {
                 }
             }
             Step::Spawn { queue } => {
-                let child = format!("{id}/{next}");
+                let child = child_id(&id, lease.round, next);
                 let want = self.model.spawn(&id, &pos, &child, queue, now);
                 let start = ChildStart {
                     id: None,
@@ -476,9 +501,7 @@ impl Sim {
         let mut waiting = Vec::new();
         for (pos, want, timeout) in waits {
             let recorded = self.model.run(&id).steps.get(pos).cloned();
-            let got = self
-                .engine
-                .lookup_step(&lease.workflow_id, pos.clone(), "s");
+            let got = self.engine.lookup_step(&lease, pos.clone(), "s");
             if self
                 .expect("G3", format!("lookup {id} {pos}"), got, recorded)?
                 .is_some()
@@ -563,7 +586,7 @@ impl Sim {
     }
 
     fn refused(&mut self, lease: &Lease, pos: StepPos) -> SimResult<()> {
-        let kind = self.pick(8);
+        let kind = self.pick(9);
         let to = wid(&root(0));
         let got = match kind {
             0 => self.engine.recv(lease, pos, "s", "a", None).map(|_| ()),
@@ -586,6 +609,9 @@ impl Sim {
                 .map(|_| ()),
             4 => self.engine.park(lease, &[pos]).map(|_| ()),
             5 => self.engine.renew(lease).map(|_| ()),
+            7 => self
+                .engine
+                .continue_as_new(lease, Some(text("json", "stale"))),
             6 => self
                 .engine
                 .begin_sleep(lease, pos, "s", Duration::from_secs(1))
@@ -609,6 +635,21 @@ impl Sim {
         let (id, lease) = (active.id.clone(), active.lease.clone());
         if !self.model.holds(&id, lease.attempt, self.now()) {
             return self.stale_write(w, slot, 99);
+        }
+        if lease.round < rounds(&id) {
+            // The messages taken in this round leave with its history.
+            let steps = self.model.next_round(&id);
+            let taken = steps.iter().filter_map(message_body);
+            self.taken_before
+                .entry(id.clone())
+                .or_default()
+                .extend(taken);
+            let input = text("json", &(lease.round + 1).to_string());
+            let got = self.engine.continue_as_new(&lease, Some(input));
+            self.expect("G17", format!("w{w} goes on with {id}"), got, ())?;
+            self.report.rounds += 1;
+            self.drop_active(w, slot);
+            return Ok(());
         }
         let output = text("json", &format!("\"{id}\""));
         let (status, outcome) = if fnv1a(id.bytes()) % 4 == 0 {
@@ -700,6 +741,7 @@ impl Sim {
         let gone = self.model.prune(older_than, failed, now);
         for id in &gone {
             self.sent.remove(id);
+            self.taken_before.remove(id);
         }
         self.report.pruned += gone.len() as u64;
         let filter = PruneFilter {
@@ -883,14 +925,8 @@ impl Sim {
             let mut taken: Vec<String> = run
                 .steps
                 .iter()
-                .filter_map(|s| match &s.outcome {
-                    // Work steps record "0"; results of children are strings.
-                    Outcome::Ok(p) if p.encoding == "json" => {
-                        Some(String::from_utf8_lossy(&p.bytes).into_owned())
-                    }
-                    _ => None,
-                })
-                .filter(|body| body != "0" && !body.starts_with('"'))
+                .filter_map(|s| message_body(&s.outcome))
+                .chain(self.taken_before.remove(&id).unwrap_or_default())
                 .collect();
             let unread: u64 = run.unread.iter().map(|(_, n)| n).sum();
             let count = taken.len() as u64 + unread;
@@ -908,6 +944,18 @@ impl Sim {
         }
         Ok(())
     }
+}
+
+/// The message that a step took, if it took one.
+fn message_body(outcome: &Outcome) -> Option<String> {
+    match outcome {
+        // Work steps record "0"; results of children are strings.
+        Outcome::Ok(p) if p.encoding == "json" => {
+            Some(String::from_utf8_lossy(&p.bytes).into_owned())
+        }
+        _ => None,
+    }
+    .filter(|body| body != "0" && !body.starts_with('"'))
 }
 
 fn fnv1a(bytes: impl Iterator<Item = u8>) -> u64 {

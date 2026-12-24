@@ -39,6 +39,7 @@ pub(super) struct Run {
     pub status: WorkflowStatus,
     output: Option<Outcome>,
     pub attempt: u32,
+    pub round: u32,
     /// Expiry of the lease.
     lease: Option<u64>,
     first_claim: Option<u64>,
@@ -96,6 +97,7 @@ impl Model {
             status: WorkflowStatus::Pending,
             output: None,
             attempt: 0,
+            round: 1,
             lease: None,
             first_claim: None,
             ended: 0,
@@ -369,6 +371,15 @@ impl Model {
                 run.suspended = Suspended::No;
             }
         }
+    }
+
+    /// Go on in a fresh round. Returns the outcomes of the steps of the old one.
+    pub fn next_round(&mut self, id: &str) -> Vec<Outcome> {
+        let run = self.run(id);
+        run.round += 1;
+        run.lease = None;
+        run.waits.clear();
+        std::mem::take(&mut run.steps).into_values().collect()
     }
 
     /// Cancel a pending run and its unfinished descendants. Returns how many

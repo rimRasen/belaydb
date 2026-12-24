@@ -57,7 +57,9 @@ def random_worker_id() -> str:
     """A random worker id (128 bits, hex)."""
     ...
 
-def step_idempotency_key(workflow_id: str, index: int, branch: str = "") -> str:
+def step_idempotency_key(
+    workflow_id: str, index: int, branch: str = "", round: int = 1
+) -> str:
     """Stable idempotency key for step ``index`` of run ``workflow_id`` (G4)."""
     ...
 
@@ -84,6 +86,8 @@ class Lease:
     def owner(self) -> str: ...
     @property
     def attempt(self) -> int: ...
+    @property
+    def round(self) -> int: ...
     @property
     def expires_at_ms(self) -> int: ...
 
@@ -139,14 +143,15 @@ class Engine:
     def release(self, lease: Lease) -> None: ...
     def lookup_step(
         self,
-        workflow_id: str,
+        run: Lease | str,
         index: int,
         name: str,
         branch: str = "",
         fingerprint: bytes | None = None,
     ) -> tuple[Literal["ok", "err"], bytes, str, int] | None:
         """(kind, data, encoding, attempts). Other name or fingerprint than
-        recorded: DivergenceError."""
+        recorded: DivergenceError. With a lease only in its round, else
+        LeaseLostError; with an ID in whichever round the run is."""
         ...
     def record_step(
         self,
@@ -182,8 +187,9 @@ class Engine:
     def complete(
         self, lease: Lease, kind: Literal["ok", "err"], data: bytes, encoding: str
     ) -> None: ...
+    def continue_as_new(self, lease: Lease, data: bytes, encoding: str) -> None: ...
     def recorded_from(
-        self, workflow_id: str, index: int, branch: str = ""
+        self, run: Lease | str, index: int, branch: str = ""
     ) -> tuple[str, int, str] | None:
         """(branch, index, name) of the first recorded step at or after ``index``."""
         ...

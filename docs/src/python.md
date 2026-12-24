@@ -261,6 +261,10 @@ def wait_for_build(build: str) -> str:
     return state
 ```
 
+If a workflow really has to loop for months, `belaydb.continue_as_new` (from 0.3
+on) starts it over with an empty history: see
+[Workflows that run for months](long-running.md).
+
 Only a counter is saved meanwhile, and the run uses no worker between two attempts.
 [`job_watcher.py`](https://github.com/rimRasen/belaydb/blob/main/sdk/python/examples/job_watcher.py)
 is a complete program that works like this: it watches the GitHub jobs of a commit.

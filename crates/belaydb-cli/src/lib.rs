@@ -530,6 +530,9 @@ fn write_details(out: &mut dyn Write, run: &RunDetails, payloads: bool) -> io::R
         ("updated", utc(info.updated_at_ms)),
         ("claims", info.attempt.to_string()),
     ];
+    if info.round > 1 {
+        fields.push(("round", info.round.to_string()));
+    }
     if let Some(queue) = &info.queue {
         fields.push(("queue", queue.clone()));
     }
@@ -658,6 +661,7 @@ fn run_json(run: &WorkflowInfo) -> Value {
         "name": run.name,
         "state": run.state.as_str(),
         "attempt": run.attempt,
+        "round": run.round,
         "recoveries": run.recoveries,
         "created_at_ms": run.created_at_ms,
         "updated_at_ms": run.updated_at_ms,

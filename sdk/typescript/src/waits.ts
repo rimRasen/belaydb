@@ -15,7 +15,7 @@ import {
 import { fingerprint } from "./fingerprint.ts";
 import { toJson } from "./json.ts";
 import { type ChildRequest, type Recorded, type StepRef, native } from "./native.ts";
-import { notFound, workflowBranch } from "./run.ts";
+import { never, notFound, workflowBranch } from "./run.ts";
 import { checkMs, checkName, checkString, stepRef } from "./steps.ts";
 
 const encoded = native.encodings();
@@ -161,7 +161,7 @@ export function send(
   return branch.operation("send", async () => {
     const step = stepRef(branch.next(), stepName("send", topic), print);
     const outcome =
-      (await run.call((engine) => engine.lookupStep(run.lease.workflowId, step))) ??
+      (await run.call((engine) => engine.lookupStep(run.lease, step))) ??
       (await run.call((engine) =>
         engine.sendStep(run.lease, step, workflowId, topic, body, idempotencyKey),
       ));
@@ -232,9 +232,25 @@ export function startChild<A extends unknown[], R>(
   return branch.operation("startChild", async () => {
     const step: StepRef = stepRef(branch.next(), stepName("child", child.workflow), print);
     const outcome =
-      (await run.call((engine) => engine.lookupStep(run.lease.workflowId, step))) ??
+      (await run.call((engine) => engine.lookupStep(run.lease, step))) ??
       (await run.call((engine) => engine.startChild(run.lease, step, child)));
     if (outcome.encoding !== encoded.child) valueOf(outcome, "");
     return new ChildHandle<R>(outcome.text);
   });
+}
+
+/** Call this workflow again from its beginning, as the same run but with these
+ * arguments and an empty history (API.md section 17). Never settles. */
+export async function continueAsNew(...args: unknown[]): Promise<never> {
+  const branch = workflowBranch("continueAsNew");
+  const { run } = branch;
+  // An operation that goes on would be lost with the round.
+  if (branch !== run.main || branch.open > 0) {
+    throw new BelayError(
+      "continueAsNew() was called while a parallel branch or a step is unfinished; " +
+        "await them first, and call it in the workflow itself",
+    );
+  }
+  run.stopWith({ kind: "continued", input: payloadOf(args) });
+  return never();
 }

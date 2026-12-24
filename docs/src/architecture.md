@@ -54,7 +54,7 @@ transaction):
 start_workflow(id, name, input)       -> Started | AlreadyExists { name, status, same_input }   (G1, G2)
 claim(worker, limit)                  -> [Lease]   oldest runnable first; attempt += 1
 renew(lease) / release(lease)         extend or give back a lease                    (G6)
-lookup_step(workflow_id, index, name) -> None | Some(outcome) | Divergence           (G10)
+lookup_step(lease, index, name)       -> None | Some(outcome) | Divergence           (G10)
 sleep(lease, index, name, duration)   -> Elapsed | Sleeping { wake_at }              (G8)
 fail_step(lease, index, name, err, policy) -> RetryScheduled { wake_at } | GaveUp
 next_wake_at()                        earliest pending deadline, for idle workers
@@ -63,7 +63,7 @@ begin_step(lease, step)               -> transaction: execute(sql), commit(resul
 complete(lease, outcome)              final Ok or Err outcome                        (G7)
 cancel(workflow_id)                   no lease needed; idempotent
 retry_failed(workflow_id)             failed -> pending, keeping recorded steps      (G7)
-recorded_from(workflow_id, index)     first step the code no longer calls            (G10)
+recorded_from(lease, index)           first step the code no longer calls            (G10)
 begin_sleep(lease, step, duration)    -> Done | Waiting; the run keeps its lease      (G8)
 send(to, topic, payload, key)         store a message; Duplicate if the key is known  (G9)
 send_step(lease, step, to, ...)       the same as a recorded step                     (G9)

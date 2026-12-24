@@ -123,3 +123,14 @@ TypeScript compiler. A forgotten queue
 needed another check in a test. The other bug changed nothing: it showed that a
 part of the search was needless, and that part is gone. Not tested: power loss
 while a schedule starts a run. It is one transaction, like every other write.
+
+**Fresh rounds (G17, 2026-12-24).** In the second simulator runs go through one to
+three rounds, and workers that lost their lease try to end a round as well. In the
+kill test, runs of four rounds add a row to a table in each: 300 kills on Windows,
+2,517 new rounds, none lost, skipped or repeated. The power-loss test on Linux does
+the same. Of 17 bugs planted one at a time in the engine and the Python SDK, 15
+were noticed at once, three of them only because a test never ended; those tests
+now fail instead. One needed a new test: a wait that its code gave up stayed behind
+for the next round. One changed nothing, because a second check covers it. The bug
+that matters most, a switch in two transactions, was caught only by killing
+processes.

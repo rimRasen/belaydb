@@ -47,12 +47,14 @@ export function workflowBranch(what: string): Branch {
 export type Interrupt =
   /** It gave its lease back and waits. */
   | { readonly kind: "suspended" }
+  /** This round is over; the next one begins with this input. */
+  | { readonly kind: "continued"; readonly input: string }
   /** Another worker owns it, storage failed, or the worker stops. */
   | { readonly kind: "abandoned"; readonly release: boolean }
   /** It can't go on with this code. */
   | { readonly kind: "failed"; readonly type: string; readonly message: string };
 
-const PRIORITY = { suspended: 0, abandoned: 1, failed: 2 };
+const PRIORITY = { suspended: 0, continued: 0, abandoned: 1, failed: 2 };
 
 /** A promise that never settles. */
 export function never<T>(): Promise<T> {
@@ -420,7 +422,7 @@ export class Operation {
     let pause = FIRST_PAUSE_MS;
     for (;;) {
       const found =
-        (await run.call((engine) => engine.lookupStep(run.lease.workflowId, step))) ??
+        (await run.call((engine) => engine.lookupStep(run.lease, step))) ??
         (await run.call((engine) => ask(engine, run.lease)));
       if (found) return found;
       await run.waitFor(this, step, isSleep, pause);

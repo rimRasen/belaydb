@@ -14,11 +14,12 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 mod families;
+mod loops;
 
 use belaydb_core::{Engine, EngineConfig, Outcome, SystemClock, WorkflowStatus};
 use belaydb_crashtest::{
-    Ack, ENCODING, Event, Slot, WORKFLOW_NAME, expected_bytes, expected_payload, is_transactional,
-    run_id, run_number, step_name,
+    Ack, ENCODING, Event, LOOP_ROUNDS, LOOP_STEPS, Slot, WORKFLOW_NAME, expected_bytes,
+    expected_payload, is_transactional, run_id, run_number, step_name,
 };
 use belaydb_storage::{Store, StoreConfig, StoreResult};
 
@@ -53,6 +54,7 @@ impl Sync {
 pub struct Acked {
     runs: BTreeMap<u64, RunAcks>,
     families: BTreeSet<(u64, Event)>,
+    loops: BTreeSet<(u64, u32)>,
 }
 
 #[derive(Debug, Default)]
@@ -73,6 +75,7 @@ impl Acked {
             Ack::Step(run, idx) => self.run(run).steps.insert(idx),
             Ack::Completed(run) => !std::mem::replace(&mut self.run(run).completed, true),
             Ack::Family(n, event) => self.families.insert((n, event)),
+            Ack::Loop(n, progress) => self.loops.insert((n, progress)),
         }
     }
 
@@ -87,6 +90,9 @@ impl Acked {
             Ack::Family(n, event) => {
                 self.families.remove(&(n, event));
             }
+            Ack::Loop(n, progress) => {
+                self.loops.remove(&(n, progress));
+            }
         }
     }
 
@@ -98,6 +104,13 @@ impl Acked {
             .rev()
             .map(|&(n, _)| n)
             .find(|&n| all(n))
+    }
+
+    /// The newest loop that was completed.
+    pub fn newest_loop(&self) -> Option<u64> {
+        let last = LOOP_ROUNDS * (LOOP_STEPS + 1);
+        let mut done = self.loops.iter().rev().filter(|&&(_, p)| p == last);
+        done.next().map(|&(n, _)| n)
     }
 
     /// The newest run whose start, steps and completion were acknowledged,
@@ -126,6 +139,10 @@ pub struct Counts {
     pub completed: u64,
     /// By the event's number.
     pub family: [u64; Event::ALL.len()],
+    /// Loops that went on in their next round (G17).
+    pub rounds: u64,
+    /// Loops that completed.
+    pub loops: u64,
 }
 
 impl Counts {
@@ -144,6 +161,8 @@ impl Counts {
             }
             Ack::Completed(_) => self.completed += 1,
             Ack::Family(_, event) => self.family[event as usize] += 1,
+            Ack::Loop(_, p) if p == LOOP_ROUNDS * (LOOP_STEPS + 1) => self.loops += 1,
+            Ack::Loop(_, p) => self.rounds += u64::from(p > 0 && p % (LOOP_STEPS + 1) == 0),
         }
     }
 
@@ -154,6 +173,8 @@ impl Counts {
             && self.transactional > 0
             && self.completed > 0
             && !self.family.contains(&0)
+            && self.rounds > 0
+            && self.loops > 0
     }
 }
 
@@ -161,8 +182,8 @@ impl std::fmt::Display for Counts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "{} started, {} steps ({} transactional), {} completed",
-            self.started, self.steps, self.transactional, self.completed
+            "{} started, {} steps ({} transactional), {} completed, {} new rounds, {} loops",
+            self.started, self.steps, self.transactional, self.completed, self.rounds, self.loops
         )?;
         for (event, n) in Event::ALL.iter().zip(self.family) {
             if n > 0 {
@@ -183,8 +204,10 @@ pub fn summarize(acks: &[Ack]) -> String {
 /// `first_run`, is about a run that an earlier process started.
 pub fn is_resumed(ack: Ack, first_run: u64) -> bool {
     match ack {
-        Ack::Started(_) => false,
-        Ack::Step(run, _) | Ack::Completed(run) | Ack::Family(run, _) => run < first_run,
+        Ack::Started(_) | Ack::Loop(_, 0) => false,
+        Ack::Step(run, _) | Ack::Completed(run) | Ack::Family(run, _) | Ack::Loop(run, _) => {
+            run < first_run
+        }
     }
 }
 
@@ -278,10 +301,10 @@ const API_SAMPLE: usize = 50;
 /// how a user would see them.
 pub fn verify(db: &Path, acked: &Acked) -> Result<Vec<Ack>, String> {
     let store = Store::open(StoreConfig::new(db)).map_err(|e| format!("reopen failed: {e}"))?;
-    let (stored, families) = store
-        .read(|c| Ok((read_all(c)?, families::read_all(c)?)))
+    let (stored, families, loops) = store
+        .read(|c| Ok((read_all(c)?, families::read_all(c)?, loops::read_all(c)?)))
         .map_err(|e| format!("verification read failed: {e}"))?;
-    let (stored, families) = (stored?, families?);
+    let (stored, families, loops) = (stored?, families?, loops?);
 
     let mut missing = Vec::new();
     for (&run, acks) in &acked.runs {
@@ -300,6 +323,9 @@ pub fn verify(db: &Path, acked: &Acked) -> Result<Vec<Ack>, String> {
     }
     let lost = acked.families.difference(&families);
     missing.extend(lost.map(|&(n, event)| Ack::Family(n, event)));
+    let lost = |&&(n, p): &&(u64, u32)| loops.get(&n).is_none_or(|&stored| stored < p);
+    let lost = acked.loops.iter().filter(lost);
+    missing.extend(lost.map(|&(n, progress)| Ack::Loop(n, progress)));
 
     let engine = Engine::new(
         Arc::new(store),
@@ -334,7 +360,7 @@ fn read_all(
     let mut stored: BTreeMap<u64, Found> = BTreeMap::new();
     let mut st = c.prepare(
         "SELECT id, name, input, input_encoding, status, output, output_encoding FROM workflows
-         WHERE id NOT LIKE 'p%'",
+         WHERE id NOT LIKE 'p%' AND id NOT LIKE 'l%'",
     )?;
     let mut rows = st.query([])?;
     while let Some(r) = rows.next()? {
@@ -358,7 +384,7 @@ fn read_all(
 
     let mut st = c.prepare(
         "SELECT workflow_id, branch, idx, name, outcome, payload, encoding FROM steps
-         WHERE workflow_id NOT LIKE 'p%'",
+         WHERE workflow_id NOT LIKE 'p%' AND workflow_id NOT LIKE 'l%'",
     )?;
     let mut rows = st.query([])?;
     while let Some(r) = rows.next()? {

@@ -16,7 +16,7 @@ order-1   order     sleeping  2026-12-21 21:19:05Z  until 2026-12-21 21:19:55Z
 | Command | What it does |
 |---|---|
 | `belaydb list DB` | Runs, newest first. `--state`, `--name` and `--limit` (default 50) narrow it |
-| `belaydb show DB RUN` | One run: state, input, result, every finished step, steps that wait or will be retried, messages it has not taken, and [code changes](changing-code.md) it took |
+| `belaydb show DB RUN` | One run: state, [round](long-running.md) from the second on, input, result, every finished step, steps that wait or will be retried, messages it has not taken, and [code changes](changing-code.md) it took |
 | `belaydb stats DB` | Number of runs by workflow and state |
 | `belaydb queues DB` | Queues: their limits, how many of their runs execute now, and how many have not started |
 | `belaydb schedules DB` | [Schedules](schedules.md): workflow, cron expression, next planned time, and the last one that started a run |
