@@ -29,7 +29,12 @@ test("g1_g3_g4_g5_g8_g9: killed workers lose and repeat nothing", { timeout: 110
       stdio: ["ignore", "pipe", "inherit"],
     });
     workers.add(w);
-    await once(w.stdout!, "data");
+    // Without the second one, a worker that can't start would look like a hang.
+    const died = once(w, "exit").then(([code]) => {
+      throw new Error(`a worker ended before it was ready, exit code ${code}`);
+    });
+    died.catch(() => {}); // later exits are the kills
+    await Promise.race([once(w.stdout!, "data"), died]);
     return w;
   };
   let [one, two] = await Promise.all([start(), start()]);

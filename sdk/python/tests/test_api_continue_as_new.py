@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import pathlib
 import subprocess
 import sys
@@ -244,7 +245,6 @@ def test_g17_killed_again_and_again_no_round_is_lost_or_run_twice(tmp_path):
     """Kills land anywhere, also at the switch. The number of rounds is what
     counts: each adds its number to a table, in the transaction of its step."""
     import random
-    import sqlite3
 
     script, db = tmp_path / "loop.py", tmp_path / "wf.db"
     script.write_text(textwrap.dedent(KILLED))
@@ -264,13 +264,12 @@ def test_g17_killed_again_and_again_no_round_is_lost_or_run_twice(tmp_path):
         if "done" in out:
             break
     assert out == "done 60\n", out
-    connection = sqlite3.connect(db)
-    laps = [n for (n,) in connection.execute("SELECT n FROM laps ORDER BY rowid")]
+    with belaydb.App(db) as app:
+        laps = [n for (n,) in app.query("SELECT n FROM laps ORDER BY rowid")]
     assert laps == list(range(1, 61))
-    assert connection.execute("SELECT id, round, status FROM workflows").fetchall() == [
-        ("w", 60, "completed")
-    ]
-    connection.close()
+    show = [sys.executable, "-m", "belaydb", "--json", "show", str(db), "w"]
+    run = json.loads(subprocess.run(show, capture_output=True, check=True).stdout)
+    assert (run["round"], run["state"]) == (60, "completed")
 
 
 def test_the_example_in_the_guide_works(app, clock):

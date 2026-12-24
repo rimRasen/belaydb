@@ -74,13 +74,15 @@ pub struct Report {
     pub pruned: u64,
     /// Runs that went on in a fresh round.
     pub rounds: u64,
+    /// Lookups by a worker that was still in an earlier round.
+    pub stale_lookups: u64,
     /// Hash of the event trace; equal seeds must give equal hashes.
     pub trace_hash: u64,
 }
 
 impl Report {
     /// The counters, by name.
-    pub fn counters(&self) -> [(&'static str, u64); 15] {
+    pub fn counters(&self) -> [(&'static str, u64); 16] {
         [
             ("taken", self.taken),
             ("duplicates", self.duplicates),
@@ -97,6 +99,7 @@ impl Report {
             ("retried", self.retried),
             ("pruned", self.pruned),
             ("rounds", self.rounds),
+            ("stale_lookups", self.stale_lookups),
         ]
     }
 }
@@ -423,12 +426,7 @@ impl Sim {
             return self.wait_step(w, slot, &waits, nap);
         }
         // G3: what is recorded is found, exactly.
-        let want = self.model.run(&id).steps.get(&pos).cloned();
-        let got = self.engine.lookup_step(&lease, pos.clone(), "s");
-        if self
-            .expect("G3", format!("lookup {id} {pos}"), got, want)?
-            .is_some()
-        {
+        if self.lookup(&lease, &pos)?.is_some() {
             self.workers[w][slot].next += 1;
             return Ok(());
         }
@@ -487,6 +485,25 @@ impl Sim {
         Ok(())
     }
 
+    /// What is recorded is found, exactly (G3). A worker that is still in an
+    /// earlier round is refused: the step of the same place in the present
+    /// round isn't its step (G10). It can't hold the run, so `None` leads its
+    /// caller to a stale write.
+    fn lookup(&mut self, lease: &Lease, pos: &StepPos) -> SimResult<Option<Outcome>> {
+        let id = lease.workflow_id.as_str();
+        let run = self.model.run(id);
+        let (round, want) = (run.round, run.steps.get(pos).cloned());
+        let got = self.engine.lookup_step(lease, pos.clone(), "s");
+        let what = format!("lookup {id} {pos}");
+        if lease.round == round {
+            return self.expect("G3", what, got, want);
+        }
+        self.report.stale_lookups += 1;
+        let refused = matches!(got, Err(EngineError::LeaseLost { .. }));
+        self.expect("G10", what, Ok(refused), true)?;
+        Ok(None)
+    }
+
     fn wait_step(
         &mut self,
         w: usize,
@@ -500,12 +517,7 @@ impl Sim {
         };
         let mut waiting = Vec::new();
         for (pos, want, timeout) in waits {
-            let recorded = self.model.run(&id).steps.get(pos).cloned();
-            let got = self.engine.lookup_step(&lease, pos.clone(), "s");
-            if self
-                .expect("G3", format!("lookup {id} {pos}"), got, recorded)?
-                .is_some()
-            {
+            if self.lookup(&lease, pos)?.is_some() {
                 continue;
             }
             let now = self.now();

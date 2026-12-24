@@ -330,6 +330,13 @@ const MIGRATIONS: &[&str] = &[
 /// Check ownership and bring the schema up to [`SCHEMA_VERSION`].
 /// Must be called on a connection with no open transaction.
 pub(crate) fn migrate(conn: &Connection, path: &std::path::Path) -> StoreResult<()> {
+    // Up to date, as at almost every start: then only read. Waiting for the
+    // write lock could take longer than the busy timeout while other processes
+    // write to a slow disk, and a worker that restarts would fail to start.
+    // The answer can't go stale, because the version only ever goes up.
+    if check_ownership(conn, path)? == (APPLICATION_ID, SCHEMA_VERSION) {
+        return Ok(());
+    }
     // IMMEDIATE takes the write lock up front, so two processes opening the
     // same new file cannot both run migration 1. The loser waits (busy
     // timeout), then sees the new version and does nothing.
@@ -405,6 +412,26 @@ mod tests {
             .unwrap_or_else(|e| panic!("{e}"))
             .collect::<Result<_, _>>()
             .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    /// A worker that restarts must get in while others write without a pause.
+    #[test]
+    fn a_current_database_opens_while_another_connection_writes() {
+        let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("{e}"));
+        let path = dir.path().join("t.db");
+        let mut config = crate::StoreConfig::new(&path);
+        config.busy_timeout = std::time::Duration::from_millis(50);
+        drop(crate::Store::open(config.clone()).unwrap_or_else(|e| panic!("{e}")));
+        let other = Connection::open(&path).unwrap_or_else(|e| panic!("{e}"));
+        other
+            .execute_batch("BEGIN IMMEDIATE")
+            .unwrap_or_else(|e| panic!("{e}"));
+        let opened = crate::Store::open(config);
+        assert!(opened.is_ok(), "{:?}", opened.err());
+        drop(opened);
+        other
+            .execute_batch("ROLLBACK")
+            .unwrap_or_else(|e| panic!("{e}"));
     }
 
     /// A database written by an older engine (here: schema v1) is upgraded

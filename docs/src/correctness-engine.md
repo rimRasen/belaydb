@@ -133,4 +133,6 @@ were noticed at once, three of them only because a test never ended; those tests
 now fail instead. One needed a new test: a wait that its code gave up stayed behind
 for the next round. One changed nothing, because a second check covers it. The bug
 that matters most, a switch in two transactions, was caught only by killing
-processes.
+processes. The first nightly run found a wrong prediction in the simulator itself, for a
+worker that asks for a step while its run is already in a later round: the engine
+refuses, and now the simulator demands it.

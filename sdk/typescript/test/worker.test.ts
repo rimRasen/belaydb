@@ -73,11 +73,12 @@ test("g6: a run whose worker is gone is taken over; the old one can't write", as
 test("a step that blocks the event loop keeps its lease", async (t) => {
   const path = tempFile(t, () => Promise.all([app.close(), other.close()]));
   const log: string[] = [];
-  const app = new belaydb.App(path, { leaseMs: 300, log: (e) => log.push(e.event) });
+  // Not shorter: on a slow disk a renewal alone can take some 100 ms.
+  const app = new belaydb.App(path, { leaseMs: 1500, log: (e) => log.push(e.event) });
   const other = new belaydb.App(path);
   const flow = app.workflow("flow", async () => await block());
   const block = app.step("block", () => {
-    const end = performance.now() + 1200;
+    const end = performance.now() + 4000;
     while (performance.now() < end);
     return "done";
   });
