@@ -8,7 +8,6 @@ What to do next. Finished work moves to `progress/` (M0 to M5 and the 2026-12-21
 
 ## Next (in order)
 The owner said on 2026-12-22: keep working through the milestones, and fix any bug on the way. Releases need their word.
-0. **Merge the branch `intel-mac-builds` (D210)** once its release rehearsal, [run 51461550357](https://github.com/rimRasen/belaydb/actions/runs/51461550357), is green on the Apple-chip Macs. Restart dropped jobs with `gh run rerun 51461550357 --failed`. After the merge, check the wheel job of "Python SDK" on `main`: the rehearsal does not run that workflow. Then delete the branch and this line.
 1. **Launch posts** (PLAN §12): drafts are in `drafts/` (ignored by Git, only on this machine). The owner posts them, after using belaydb for a while with `job_watcher.py`.
 2. On this machine TypeScript 7 fails under a path over 260 characters: copy `sdk/typescript` to a short path.
 3. **M3 follow-ups:** torn-write faults; power cut during open.
