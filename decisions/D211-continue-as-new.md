@@ -21,3 +21,5 @@
 - **A return value** (`return ContinueAsNew(...)`): forgetting the `return`, or calling it in a helper, would silently end the workflow.
 - **Doing it automatically** after N steps: only the workflow knows what it still needs.
 - **Keeping the old history**: it would grow without end, which is the problem to solve. `belaydb show` prints the round.
+
+**D212. 0.3.0 is released with an upgrade test for every published version (2026-12-24, owner's word for the release).** Until now only a file of 0.1.0 was tested. `v0.2.0.sqlite3`, written by the package on PyPI with one process killed, covers what 0.2.0 added: messages, children, queues, transaction steps, waits in branches, and the idempotency key of a step that had failed. A run of 0.2.0 also goes on into fresh rounds. Each release adds such a file for the version before it. The nightly tests run on the release commit before the tag, because they have not seen its code yet. Rejected: making the old file by hand with SQL, which would only show what we believe 0.2.0 writes.

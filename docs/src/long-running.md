@@ -1,5 +1,7 @@
 # Workflows that run for months
 
+> New in 0.3.0.
+
 A run remembers every step it has finished. When a worker resumes the run, your
 function starts again from its first line, and each finished step gives back its
 saved result instead of running. With ten steps you never notice. A workflow that

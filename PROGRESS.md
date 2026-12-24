@@ -4,7 +4,7 @@ What to do next. Finished work moves to `progress/` (M0 to M5 and the 2026-12-21
 
 ## State
 - **0.2.0 is published** (2026-12-23, tag `v0.2.0`, commit `135824b`): PyPI (7 wheels, sdist), crates.io (3 crates), GitHub release. 0.1.0 came out on 2026-12-21. npm has nothing yet.
-- M0 to M12 are built, and transactional steps (G5). On `main` but not released: changing code (`patched`), schedules, `belaydb backup`, the correctness report, the agent and job watcher examples, `continue_as_new` (schema v10 to v12). They would be 0.3.0. Every check on `9220d80` is green, macOS and `cargo deny` included, and so is the first nightly run with G15 and G16.
+- **0.3.0 is being released** (owner's word, 2026-12-24): M12 and `continue_as_new` (schema v10 to v12). Order: green checks, dry run and nightly on the release commit, then tag `v0.3.0` on it, the owner's approval on GitHub, install check. Upgrades are tested from files that 0.1.0 and 0.2.0 wrote (`test_upgrade.py`, `test_upgrade_v0_2_0.py`).
 
 ## Next (in order)
 The owner said on 2026-12-22: keep working through the milestones, and fix any bug on the way. Releases need their word.

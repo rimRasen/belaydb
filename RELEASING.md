@@ -114,8 +114,9 @@ Until this is done, a release leaves npm out; everything else works as before. T
 ## Every release
 
 1. On `main`, set the new version in the root `Cargo.toml`: `version` under `[workspace.package]`, and the `version` of each `belaydb` crate under `[workspace.dependencies]`. Run `cargo check --workspace`, which updates `Cargo.lock`. The Python package takes its version from there. For the TypeScript package run `npm version 0.2.0 --no-git-tag-version` in `sdk/typescript`; a dry run fails if the two differ.
+   Also add an upgrade test with a file that the *previous* published version wrote, like `sdk/python/tests/test_upgrade_v0_2_0.py`.
 2. Add a section `## [0.2.0] - 2027-01-31` to `CHANGELOG.md`. It becomes the text of the GitHub release. Commit, push, and wait until all checks on that commit are green.
-3. **Dry run:** Actions → Release → Run workflow, on `main`. It does everything except publishing. Continue only if every job is green (the publishing jobs show as skipped).
+3. **Dry run:** Actions → Release → Run workflow, on `main`. It does everything except publishing. Continue only if every job is green (the publishing jobs show as skipped). Also start Actions → Nightly → Run workflow, if the nightly tests have not run on this code yet.
 4. Tag that commit and push the tag:
 
    ```sh

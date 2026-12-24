@@ -25,7 +25,7 @@ The entries are in `decisions/`. File names start with the range of D-numbers th
 | [`D187-retention-and-telemetry.md`](decisions/D187-retention-and-telemetry.md) | D187 to D196: deleting finished runs, telemetry (M10), the agent example (M11) |
 | [`D197-versioning-and-cron.md`](decisions/D197-versioning-and-cron.md) | D197 to D205: changing workflow code while runs are unfinished, schedules, backup guide, correctness report (M12) |
 | [`D206-backup-command.md`](decisions/D206-backup-command.md) | D206 to D210: `belaydb backup`, a race while parking (Python), the job watcher, builds for Apple chips on Intel Macs |
-| [`D211-continue-as-new.md`](decisions/D211-continue-as-new.md) | D211 onward: going on in a fresh run (`continue_as_new`, G17) |
+| [`D211-continue-as-new.md`](decisions/D211-continue-as-new.md) | D211 onward: going on in a fresh run (`continue_as_new`, G17); release 0.3.0 and upgrade tests |
 
 Full logs of the parallel agents, with their own numbering:
 

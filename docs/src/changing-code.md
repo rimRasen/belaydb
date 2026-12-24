@@ -1,6 +1,6 @@
 # Changing workflow code
 
-*Not released yet: planned for 0.3.*
+> New in 0.3.0.
 
 You deploy a new version of a workflow while some of its runs are unfinished.
 What happens to them?

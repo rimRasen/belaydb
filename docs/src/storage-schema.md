@@ -132,4 +132,5 @@ deadlines from a separate `timers` table to `workflows.wake_at_ms`, added
 `recoveries`, and replaced one general index by the three above; v5 added
 `steps.fingerprint`; v6 added `messages`, `waits` and `waiting`; v7 children;
 v8 queues; v9 the three indexes for deleting runs; v10 `belaydb_patches` and
-`belaydb_reached`; v11 `belaydb_schedules`. 0.1.0 has v5, 0.2.0 has v9.
+`belaydb_reached`; v11 `belaydb_schedules`; v12
+`round` and the first input. 0.1.0 has v5, 0.2.0 has v9, 0.3.0 has v12.

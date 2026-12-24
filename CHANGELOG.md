@@ -4,16 +4,16 @@ All notable changes, by release. Versions follow [Semantic Versioning](https://s
 
 **Database files.** A newer version upgrades a database when the application opens it; an older version refuses a newer file. This holds from 0.1.0 on.
 
-## Unreleased
+## [0.3.0] - 2026-12-24
 
-- Changing workflow code while runs are unfinished: `if belaydb.patched("name"):` (Python; `patched_async` in async workflows) and `await patched("name")` (TypeScript). Runs that were already past that point keep the old code, all others take the new. `belaydb show` lists the changes that a run took. See `docs/src/changing-code.md`.
-- Schedules: `app.schedule("weekly", "0 8 * * MON", workflow, timezone="Europe/Berlin")` starts a workflow by the calendar, one run per planned time with any number of workers. Also `app.unschedule`, `app.schedules`, and the commands `belaydb schedules` and `unschedule`. See `docs/src/schedules.md`.
+- Changing workflow code while runs are unfinished: `if belaydb.patched("name"):` (Python; `patched_async` in async workflows) and `await patched("name")` (TypeScript). Runs that were already past that point keep the old code, all others take the new. `belaydb show` lists the changes that a run took. See [Changing workflow code](https://github.com/rimRasen/belaydb/blob/v0.3.0/docs/src/changing-code.md).
+- Schedules: `app.schedule("weekly", "0 8 * * MON", workflow, timezone="Europe/Berlin")` starts a workflow by the calendar, one run per planned time with any number of workers. Also `app.unschedule`, `app.schedules`, and the commands `belaydb schedules` and `unschedule`. See [Schedules](https://github.com/rimRasen/belaydb/blob/v0.3.0/docs/src/schedules.md).
 - Example `job_watcher.py`: watches the GitHub jobs of a commit for days, and restarts those that never got a machine. It also tells you when a run waits for your approval. The Python guide explains how to wait for something outside.
-- `belaydb backup app.db copy.db` saves a complete, checked copy while workers run. The guide `docs/src/backup.md` also covers restoring, and Litestream with measured results.
-- Workflows that run for months: `belaydb.continue_as_new(...)` (Python) and `await continueAsNew(...)` (TypeScript) go on in a fresh round, as the same run but with new arguments and an empty history. See the guide `docs/src/long-running.md`.
+- `belaydb backup app.db copy.db` saves a complete, checked copy while workers run. The [backup guide](https://github.com/rimRasen/belaydb/blob/v0.3.0/docs/src/backup.md) also covers restoring, and Litestream with measured results.
+- Workflows that run for months: `belaydb.continue_as_new(...)` (Python) and `await continueAsNew(...)` (TypeScript) go on in a fresh round, as the same run but with new arguments and an empty history. See [Workflows that run for months](https://github.com/rimRasen/belaydb/blob/v0.3.0/docs/src/long-running.md).
 - Rust crates: `lookup_step`, `find_step` and `recorded_from` take a lease or an ID (`RunRef`), `step_idempotency_key` also takes the round, `Lease` and `WorkflowInfo` have a `round`.
-- The database format is now version 12. 0.2.0 can't open the file afterwards.
 - Example: an AI agent that survives being killed, `sdk/python/examples/durable_agent.py`.
+- **When you upgrade:** stop every process that uses the database first, and make a copy of the file. It is upgraded (to format 12) when the new version opens it, and 0.2.0 can't read it afterwards. Runs of 0.1.0 and 0.2.0 continue where they were.
 
 ## [0.2.0] - 2026-12-22
 
@@ -45,5 +45,6 @@ First release.
 - `belaydb` command line: `list`, `show`, `stats`, `cancel`, `retry`.
 - Rust crates `belaydb-core` (the engine), `belaydb-storage`, and `belaydb` (the command line).
 
+[0.3.0]: https://github.com/rimRasen/belaydb/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/rimRasen/belaydb/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/rimRasen/belaydb/releases/tag/v0.1.0

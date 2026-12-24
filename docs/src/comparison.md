@@ -4,9 +4,8 @@ Facts about other projects were checked on **2026-12-21** against their own
 docs and repositories, linked below. There are no performance numbers here.
 
 **Read this first.** belaydb is new and unproven in production. It runs on one
-machine only, and [cron](schedules.md) comes only with 0.3. Its
-[TypeScript SDK](typescript.md) is built, but not on npm yet. If you need any of
-those today, pick another engine from this page.
+machine only. Its [TypeScript SDK](typescript.md) is built, but not on npm yet. If
+you need any of those today, pick another engine from this page.
 
 ## At a glance
 

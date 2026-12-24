@@ -45,7 +45,7 @@ If the vocabulary above is new to you, read [Concepts](concepts.md) first.
 | M9 TypeScript SDK | Built, not on npm yet |
 | M10 Deleting old runs, traces and metrics | Done, in 0.2.0 |
 | M11 v0.2 release | Done: 0.2.0 published on 2026-12-23 |
-| M12 Changing code, schedules, backups | Built, not released |
+| M12 Changing code, schedules, backups, long-running workflows | Done, in 0.3.0 |
 
 See the [Roadmap](roadmap.md) for what comes next.
 
@@ -69,5 +69,4 @@ This engine is the wrong choice if:
   [transaction steps](transactions.md).
 - **You want a hosted service or a web dashboard.** Neither is planned before
   v1.0. There is a [command line](cli.md) instead.
-- **You need cron schedules today.** They are built, but come only with 0.3.
 - **You need something proven in production.** It is well tested, but young.

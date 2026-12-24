@@ -1,6 +1,6 @@
 {
   "name": "belaydb",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Durable execution on a single SQLite file: workflows that survive crashes, without a server.",
   "license": "MIT OR Apache-2.0",
   "repository": {

@@ -100,7 +100,7 @@ the engine detects it (a divergence) and fails the run instead of returning
 the wrong result. The same happens if the workflow returns without calling
 steps that its history has. Renaming or removing a step therefore breaks runs
 that already recorded it; put the old code back and call `handle.retry()` to
-continue them. From 0.3 on, `belaydb.patched` avoids this: see
+continue them. `belaydb.patched` (new in 0.3.0) avoids this: see
 [Changing workflow code](changing-code.md).
 
 The arguments must match too. The engine keeps a fingerprint (hash) of them, so
@@ -261,8 +261,8 @@ def wait_for_build(build: str) -> str:
     return state
 ```
 
-If a workflow really has to loop for months, `belaydb.continue_as_new` (from 0.3
-on) starts it over with an empty history: see
+If a workflow really has to loop for months, `belaydb.continue_as_new` (new in
+0.3.0) starts it over with an empty history: see
 [Workflows that run for months](long-running.md).
 
 Only a counter is saved meanwhile, and the run uses no worker between two attempts.
@@ -352,7 +352,6 @@ Every public error derives from `belaydb.BelayError`: `StorageError`,
 
 ## Current limitations
 
-- No cron schedules before 0.3 (see [Schedules](schedules.md)).
 - No custom serializers: arguments and results are JSON.
 - Calling one workflow function directly from another runs it inline as plain
   code; it is not a child workflow (`belaydb.start_child` starts one).

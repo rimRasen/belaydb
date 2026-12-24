@@ -1,6 +1,6 @@
 # Starting workflows on a schedule
 
-*Not released yet: planned for 0.3.*
+> New in 0.3.0.
 
 A schedule starts a workflow by the calendar, such as every Monday at 8:00:
 
