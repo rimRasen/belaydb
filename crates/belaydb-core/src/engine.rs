@@ -195,7 +195,7 @@ struct Tries {
     /// Failures in a row: those since the last "not yet", if any. They count
     /// against the retry policy.
     failures: u32,
-    /// All executions up to the last "not yet", failed ones included (D214).
+    /// All executions up to the last "not yet", failed ones included (D217).
     before: u32,
 }
 

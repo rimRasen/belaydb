@@ -1,7 +1,7 @@
 # belaydb Python API: A step that says "not yet"
 
 Part of the contract in [`API.md`](../API.md); section numbers are global. Why it
-is so: D214.
+is so: D217.
 
 ## 21. A step that says "not yet"
 

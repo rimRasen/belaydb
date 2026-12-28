@@ -325,7 +325,7 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE workflows ADD COLUMN first_input BLOB;
     ALTER TABLE workflows ADD COLUMN first_input_encoding TEXT;
     "#,
-    // v13: steps that said "not yet" (G18, DECISIONS D214). Such a step waits
+    // v13: steps that said "not yet" (G18, DECISIONS D217). Such a step waits
     // for a time, like a sleep. `attempts` counts its executions so far and
     // `since_ms` is its first "not yet"; both are NULL for all other waits.
     r#"
@@ -546,7 +546,7 @@ mod tests {
     }
 
     /// v12 -> v13: what waited goes on waiting, and none of it is a step that
-    /// said "not yet" (D214).
+    /// said "not yet" (D217).
     #[test]
     #[allow(clippy::unwrap_used)]
     fn upgrades_v12_with_waits_that_are_no_not_yet() {

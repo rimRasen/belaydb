@@ -2,7 +2,7 @@
 
 Index: [`DECISIONS.md`](../DECISIONS.md).
 
-**D214. `NotYet`: a step can ask to be called again later, without failing (2026-12-28, for the release after 0.3.0).** Whoever waits for something outside had two ways, and both are wrong. A loop of `look` and `sleep` saves two steps per look and reads them all again on each resume. A step that raises "still running" and is retried (D208, `job_watcher.py`) keeps the history short, but every look counts as a failure: it fills the log and the traces with errors, uses up the retries that a real failure needs, and grows its delay. Now the step says it:
+**D217. `NotYet`: a step can ask to be called again later, without failing (2026-12-28, for the release after 0.3.0).** Whoever waits for something outside had two ways, and both are wrong. A loop of `look` and `sleep` saves two steps per look and reads them all again on each resume. A step that raises "still running" and is retried (D208, `job_watcher.py`) keeps the history short, but every look counts as a failure: it fills the log and the traces with errors, uses up the retries that a real failure needs, and grows its delay. Now the step says it:
 
 ```python
 raise belaydb.NotYet(60, timeout=3 * 24 * 3600)      # look again in a minute, for three days at most

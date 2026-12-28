@@ -1,4 +1,4 @@
-//! Steps that say "not yet, call me again later" (G18, DECISIONS D214).
+//! Steps that say "not yet, call me again later" (G18, DECISIONS D217).
 //!
 //! That is no failure: it uses up no retries and records no error. The step
 //! gets a row in `waits` whose deadline is the time of its next execution, so

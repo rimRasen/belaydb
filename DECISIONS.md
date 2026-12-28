@@ -26,7 +26,7 @@ The entries are in `decisions/`. File names start with the range of D-numbers th
 | [`D197-versioning-and-cron.md`](decisions/D197-versioning-and-cron.md) | D197 to D205: changing workflow code while runs are unfinished, schedules, backup guide, correctness report (M12) |
 | [`D206-backup-command.md`](decisions/D206-backup-command.md) | D206 to D210: `belaydb backup`, a race while parking (Python), the job watcher, builds for Apple chips on Intel Macs |
 | [`D211-continue-as-new.md`](decisions/D211-continue-as-new.md) | D211 to D213: going on in a fresh run (`continue_as_new`, G17); release 0.3.0 and upgrade tests; opening only reads |
-| [`D214-not-yet.md`](decisions/D214-not-yet.md) | D214 onward: a step that says "not yet" (`NotYet`, G18) |
+| [`D217-not-yet.md`](decisions/D217-not-yet.md) | D217 onward: a step that says "not yet" (`NotYet`, G18) |
 
 Full logs of the parallel agents, with their own numbering:
 
