@@ -4,6 +4,13 @@ All notable changes, by release. Versions follow [Semantic Versioning](https://s
 
 **Database files.** A newer version upgrades a database when the application opens it; an older version refuses a newer file. This holds from 0.1.0 on.
 
+## Unreleased
+
+- A step can say "not yet": `raise belaydb.NotYet(60, timeout=3 * 24 * 3600)` (Python) or `throw new NotYet(60_000, { timeoutMs })` (TypeScript) executes it again later, without a failure, a used-up retry or an entry in the history. See [Waiting for something outside](https://github.com/rimRasen/belaydb/blob/main/docs/src/python.md#waiting-for-something-outside).
+- `job_watcher.py` uses it, so it needs this version.
+- Rust crates: `Engine::postpone_step` and `postponed_until`; `WaitingStep` has `not_yet`.
+- **When you upgrade:** the database gets format 13, which 0.3.0 can't read.
+
 ## [0.3.0] - 2026-12-24
 
 - Changing workflow code while runs are unfinished: `if belaydb.patched("name"):` (Python; `patched_async` in async workflows) and `await patched("name")` (TypeScript). Runs that were already past that point keep the old code, all others take the new. `belaydb show` lists the changes that a run took. See [Changing workflow code](https://github.com/rimRasen/belaydb/blob/v0.3.0/docs/src/changing-code.md).

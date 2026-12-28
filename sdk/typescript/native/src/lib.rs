@@ -19,9 +19,9 @@ use std::time::Duration;
 
 use belaydb_core::{
     ChildStart, Clock, Engine as CoreEngine, EngineConfig, EngineError, EngineResult, FailOutcome,
-    ManualClock as CoreClock, Outcome, ParkOutcome, Payload, PruneFilter, QueueLimits, RateLimit,
-    RetryPolicy, Schedule, SendOutcome, SplitMix64, StartOutcome, StepCall, StepPos,
-    StepTransaction, SystemClock, WaitOutcome, WorkerId, WorkflowId, WorkflowStatus,
+    ManualClock as CoreClock, Outcome, ParkOutcome, Payload, PostponeOutcome, PruneFilter,
+    QueueLimits, RateLimit, RetryPolicy, Schedule, SendOutcome, SplitMix64, StartOutcome, StepCall,
+    StepPos, StepTransaction, SystemClock, WaitOutcome, WorkerId, WorkflowId, WorkflowStatus,
     step_idempotency_key,
 };
 use belaydb_storage::rusqlite::types::Value;
@@ -166,6 +166,16 @@ pub struct StepFailure {
     pub retry: bool,
     pub failures: u32,
     pub wake_at_ms: Option<f64>,
+}
+
+/// What became of a step that says "not yet".
+#[napi(object, object_from_js = false)]
+pub struct Postponed {
+    /// When it is executed again, in ms. Not set if its time is over: then the
+    /// error is its outcome.
+    pub until_ms: Option<f64>,
+    /// Its executions, if its time is over.
+    pub attempts: Option<u32>,
 }
 
 #[napi(object, object_from_js = false)]
@@ -731,6 +741,51 @@ impl Engine {
                     wake_at_ms: None,
                 },
             })
+        })
+    }
+
+    /// The step says "not yet" (G18). The lease is kept. `error` becomes its
+    /// outcome if it has been saying so for longer than `timeout_ms`.
+    #[napi(ts_return_type = "Promise<Postponed>")]
+    pub fn postpone_step<'e>(
+        &self,
+        env: &'e Env,
+        lease: &Lease,
+        step: StepRef,
+        delay_ms: f64,
+        error: String,
+        timeout_ms: Option<f64>,
+    ) -> Result<Object<'e>> {
+        let (lease, at, error) = (lease.kept.lease.clone(), step.pos()?, json(error)?);
+        self.call(env, move |engine| {
+            let limit = timeout_ms.map(|t| (ms(t), error));
+            let out = engine.postpone_step(&lease, at, step.call(), ms(delay_ms), limit)?;
+            Ok(match out {
+                PostponeOutcome::Postponed { until_ms } => Postponed {
+                    until_ms: Some(until_ms as f64),
+                    attempts: None,
+                },
+                PostponeOutcome::TimedOut { attempts } => Postponed {
+                    until_ms: None,
+                    attempts: Some(attempts),
+                },
+            })
+        })
+    }
+
+    /// Until when a step that said "not yet" must not be executed (ms), or
+    /// null if it may be now.
+    #[napi(ts_return_type = "Promise<number | null>")]
+    pub fn postponed_until<'e>(
+        &self,
+        env: &'e Env,
+        lease: &Lease,
+        step: StepRef,
+    ) -> Result<Object<'e>> {
+        let (lease, at) = (lease.kept.lease.clone(), step.pos()?);
+        self.call(env, move |engine| {
+            let until = engine.postponed_until(&lease, at)?;
+            Ok(until.map(|t| t as f64))
         })
     }
 

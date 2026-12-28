@@ -21,7 +21,7 @@ file cannot both run it: the second waits, then sees the new version and does
 nothing. A file written by a newer engine is refused (`SchemaTooNew`), never
 "downgraded". Released migrations are never edited; changes are appended.
 
-**Current schema, v12** (all tables `STRICT`, so SQLite enforces column types):
+**Current schema, v13** (all tables `STRICT`, so SQLite enforces column types):
 
 `workflows`: one row per run.
 
@@ -102,7 +102,10 @@ without its content, so that the key is still recognised.
 
 `waits` (schema v6): one row per step that waits. `topic` or `target_id` (v7)
 says for what; a row with neither is a sleep in a parallel branch. `deadline_ms` is fixed by the first call, so a replay doesn't
-start the timeout again. The row goes when the step is finished.
+start the timeout again. The row goes when the step is finished. A step that said
+"not yet" (G18, v13) has a row, too: `deadline_ms` is when it may be executed
+again, `attempts` counts its executions and `since_ms` is its first "not yet".
+Both are null for all other waits.
 
 `queues` (schema v8): `name`, `max_running`, `rate_limit` and `rate_period_ms`;
 an empty limit means none. Runs in a queue have five partial indexes of their
@@ -133,4 +136,5 @@ deadlines from a separate `timers` table to `workflows.wake_at_ms`, added
 `steps.fingerprint`; v6 added `messages`, `waits` and `waiting`; v7 children;
 v8 queues; v9 the three indexes for deleting runs; v10 `belaydb_patches` and
 `belaydb_reached`; v11 `belaydb_schedules`; v12
-`round` and the first input. 0.1.0 has v5, 0.2.0 has v9, 0.3.0 has v12.
+`round` and the first input. 0.1.0 has v5, 0.2.0 has v9, 0.3.0 has v12. v13 added `waits.attempts` and
+`waits.since_ms` (not released yet).

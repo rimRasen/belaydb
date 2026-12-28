@@ -73,7 +73,7 @@ Set up OpenTelemetry before you create the App.
 | Span | One for each | How it can end (`belaydb.outcome`) |
 |---|---|---|
 | `run <workflow>` | execution of a run by a worker | `completed`, `failed`, `suspended` (it waits, and will go on later), `continued` (it goes on in a [fresh round](long-running.md)), `abandoned` (another worker has it, it was cancelled, or the worker stops) |
-| `step <name>` | execution of a step | `ok`, `error`, `interrupted` (the run was stopped meanwhile) |
+| `step <name>` | execution of a step | `ok`, `not_yet` (it asked to be [executed again later](python.md#waiting-for-something-outside); no error), `error`, `interrupted` (the run was stopped meanwhile) |
 
 - Spans that your own code or a library makes inside a step appear below the
   step's span.

@@ -38,7 +38,7 @@ await app.runWorker();
 - **Values** (arguments of runs, results, messages): null, booleans, finite numbers, strings, arrays, plain objects. Anything else throws a `TypeError` that names the place. `undefined` becomes null; as a property it is left out. The value that code gets is always the one read back from JSON.
 - A result that can't be stored throws the `TypeError` into the workflow; nothing is recorded, although the step ran.
 - Step options: `retry` (`maxAttempts` 3, `initialBackoffMs` 1000, doubling up to `maxBackoffMs` 60000; without `retry` one try), `timeoutMs`, `checkArgs` (true).
-- A step that fails for good throws a `StepError` with `stepName`, `errorType`, `errorMessage`, `attempts`. Between tries the run is suspended.
+- A step that fails for good throws a `StepError` with `stepName`, `errorType`, `errorMessage`, `attempts`. Between tries the run is suspended. `attempts` counts all executions.
 - `timeoutMs` fails the try with a `TimeoutError` and aborts `abortSignal()`. JavaScript can't stop a function: one that ignores the signal goes on, and its effects still happen.
 - With `checkArgs`, a recorded result is refused if the arguments differ (G10). Plain data, dates and byte arrays count by value, other objects by class name.
 - `idempotencyKey()` in a step: the same key for every try of this step of this run (G4). Steps run at least once.
@@ -120,3 +120,7 @@ With the App option `telemetry`, the module `@opentelemetry/api` of the applicat
 ## 17. Going on in a fresh round
 
 `await continueAsNew(...args)` ends this round of the run and calls the workflow again from its beginning, as the same run but with these arguments and an empty history (G17). The rules are those of section 20 of the [Python contract](../python/api/s20-continue-as-new.md), with these differences: the promise never settles, so `finally` blocks don't run either; and it throws `BelayError` while any operation of the workflow is unfinished, also a step that was called without `await`. The number and types of the arguments are not checked.
+
+## 18. A step that says "not yet"
+
+`throw new NotYet(afterMs, { timeoutMs? })` in a step: it has nothing to return yet and is executed again after `afterMs`. That is no failure: it uses up no retries, and `maxAttempts` counts the failures since the last one. After `timeoutMs`, counted from the first "not yet", the step fails with a `StepError` whose `errorType` is `WaitTimeoutError`. The rules are those of section 21 of the [Python contract](../python/api/s21-not-yet.md) (G18). Other branches go on meanwhile, as beside a sleep. Log event: `step_not_yet` (debug). If the workflow's function returns while a step that nobody awaits is waiting, the run ends without it. Wrong numbers throw `RangeError`, other types `TypeError`.

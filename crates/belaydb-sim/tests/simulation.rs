@@ -64,16 +64,16 @@ fn same_seed_same_trace() {
 /// that the in-memory reference predicts, no run gets stuck, and no message
 /// is lost or taken twice.
 #[test]
-fn g6_g8_g9_g12_g13_g14_g17_match_the_reference() {
+fn g6_g8_g9_g12_g13_g14_g17_g18_match_the_reference() {
     let mut totals = std::collections::BTreeMap::new();
-    let mut seeds = seeds();
+    let mut reports: Vec<_> = seeds().into_iter().map(flows::run).collect();
     if env_u64("SIM_SEED").is_none() {
         // Found by the nightly run of 2026-12-24: a worker still in an earlier
         // round looks up a step. The usual seeds never get there.
-        seeds.extend([24_000_026, 25_000_040]);
+        reports.extend([24_000_026, 25_000_040].map(flows::run_without_looks));
     }
-    for seed in seeds {
-        let report = flows::run(seed).unwrap_or_else(|v| panic!("{v}"));
+    for report in reports {
+        let report = report.unwrap_or_else(|v| panic!("{v}"));
         for (name, n) in report.counters() {
             *totals.entry(name).or_insert(0) += n;
         }

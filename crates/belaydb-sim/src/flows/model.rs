@@ -1,12 +1,12 @@
-//! The reference: G6, G8, G9, G12 and G13 as the simplest in-memory code. It
+//! The reference: G6, G8, G9, G12, G13 and G18 as the simplest in-memory code. It
 //! predicts the result of every engine call of the simulation exactly.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use belaydb_core::{
-    CANCELLED_ENCODING, CHILD_ENCODING, NOT_FOUND_ENCODING, Outcome, ParkOutcome, Payload,
-    QueueLimits, SEND_ENCODING, SLEEP_ENCODING, StepPos, TIMEOUT_ENCODING, UNDELIVERABLE_ENCODING,
-    WaitOutcome, WorkflowStatus,
+    CANCELLED_ENCODING, CHILD_ENCODING, FailOutcome, NOT_FOUND_ENCODING, Outcome, ParkOutcome,
+    Payload, PostponeOutcome, QueueLimits, SEND_ENCODING, SLEEP_ENCODING, StepPos,
+    TIMEOUT_ENCODING, UNDELIVERABLE_ENCODING, WaitOutcome, WorkflowStatus,
 };
 
 pub(super) fn text(encoding: &str, body: &str) -> Payload {
@@ -20,6 +20,17 @@ pub(super) enum Want {
     Run(String),
     /// Only the deadline: a sleep.
     Time,
+    /// A step that looks, and may say "not yet".
+    Look,
+}
+
+/// The executions of an unfinished step that looks.
+#[derive(Debug, Default)]
+struct Look {
+    attempts: u32,
+    /// Since its last "not yet".
+    failures: u32,
+    since: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +62,7 @@ pub(super) struct Run {
     keys: BTreeSet<String>,
     pub steps: BTreeMap<StepPos, Outcome>,
     waits: BTreeMap<StepPos, (Want, Option<u64>)>,
+    looks: BTreeMap<StepPos, Look>,
 }
 
 impl Run {
@@ -60,6 +72,7 @@ impl Run {
 
     fn record(&mut self, pos: &StepPos, outcome: Outcome) {
         self.waits.remove(pos);
+        self.looks.remove(pos);
         self.steps.insert(pos.clone(), outcome);
     }
 
@@ -106,6 +119,7 @@ impl Model {
             keys: BTreeSet::new(),
             steps: BTreeMap::new(),
             waits: BTreeMap::new(),
+            looks: BTreeMap::new(),
         };
         self.runs.insert(id.to_owned(), run);
     }
@@ -302,7 +316,7 @@ impl Model {
                 }
                 Some(run) => run.output.clone(),
             },
-            Want::Time => None,
+            Want::Time | Want::Look => None,
         }
     }
 
@@ -339,6 +353,73 @@ impl Model {
         WaitOutcome::Done(outcome)
     }
 
+    /// G18: until when the step must not be executed again.
+    pub fn postponed_until(&self, id: &str, pos: &StepPos, now: u64) -> Option<u64> {
+        let (_, until) = self.runs[id].waits.get(pos)?;
+        until.filter(|t| *t > now)
+    }
+
+    /// The step was executed and says "not yet".
+    pub fn postpone(
+        &mut self,
+        id: &str,
+        pos: &StepPos,
+        delay: u64,
+        limit: Option<(u64, Outcome)>,
+        now: u64,
+    ) -> PostponeOutcome {
+        let run = self.run(id);
+        let look = run.looks.entry(pos.clone()).or_default();
+        look.attempts += 1;
+        look.failures = 0;
+        let attempts = look.attempts;
+        let since = *look.since.get_or_insert(now);
+        let mut until_ms = now + delay;
+        if let Some((time, error)) = limit {
+            if since + time <= now {
+                run.record(pos, error);
+                return PostponeOutcome::TimedOut { attempts };
+            }
+            until_ms = until_ms.min(since + time);
+        }
+        run.waits.insert(pos.clone(), (Want::Look, Some(until_ms)));
+        PostponeOutcome::Postponed { until_ms }
+    }
+
+    /// The step was executed and failed; it is retried without a delay.
+    pub fn fail(
+        &mut self,
+        id: &str,
+        pos: &StepPos,
+        error: Outcome,
+        max_attempts: u32,
+        now: u64,
+    ) -> FailOutcome {
+        let run = self.run(id);
+        let look = run.looks.entry(pos.clone()).or_default();
+        look.attempts += 1;
+        look.failures += 1;
+        let (attempts, failures) = (look.attempts, look.failures);
+        if failures >= max_attempts {
+            run.record(pos, error);
+            return FailOutcome::GaveUp { attempts };
+        }
+        run.suspended = Suspended::Sleep(now);
+        run.lease = None;
+        FailOutcome::RetryScheduled {
+            failures,
+            wake_at_ms: now,
+        }
+    }
+
+    /// The step was executed and has its result. Returns its executions.
+    pub fn looked(&mut self, id: &str, pos: &StepPos, outcome: Outcome) -> u32 {
+        let run = self.run(id);
+        let attempts = run.looks.get(pos).map_or(0, |look| look.attempts);
+        run.record(pos, outcome);
+        attempts + 1
+    }
+
     pub fn park(&mut self, id: &str, steps: &[StepPos], now: u64) -> ParkOutcome {
         let waits: Vec<_> = steps
             .iter()
@@ -365,6 +446,7 @@ impl Model {
         run.lease = None;
         run.suspended = Suspended::No;
         run.waits.clear();
+        run.looks.clear();
         let ended = Want::Run(id.to_owned());
         for run in self.runs.values_mut() {
             if matches!(run.suspended, Suspended::Wait(_)) && run.waits_for(&ended) {
@@ -379,6 +461,7 @@ impl Model {
         run.round += 1;
         run.lease = None;
         run.waits.clear();
+        run.looks.clear();
         std::mem::take(&mut run.steps).into_values().collect()
     }
 

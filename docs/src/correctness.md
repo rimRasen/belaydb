@@ -1,8 +1,9 @@
 # Correctness report
 
-Version 1, numbers of 2026-12-23, for the code after 0.2.0 (database format 11).
+Version 1, numbers of 2026-12-23, for the code after 0.2.0 (database format 11). G18 was
+added later and isn't in those numbers.
 
-belaydb makes [17 promises](guarantees.md). This report says for each one how it
+belaydb makes [18 promises](guarantees.md). This report says for each one how it
 was tested, what the tests found, and what nobody has shown yet.
 
 **In short:** the current tests find no broken promise. That is not a proof. The
@@ -23,7 +24,7 @@ they exist.
 | G3 | A saved step never runs again | Kills and power cuts, as G1; the simulator: `g3_g6_g7_g8_g10_hold_across_seeds` | As G1 |
 | G4 | An unsaved step may run again, with the same key | Kills of Python workers: `test_g3_g4_g5_crash_recovery_real_processes` | That the service you call honours the key |
 | G5 | A transaction step and its result are saved together | Kills and power cuts, as G1; `g5_sql_and_checkpoint_commit_together` | Not in the simulators |
-| G6 | One owner at a time | Both simulators, with workers that keep a lost lease: `g6_g8_g9_g12_g13_g14_g17_match_the_reference` | Two real processes that fight for one run |
+| G6 | One owner at a time | Both simulators, with workers that keep a lost lease: `g6_g8_g9_g12_g13_g14_g17_g18_match_the_reference` | Two real processes that fight for one run |
 | G7 | One final state | The simulator, as G3; kills and power cuts, as G1 | |
 | G8 | Nobody wakes early | Both simulators; kills of sleeping runs: `test_g8_sleeps_survive_kills` | Power cuts during a sleep; how *late* a run wakes |
 | G9 | A message is taken once | Kills and power cuts, as G1; the second simulator, as G6 | |
@@ -35,6 +36,7 @@ they exist.
 | G15 | A run keeps its code | Random programs through two changes: `g15_random_runs_keep_their_code_through_two_changes` | One kill test only; power cuts |
 | G16 | One run per planned time | Random schedules against simple arithmetic: `g16_random_schedules_match_simple_arithmetic`; kills: `test_g16_killed_again_and_again` | Power cuts |
 | G17 | A new round starts once | Kills and power cuts, as G1; the second simulator, as G6; `g17_a_new_round_has_the_new_input_and_no_history` | |
+| G18 | "Not yet" is no failure, and no look comes early | The second simulator, as G6; kills: `test_g18_steps_that_say_not_yet_survive_kills` | Power cuts |
 
 "Not shown" doesn't mean that we expect a problem. Most of these calls are saved
 by the same code as G1, in one SQLite transaction. But that is an argument, not a
@@ -114,7 +116,7 @@ Python part above it.
 - [The engine](correctness-engine.md): simulators, reference models, changed code, schedules
 - [The Python SDK](correctness-sdks.md)
 
-The TypeScript SDK uses the same engine. It has 52 tests of its own, among them one
+The TypeScript SDK uses the same engine. It has 66 tests of its own, among them one
 that kills workers (`crash.test.ts`), but has had fewer random tests than Python.
 
 ## Try to break it

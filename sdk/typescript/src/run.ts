@@ -419,13 +419,20 @@ export class Operation {
     isSleep = false,
   ): Promise<Recorded> {
     const run = this.#run;
+    return this.until(step, isSleep, async () =>
+      (await run.call((engine) => engine.lookupStep(run.lease, step))) ??
+      (await run.call((engine) => ask(engine, run.lease))),
+    );
+  }
+
+  /** The same for any question, whose answer is null as long as the step at `at`
+   * has to wait. `onlyTime`: it waits for nothing else, as a sleep. */
+  async until<T>(at: Position, onlyTime: boolean, ask: () => Promise<T | null>): Promise<T> {
     let pause = FIRST_PAUSE_MS;
     for (;;) {
-      const found =
-        (await run.call((engine) => engine.lookupStep(run.lease, step))) ??
-        (await run.call((engine) => ask(engine, run.lease)));
-      if (found) return found;
-      await run.waitFor(this, step, isSleep, pause);
+      const found = await ask();
+      if (found !== null) return found;
+      await this.#run.waitFor(this, at, onlyTime, pause);
       pause = Math.min(pause * 2, LONGEST_PAUSE_MS);
     }
   }

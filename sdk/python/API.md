@@ -31,3 +31,4 @@ Code and tests cite these as "API.md section N". Read only the file you need.
 | 18 Changing workflow code (`patched`) | [`api/s18-changing-code.md`](api/s18-changing-code.md) |
 | 19 Schedules (cron) | [`api/s19-schedules.md`](api/s19-schedules.md) |
 | 20 Going on in a fresh round (`continue_as_new`) | [`api/s20-continue-as-new.md`](api/s20-continue-as-new.md) |
+| 21 A step that says "not yet" (`NotYet`) | [`api/s21-not-yet.md`](api/s21-not-yet.md) |

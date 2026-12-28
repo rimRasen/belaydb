@@ -46,7 +46,8 @@ pub(super) fn wait_or_time_out(
     };
     let known: Option<(bool, Option<i64>)> = c
         .query_row(
-            "SELECT topic IS ?4 AND target_id IS ?5, deadline_ms FROM waits
+            // Not the row of a step that said "not yet": the code changed.
+            "SELECT topic IS ?4 AND target_id IS ?5 AND attempts IS NULL, deadline_ms FROM waits
              WHERE workflow_id = ?1 AND branch = ?2 AND idx = ?3",
             params![wf.as_str(), pos.branch(), pos.index(), topic, target],
             |r| Ok((r.get(0)?, r.get(1)?)),
@@ -72,7 +73,7 @@ pub(super) fn wait_or_time_out(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (workflow_id, branch, idx)
              DO UPDATE SET topic = excluded.topic, target_id = excluded.target_id,
-                 deadline_ms = excluded.deadline_ms",
+                 deadline_ms = excluded.deadline_ms, attempts = NULL, since_ms = NULL",
             params![
                 wf.as_str(),
                 pos.branch(),
@@ -165,7 +166,7 @@ impl Engine {
                     (a, b) => a.or(b),
                 };
             }
-            // A run that only sleeps is not `waiting`: nothing but time wakes it.
+            // A run that only sleeps, or looks again later, is not `waiting`: nothing but time wakes it.
             c.execute(
                 "UPDATE workflows
                  SET waiting = ?4, wake_at_ms = ?1, recoveries = 0,

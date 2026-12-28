@@ -74,7 +74,7 @@ impl StepTransaction {
     /// step then shows it.
     ///
     /// A failed step has no checkpoint here: drop the transaction and call
-    /// [`Engine::fail_step`].
+    /// [`Engine::fail_step`] or [`Engine::postpone_step`].
     pub fn commit(self, result: Payload) -> EngineResult<()> {
         let Self {
             engine,
@@ -89,14 +89,14 @@ impl StepTransaction {
             let now = to_i64(clock.now_unix_ms());
             // Again, because the lease may have expired meanwhile (G6).
             check_lease(c, &lease, now)?;
-            let failures = ensure_slot_free(c, &lease.workflow_id, &pos, &call.name)?;
+            let tries = ensure_slot_free(c, &lease.workflow_id, &pos, &call.name)?;
             insert_checkpoint(
                 c,
                 &lease.workflow_id,
                 &pos,
                 &call,
                 &Outcome::Ok(result),
-                failures.saturating_add(1),
+                tries.this_one(),
                 now,
             )
         })

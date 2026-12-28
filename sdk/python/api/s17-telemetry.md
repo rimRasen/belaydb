@@ -19,7 +19,8 @@ providers are looked up when the App is created.
 
 - `belaydb.outcome` of a run: `completed`, `failed`, `suspended`,
   `continued` (section 20), `abandoned`. The
-  first two only once the end is stored. Of a step: `ok`, `error`, `interrupted`.
+  first two only once the end is stored. Of a step: `ok`, `not_yet`
+  (section 21; no error), `error`, `interrupted`.
   `ok` says that the function returned, not that its result is stored already.
 - `error.type` is the class name of the error, and only there if there is one; the
   span's status is then an error, without a description.

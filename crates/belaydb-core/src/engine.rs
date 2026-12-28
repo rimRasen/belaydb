@@ -18,7 +18,7 @@
 //!
 //! Waiting (M8, `engine/waits.rs`) differs in one point: a waiting run may
 //! be woken early, by whatever it waits for, in the transaction that stores
-//! that.
+//! that. A step that says "not yet" (`engine/not_yet.rs`) waits like a sleep.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -30,14 +30,15 @@ use crate::clock::Clock;
 use crate::error::{EngineError, EngineResult};
 use crate::rng::{RandomSource, SplitMix64};
 use crate::types::{
-    Claimed, FailOutcome, Lease, MAX_FINGERPRINT_LEN, MAX_ID_LEN, Outcome, ParkOutcome, Payload,
-    RetryPolicy, RetryingStep, RunDetails, RunFilter, RunRef, RunState, SendOutcome, SleepOutcome,
-    StartOutcome, StepCall, StepPos, StepRecord, WaitOutcome, WaitingStep, WorkerId, WorkflowId,
-    WorkflowInfo, WorkflowStatus,
+    Claimed, FailOutcome, Lease, MAX_FINGERPRINT_LEN, MAX_ID_LEN, NotYetSoFar, Outcome,
+    ParkOutcome, Payload, PostponeOutcome, RetryPolicy, RetryingStep, RunDetails, RunFilter,
+    RunRef, RunState, SendOutcome, SleepOutcome, StartOutcome, StepCall, StepPos, StepRecord,
+    WaitOutcome, WaitingStep, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus,
 };
 
 mod children;
 mod messages;
+mod not_yet;
 mod patches;
 mod prune;
 mod queues;
@@ -188,15 +189,32 @@ fn check_lease(c: &Connection, lease: &Lease, now: i64) -> EngineResult<()> {
     }
 }
 
+/// Executions of an unfinished step that reported something.
+#[derive(Debug, Clone, Copy, Default)]
+struct Tries {
+    /// Failures in a row: those since the last "not yet", if any. They count
+    /// against the retry policy.
+    failures: u32,
+    /// All executions up to the last "not yet", failed ones included (D217).
+    before: u32,
+}
+
+impl Tries {
+    /// The number of the execution that is reporting now, from 1.
+    fn this_one(self) -> u32 {
+        self.before.saturating_add(self.failures).saturating_add(1)
+    }
+}
+
 /// Check that nothing is recorded at `pos` yet, and return how many times
-/// this step has already failed. A finished step or a failure recorded
+/// this step was already tried. A finished step or a failure recorded
 /// under a different name is an error (G3, G10).
 fn ensure_slot_free(
     c: &Connection,
     wf: &WorkflowId,
     pos: &StepPos,
     name: &str,
-) -> EngineResult<u32> {
+) -> EngineResult<Tries> {
     let existing: Option<String> = c
         .query_row(
             "SELECT name FROM steps WHERE workflow_id = ?1 AND branch = ?2 AND idx = ?3",
@@ -219,18 +237,19 @@ fn ensure_slot_free(
             }
         });
     }
-    pending_failures(c, wf, pos, name)
+    unfinished_tries(c, wf, pos, name)
 }
 
-/// How many times the step at `pos` has failed while waiting for a retry. Its
-/// name is already part of the history, so another name is a divergence (G10).
-fn pending_failures(
+/// How many times the unfinished step at `pos` was tried. If it failed or
+/// waits, its name is already part of the history, so another name is a
+/// divergence (G10).
+fn unfinished_tries(
     c: &Connection,
     wf: &WorkflowId,
     pos: &StepPos,
     name: &str,
-) -> EngineResult<u32> {
-    check_waiting_name(c, wf, pos, name)?;
+) -> EngineResult<Tries> {
+    let before = check_waiting_name(c, wf, pos, name)?;
     let failed: Option<(String, i64)> = c
         .query_row(
             "SELECT name, failures FROM step_failures WHERE workflow_id = ?1 AND branch = ?2 AND idx = ?3",
@@ -239,40 +258,48 @@ fn pending_failures(
         )
         .optional()?;
     match failed {
-        None => Ok(0),
+        None => Ok(Tries {
+            failures: 0,
+            before,
+        }),
         Some((recorded, _)) if recorded != name => Err(EngineError::Divergence {
             workflow_id: wf.clone(),
             step: pos.clone(),
             recorded,
             called: name.to_owned(),
         }),
-        Some((_, failures)) => to_u32(failures, "failures"),
+        Some((_, failures)) => Ok(Tries {
+            failures: to_u32(failures, "failures")?,
+            before,
+        }),
     }
 }
 
 /// A step that waits is part of the history too, so another name at its
-/// position is a divergence (G10).
+/// position is a divergence (G10). Returns how many executions ended before
+/// or with its last "not yet"; 0 for steps that wait for anything else.
 fn check_waiting_name(
     c: &Connection,
     wf: &WorkflowId,
     pos: &StepPos,
     name: &str,
-) -> EngineResult<()> {
-    let waiting: Option<String> = c
+) -> EngineResult<u32> {
+    let waiting: Option<(String, Option<i64>)> = c
         .query_row(
-            "SELECT name FROM waits WHERE workflow_id = ?1 AND branch = ?2 AND idx = ?3",
+            "SELECT name, attempts FROM waits WHERE workflow_id = ?1 AND branch = ?2 AND idx = ?3",
             params![wf.as_str(), pos.branch(), pos.index()],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
     match waiting {
-        Some(recorded) if recorded != name => Err(EngineError::Divergence {
+        Some((recorded, _)) if recorded != name => Err(EngineError::Divergence {
             workflow_id: wf.clone(),
             step: pos.clone(),
             recorded,
             called: name.to_owned(),
         }),
-        _ => Ok(()),
+        Some((_, Some(attempts))) => to_u32(attempts, "attempts"),
+        _ => Ok(0),
     }
 }
 
@@ -759,7 +786,7 @@ impl Engine {
                 // Arguments are not compared here: nothing is recorded that
                 // could be returned for the wrong ones, and passing the right
                 // ones is how a failing step gets repaired.
-                None => pending_failures(c, workflow_id, &pos, call.name).map(|_| None),
+                None => unfinished_tries(c, workflow_id, &pos, call.name).map(|_| None),
             })
         })??;
         let Some(row) = row else {
@@ -835,14 +862,14 @@ impl Engine {
         self.store.write_with(move |c| {
             let now = to_i64(clock.now_unix_ms());
             check_lease(c, &lease, now)?;
-            let failures = ensure_slot_free(c, &lease.workflow_id, &pos, &call.name)?;
+            let tries = ensure_slot_free(c, &lease.workflow_id, &pos, &call.name)?;
             insert_checkpoint(
                 c,
                 &lease.workflow_id,
                 &pos,
                 &call,
                 &outcome,
-                failures.saturating_add(1),
+                tries.this_one(),
                 now,
             )
         })
@@ -905,7 +932,8 @@ impl Engine {
     /// budget. While attempts remain, the run is suspended until the backoff
     /// delay has passed and the lease is given back; the step then runs again
     /// on whichever worker claims the run. Once `policy.max_attempts`
-    /// executions have failed, the error becomes the step's recorded outcome
+    /// executions have failed in a row, with no [`Engine::postpone_step`] in
+    /// between, the error becomes the step's recorded outcome
     /// ([`Outcome::Err`]) and the workflow continues with it.
     pub fn fail_step<'a>(
         &self,
@@ -928,8 +956,8 @@ impl Engine {
         self.store.write_with(move |c| {
             let now = to_i64(clock.now_unix_ms());
             check_lease(c, &lease, now)?;
-            let failures =
-                ensure_slot_free(c, &lease.workflow_id, &pos, &call.name)?.saturating_add(1);
+            let tries = ensure_slot_free(c, &lease.workflow_id, &pos, &call.name)?;
+            let failures = tries.failures.saturating_add(1);
             if failures >= policy.max_attempts {
                 insert_checkpoint(
                     c,
@@ -937,10 +965,12 @@ impl Engine {
                     &pos,
                     &call,
                     &Outcome::Err(error),
-                    failures,
+                    tries.this_one(),
                     now,
                 )?;
-                return Ok(FailOutcome::GaveUp { attempts: failures });
+                return Ok(FailOutcome::GaveUp {
+                    attempts: tries.this_one(),
+                });
             }
             c.execute(
                 "INSERT INTO step_failures
@@ -1214,7 +1244,15 @@ impl Engine {
             Option<String>,
             i64,
         );
-        type WaitRow = (String, i64, String, Option<i64>, bool);
+        type WaitRow = (
+            String,
+            i64,
+            String,
+            Option<i64>,
+            bool,
+            Option<i64>,
+            Option<i64>,
+        );
         let now = to_i64(self.clock.now_unix_ms());
         // One read, so that the parts belong together even while a worker is
         // executing the run.
@@ -1246,11 +1284,25 @@ impl Engine {
                 .collect::<Result<Vec<FailureRow>, _>>()?;
             let waits = c
                 .prepare(
-                    "SELECT branch, idx, name, deadline_ms, topic IS NULL AND target_id IS NULL
-                     FROM waits WHERE workflow_id = ?1",
+                    // A step that failed after its last "not yet" waits for
+                    // its retry, and is listed there.
+                    "SELECT branch, idx, name, deadline_ms,
+                            topic IS NULL AND target_id IS NULL AND attempts IS NULL,
+                            attempts, since_ms
+                     FROM waits WHERE workflow_id = ?1 AND NOT (attempts IS NOT NULL AND EXISTS (
+                         SELECT 1 FROM step_failures AS f WHERE f.workflow_id = waits.workflow_id
+                           AND f.branch = waits.branch AND f.idx = waits.idx))",
                 )?
                 .query_map(params![id.as_str()], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
                 })?
                 .collect::<Result<Vec<WaitRow>, _>>()?;
             let unread = c
@@ -1286,12 +1338,19 @@ impl Engine {
         patches.sort();
         let mut waiting = waits
             .into_iter()
-            .map(|(branch, idx, name, deadline, is_sleep)| {
+            .map(|(branch, idx, name, deadline, is_sleep, attempts, since)| {
                 Ok(WaitingStep {
                     pos: stored_pos(&branch, idx)?,
                     name,
                     deadline_ms: deadline.map(to_u64),
                     is_sleep,
+                    not_yet: match (attempts, since) {
+                        (Some(attempts), Some(since)) => Some(NotYetSoFar {
+                            attempts: to_u32(attempts, "attempts")?,
+                            since_ms: to_u64(since),
+                        }),
+                        _ => None,
+                    },
                 })
             })
             .collect::<EngineResult<Vec<_>>>()?;

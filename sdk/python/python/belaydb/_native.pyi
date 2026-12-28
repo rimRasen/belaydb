@@ -184,6 +184,24 @@ class Engine:
     ) -> tuple[Literal["retry", "gave_up"], int, int | None]:
         """('retry', failures, wake_at_ms) or ('gave_up', attempts, None)."""
         ...
+    def postpone_step(
+        self,
+        lease: Lease,
+        index: int,
+        name: str,
+        delay_ms: int,
+        timeout_ms: int | None,
+        error: bytes,
+        encoding: str,
+        branch: str = "",
+        fingerprint: bytes | None = None,
+    ) -> tuple[bool, int]:
+        """(True, until_ms), and the lease is kept; or (False, attempts): the time
+        is over and ``error`` is the step's outcome."""
+        ...
+    def postponed_until(self, lease: Lease, index: int, branch: str = "") -> int | None:
+        """Until when (ms) a step that said "not yet" must not run; None: it may."""
+        ...
     def complete(
         self, lease: Lease, kind: Literal["ok", "err"], data: bytes, encoding: str
     ) -> None: ...

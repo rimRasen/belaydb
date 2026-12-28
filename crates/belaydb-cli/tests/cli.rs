@@ -271,6 +271,27 @@ fn sleeping_branch_is_explained() {
     assert_eq!(shown["waiting"][0]["is_sleep"], true);
 }
 
+/// A step that said "not yet": how often, since when, and when it is next.
+#[test]
+fn a_step_that_says_not_yet_is_explained() {
+    let f = Fixture::new();
+    let lease = f.begin("looks", "order");
+    let minute = Duration::from_secs(60);
+    for _ in 0..2 {
+        f.engine
+            .postpone_step(&lease, 0, "look", minute, None)
+            .unwrap();
+    }
+    f.engine.park(&lease, &[StepPos::from(0)]).unwrap();
+    let ran = f.run("show {db} looks").out;
+    let line =
+        "0     look  not yet  2      since 2026-01-01 00:00:01Z  again at 2026-01-01 00:01:01Z\n";
+    assert!(ran.contains(line), "{ran}");
+    let shown = f.json("--json show {db} looks");
+    assert_eq!(shown["waiting"][0]["is_sleep"], false);
+    assert_eq!(shown["waiting"][0]["not_yet"]["attempts"], 2);
+}
+
 /// G7: a finished run stays finished, and the others are still handled.
 #[test]
 fn waits_messages_and_children_are_explained() {

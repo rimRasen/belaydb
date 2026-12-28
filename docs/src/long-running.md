@@ -50,8 +50,8 @@ switches then.
 
 ## When you don't need it
 
-If you only wait for something outside, one step that is retried is simpler: it
-adds nothing to the history. See
+If you only wait for something outside, one step that says "not yet" is simpler:
+it adds nothing to the history. See
 [Waiting for something outside](python.md#waiting-for-something-outside).
 
 ## Rules

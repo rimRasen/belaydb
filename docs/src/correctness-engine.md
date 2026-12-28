@@ -136,3 +136,13 @@ that matters most, a switch in two transactions, was caught only by killing
 processes. The first nightly run found a wrong prediction in the simulator itself, for a
 worker that asks for a step while its run is already in a later round: the engine
 refuses, and now the simulator demands it.
+
+**Not yet (G18, 2026-12-28).** In the second simulator, steps say "not yet", with and
+without a time limit, fail in between, lose their worker and are looked up too early;
+the reference predicts every answer. 300 programs showed no disagreement. Of 13 bugs
+planted one at a time in the engine, the scenario tests caught all 13, the
+simulator, with 40 programs each, 6. What it doesn't see are mostly rows that are
+left with something they shouldn't have, which only a rare later call would notice.
+Python workers whose steps say "not yet" are killed again and again: no look comes
+early. Not tested: power loss of its own. It is one transaction, like every other
+write.

@@ -4,7 +4,8 @@
 //! that sleep, send, wait, and start children, in queues with limits, while
 //! time jumps and runs are cancelled and retried. Every engine call is
 //! compared with an exact reference ([`model`]); in the end every run must
-//! have finished and every message must be accounted for.
+//! have finished and every message must be accounted for. Some steps say "not
+//! yet" or fail before they end (G18).
 //!
 //! It is separate from [`crate::workload`], which covers steps, retries and
 //! sleeps with weaker, independent checks (DECISIONS D148).
@@ -16,10 +17,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use belaydb_core::{
-    ChildStart, Clock, Engine, EngineConfig, EngineError, EngineResult, Lease, ManualClock,
-    Outcome, ParkOutcome, PruneFilter, QueueLimits, RandomSource, RateLimit, RunFilter,
-    SendOutcome, SleepOutcome, SplitMix64, StartOutcome, StepPos, WaitOutcome, WorkerId,
-    WorkflowId, WorkflowStatus,
+    ChildStart, Clock, Engine, EngineConfig, EngineError, EngineResult, FailOutcome, Lease,
+    ManualClock, Outcome, ParkOutcome, PostponeOutcome, PruneFilter, QueueLimits, RandomSource,
+    RateLimit, RetryPolicy, RunFilter, SendOutcome, SleepOutcome, SplitMix64, StartOutcome,
+    StepPos, WaitOutcome, WorkerId, WorkflowId, WorkflowStatus,
 };
 use belaydb_storage::{Store, StoreConfig, Synchronous};
 
@@ -76,13 +77,21 @@ pub struct Report {
     pub rounds: u64,
     /// Lookups by a worker that was still in an earlier round.
     pub stale_lookups: u64,
+    /// Times a step said "not yet".
+    pub postponed: u64,
+    /// Steps that said so until their time was over.
+    pub looked_too_long: u64,
+    /// Replays that reached such a step before it was due.
+    pub not_due: u64,
+    /// Steps that failed too often in a row while looking.
+    pub gave_up: u64,
     /// Hash of the event trace; equal seeds must give equal hashes.
     pub trace_hash: u64,
 }
 
 impl Report {
     /// The counters, by name.
-    pub fn counters(&self) -> [(&'static str, u64); 16] {
+    pub fn counters(&self) -> [(&'static str, u64); 20] {
         [
             ("taken", self.taken),
             ("duplicates", self.duplicates),
@@ -100,6 +109,10 @@ impl Report {
             ("pruned", self.pruned),
             ("rounds", self.rounds),
             ("stale_lookups", self.stale_lookups),
+            ("postponed", self.postponed),
+            ("looked_too_long", self.looked_too_long),
+            ("not_due", self.not_due),
+            ("gave_up", self.gave_up),
         ]
     }
 }
@@ -128,6 +141,10 @@ enum Step {
     NapTwice([u64; 2]),
     /// One branch waits while another one sleeps.
     RecvAndNap(&'static str, Option<u64>, u64),
+    /// Says "not yet" until something outside is ready, at most for this time.
+    Look(Option<u64>),
+    /// One branch looks while another one waits, which can wake the run early.
+    LookAndRecv(Option<u64>, &'static str, Option<u64>),
 }
 
 fn root(n: usize) -> String {
@@ -149,7 +166,7 @@ fn child_id(id: &str, round: u32, at: u32) -> String {
 
 /// The program of the run `id` in one round. It depends only on the seed, the
 /// ID and the round, so every replay sees the same one (A5).
-fn program(seed: u64, id: &str, round: u32) -> Vec<Step> {
+fn program(seed: u64, id: &str, round: u32, looks: bool) -> Vec<Step> {
     let salt = u64::from(round - 1) << 32;
     let mut rng = SplitMix64::from_seed(seed ^ salt ^ fnv1a(id.bytes()));
     let mut pick = |n: usize| usize::try_from(rng.next_below(n as u64)).unwrap_or(0);
@@ -159,7 +176,7 @@ fn program(seed: u64, id: &str, round: u32) -> Vec<Step> {
         let timeout = |n: usize| (n > 0).then_some(n as u64 * 4_000);
         let nap = |n: usize| 1 + n as u64;
         // What no arm names waits for a child, if there is one.
-        steps.push(match pick(20) {
+        steps.push(match pick(if looks { 24 } else { 20 }) {
             0 => Step::Work,
             1 | 2 => Step::Sleep(1 + pick(15_000) as u64),
             3 | 4 => Step::Send {
@@ -175,6 +192,8 @@ fn program(seed: u64, id: &str, round: u32) -> Vec<Step> {
             12 => Step::RecvAndSleep(TOPICS[pick(2)], 1 + pick(15_000) as u64),
             13 => Step::NapTwice([nap(pick(15_000)), nap(pick(15_000))]),
             14 | 15 => Step::RecvAndNap(TOPICS[pick(2)], timeout(pick(5)), nap(pick(15_000))),
+            20 | 21 => Step::Look(timeout(pick(5))),
+            22 | 23 => Step::LookAndRecv(timeout(pick(5)), TOPICS[pick(2)], timeout(pick(5))),
             10 => Step::RecvTwice([
                 (TOPICS[pick(2)], timeout(pick(5))),
                 (TOPICS[pick(2)], timeout(pick(5))),
@@ -193,6 +212,16 @@ fn program(seed: u64, id: &str, round: u32) -> Vec<Step> {
     steps
 }
 
+/// How a step that looks left its run.
+enum Looked {
+    /// It is to be executed again later. The lease is kept.
+    NotYet,
+    /// It has an outcome.
+    Over,
+    /// The run was given back for a retry.
+    Suspended,
+}
+
 struct Active {
     lease: Lease,
     id: String,
@@ -201,6 +230,8 @@ struct Active {
 
 struct Sim {
     seed: u64,
+    /// Whether programs have steps that say "not yet".
+    looks: bool,
     rng: SplitMix64,
     clock: Arc<ManualClock>,
     engine: Engine,
@@ -228,7 +259,7 @@ fn wid(id: &str) -> WorkflowId {
 }
 
 impl Sim {
-    fn new(seed: u64) -> Self {
+    fn new(seed: u64, looks: bool) -> Self {
         let dir = tempfile::tempdir().unwrap_or_else(|e| panic!("tempdir: {e}"));
         let clock = Arc::new(ManualClock::new(SimEnv::START_UNIX_MS));
         let mut config = StoreConfig::new(dir.path().join("flows.db"));
@@ -245,6 +276,7 @@ impl Sim {
         );
         Self {
             seed,
+            looks,
             rng: SplitMix64::from_seed(seed),
             clock,
             engine,
@@ -388,7 +420,7 @@ impl Sim {
         let active = &self.workers[w][slot];
         let (id, next, lease) = (active.id.clone(), active.next, active.lease.clone());
         let now = self.now();
-        let Some(step) = program(self.seed, &id, lease.round)
+        let Some(step) = program(self.seed, &id, lease.round, self.looks)
             .get(next as usize)
             .cloned()
         else {
@@ -419,6 +451,11 @@ impl Sim {
             Step::RecvAndNap(topic, t, d) => vec![
                 (in_branch(0), Want::Topic(topic), t),
                 (in_branch(1), Want::Time, Some(d)),
+            ],
+            Step::Look(t) => vec![(pos.clone(), Want::Look, t)],
+            Step::LookAndRecv(look, topic, t) => vec![
+                (in_branch(0), Want::Look, look),
+                (in_branch(1), Want::Topic(topic), t),
             ],
             _ => Vec::new(),
         };
@@ -524,6 +561,14 @@ impl Sim {
             if !self.model.holds(&id, lease.attempt, now) {
                 return self.stale_write(w, slot, pos.clone());
             }
+            if *want == Want::Look {
+                match self.look(w, slot, pos, *timeout)? {
+                    Looked::NotYet => waiting.push(pos.clone()),
+                    Looked::Over => {}
+                    Looked::Suspended => return Ok(()),
+                }
+                continue;
+            }
             let expected = self.model.wait(&id, pos, want, *timeout, now);
             let limit = timeout.map(Duration::from_millis);
             let (guarantee, got) = match want {
@@ -541,6 +586,7 @@ impl Sim {
                     self.engine
                         .begin_sleep(&lease, pos.clone(), "s", limit.unwrap_or_default()),
                 ),
+                Want::Look => unreachable!("handled above"),
             };
             let what = format!("w{w} {id} at {pos} waits for {want:?}");
             match (self.expect(guarantee, what, got, expected)?, want) {
@@ -550,7 +596,7 @@ impl Sim {
                 }
                 (_, Want::Topic(_)) => self.report.taken += 1,
                 (_, Want::Run(_)) => self.report.joined += 1,
-                (_, Want::Time) => self.report.naps += 1,
+                (_, Want::Time | Want::Look) => self.report.naps += 1,
             }
             // The world moves on between two calls of a worker.
             if !self.draining && self.pick(4) == 0 {
@@ -589,6 +635,81 @@ impl Sim {
         Ok(())
     }
 
+    /// Execute a step that looks, unless it isn't due (G18). What it finds is
+    /// chance, as in the world outside: a result, nothing yet, or a failure.
+    fn look(
+        &mut self,
+        w: usize,
+        slot: usize,
+        pos: &StepPos,
+        timeout: Option<u64>,
+    ) -> SimResult<Looked> {
+        let active = &self.workers[w][slot];
+        let (id, lease, now) = (active.id.clone(), active.lease.clone(), self.now());
+        let want = self.model.postponed_until(&id, pos, now);
+        let got = self.engine.postponed_until(&lease, pos.clone());
+        self.expect("G18", format!("w{w} {id} at {pos} is due?"), got, want)?;
+        if want.is_some() {
+            self.report.not_due += 1;
+            return Ok(Looked::NotYet);
+        }
+        let error = || text("json", "\"too long\"");
+        let found = if self.draining { 0 } else { self.pick(8) };
+        match found {
+            0 | 1 => {
+                let outcome = Outcome::Ok(text("json", "0"));
+                let attempts = self.model.looked(&id, pos, outcome.clone());
+                let got = self
+                    .engine
+                    .record_step(&lease, pos.clone(), "s", outcome)
+                    .and_then(|()| self.engine.find_step(&lease, pos.clone(), "s"))
+                    .map(|step| step.map(|s| s.attempts));
+                let what = format!("w{w} {id} finds something at {pos}");
+                self.expect("G18", what, got, Some(attempts))?;
+                Ok(Looked::Over)
+            }
+            2 | 3 => {
+                // Without a delay, or its jitter could not be predicted.
+                let policy = RetryPolicy {
+                    max_attempts: 2,
+                    initial_backoff: Duration::ZERO,
+                    max_backoff: Duration::ZERO,
+                };
+                let failed = Outcome::Err(error());
+                let want = self.model.fail(&id, pos, failed, policy.max_attempts, now);
+                let got = self
+                    .engine
+                    .fail_step(&lease, pos.clone(), "s", error(), &policy);
+                let what = format!("w{w} {id} fails to look at {pos}");
+                if let FailOutcome::GaveUp { .. } = self.expect("G18", what, got, want)? {
+                    self.report.gave_up += 1;
+                    return Ok(Looked::Over);
+                }
+                self.drop_active(w, slot);
+                Ok(Looked::Suspended)
+            }
+            _ => {
+                let delay = self.pick(6_000) as u64;
+                let limit = timeout.map(|t| (t, Outcome::Err(error())));
+                let want = self.model.postpone(&id, pos, delay, limit, now);
+                let got = self.engine.postpone_step(
+                    &lease,
+                    pos.clone(),
+                    "s",
+                    Duration::from_millis(delay),
+                    timeout.map(|t| (Duration::from_millis(t), error())),
+                );
+                let what = format!("w{w} {id} at {pos} says not yet: {delay}, {timeout:?}");
+                if let PostponeOutcome::TimedOut { .. } = self.expect("G18", what, got, want)? {
+                    self.report.looked_too_long += 1;
+                    return Ok(Looked::Over);
+                }
+                self.report.postponed += 1;
+                Ok(Looked::NotYet)
+            }
+        }
+    }
+
     /// G6: the lease isn't valid any more, so any write must be refused.
     fn stale_write(&mut self, w: usize, slot: usize, pos: impl Into<StepPos>) -> SimResult<()> {
         let lease = self.workers[w][slot].lease.clone();
@@ -598,7 +719,7 @@ impl Sim {
     }
 
     fn refused(&mut self, lease: &Lease, pos: StepPos) -> SimResult<()> {
-        let kind = self.pick(9);
+        let kind = self.pick(if self.looks { 10 } else { 9 });
         let to = wid(&root(0));
         let got = match kind {
             0 => self.engine.recv(lease, pos, "s", "a", None).map(|_| ()),
@@ -627,6 +748,10 @@ impl Sim {
             6 => self
                 .engine
                 .begin_sleep(lease, pos, "s", Duration::from_secs(1))
+                .map(|_| ()),
+            9 => self
+                .engine
+                .postpone_step(lease, pos, "s", Duration::ZERO, None)
                 .map(|_| ()),
             _ => self
                 .engine
@@ -978,7 +1103,18 @@ fn fnv1a(bytes: impl Iterator<Item = u8>) -> u64 {
 
 /// Run one seeded simulation. Everything in it follows from the seed.
 pub fn run(seed: u64) -> Result<Report, Violation> {
-    let mut sim = Sim::new(seed);
+    simulate(seed, true)
+}
+
+/// As [`run`], but as it was before programs had steps that say "not yet". For
+/// seeds from that time that found a bug: with other programs they would show
+/// something else.
+pub fn run_without_looks(seed: u64) -> Result<Report, Violation> {
+    simulate(seed, false)
+}
+
+fn simulate(seed: u64, looks: bool) -> Result<Report, Violation> {
+    let mut sim = Sim::new(seed, looks);
     for queue in QUEUES {
         sim.set_queue(queue)?;
     }

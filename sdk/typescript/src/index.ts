@@ -36,7 +36,7 @@ export {
 export type { LogEntry, Logger, LogLevel } from "./log.ts";
 export { currentWorkflowId, parallel } from "./run.ts";
 export type { SqlCell, SqlParams, SqlResult, SqlValue } from "./sql.ts";
-export { abortSignal, idempotencyKey } from "./steps.ts";
+export { NotYet, abortSignal, idempotencyKey } from "./steps.ts";
 export type { Retry, StepOptions, Transaction } from "./steps.ts";
 export { ChildHandle, continueAsNew, patched, recv, send, sleep, startChild } from "./waits.ts";
 export type { OpenTelemetryApi } from "./telemetry.ts";

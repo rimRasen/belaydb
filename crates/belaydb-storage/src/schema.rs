@@ -325,6 +325,14 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE workflows ADD COLUMN first_input BLOB;
     ALTER TABLE workflows ADD COLUMN first_input_encoding TEXT;
     "#,
+    // v13: steps that said "not yet" (G18, DECISIONS D217). Such a step waits
+    // for a time, like a sleep. `attempts` counts its executions so far and
+    // `since_ms` is its first "not yet"; both are NULL for all other waits.
+    r#"
+    ALTER TABLE waits ADD COLUMN attempts INTEGER CHECK (attempts >= 1);
+    ALTER TABLE waits ADD COLUMN since_ms INTEGER
+        CHECK ((attempts IS NULL) = (since_ms IS NULL));
+    "#,
 ];
 
 /// Check ownership and bring the schema up to [`SCHEMA_VERSION`].
@@ -535,6 +543,39 @@ mod tests {
         conn.execute("DELETE FROM workflows", [])
             .unwrap_or_else(|e| panic!("{e}"));
         assert_eq!(row("SELECT CAST(count(*) AS TEXT) FROM steps"), "0");
+    }
+
+    /// v12 -> v13: what waited goes on waiting, and none of it is a step that
+    /// said "not yet" (D217).
+    #[test]
+    #[allow(clippy::unwrap_used)]
+    fn upgrades_v12_with_waits_that_are_no_not_yet() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v12.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!(
+            "PRAGMA foreign_keys = ON; PRAGMA application_id = {APPLICATION_ID};
+             {} PRAGMA user_version = 12;
+             INSERT INTO workflows (id, name, status, created_at_ms, updated_at_ms)
+             VALUES ('w', 'flow', 'pending', 0, 7);
+             INSERT INTO waits (workflow_id, branch, idx, name, topic, deadline_ms)
+             VALUES ('w', '', 0, 'recv:a', 'a', 5), ('w', '0', 0, 'belaydb.sleep', NULL, 9);",
+            MIGRATIONS[..12].concat()
+        ))
+        .unwrap();
+
+        migrate(&conn, &path).unwrap();
+
+        let sql = "SELECT count(*) = 2 AND sum(deadline_ms) = 14 AND count(topic) = 1
+                       AND count(attempts) = 0 AND count(since_ms) = 0 FROM waits";
+        assert!(conn.query_row(sql, [], |r| r.get::<_, bool>(0)).unwrap());
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+        // Half of the pair is refused.
+        let half = "UPDATE waits SET attempts = 1";
+        assert!(conn.execute(half, []).is_err());
     }
 
     /// v11 -> v12: every run is in its first round, and nothing else changes (D211).

@@ -12,17 +12,29 @@ import time
 import pytest
 
 import belaydb
-from belaydb import _waits, _worker
+from belaydb import _parking, _worker
 
 
 @pytest.fixture
 def app(tmp_path, monkeypatch):
-    monkeypatch.setattr(_waits, "_LOOK_SECONDS", 0)
+    monkeypatch.setattr(_parking, "_LOOK_SECONDS", 0)
     return belaydb.App(tmp_path / "p.db", clock=belaydb.ManualClock())
 
 
 def drain(app):
     app.run_worker(until_idle=True, poll_interval=0.01)
+
+
+def begin(app, wait):
+    @app.step()
+    async def look():
+        raise belaydb.NotYet(10)
+
+    return {
+        "sleep": lambda: belaydb.sleep_async(10),
+        "message": belaydb.recv_async,
+        "not yet": look,
+    }[wait]()
 
 
 async def through_gather(waiting, step):
@@ -63,7 +75,7 @@ SHAPES = [
 ]
 
 
-@pytest.mark.parametrize("wait", ["sleep", "message"])
+@pytest.mark.parametrize("wait", ["sleep", "message", "not yet"])
 @pytest.mark.parametrize("shape", SHAPES)
 def test_a_failed_branch_ends_the_run_at_once(app, shape, wait):
     @app.step()
@@ -72,7 +84,7 @@ def test_a_failed_branch_ends_the_run_at_once(app, shape, wait):
 
     @app.workflow()
     async def wf():
-        waiting = belaydb.sleep_async(10) if wait == "sleep" else belaydb.recv_async()
+        waiting = begin(app, wait)
         await shape(waiting, pay())
 
     runs = [app.start(wf) for _ in range(5)]
@@ -80,7 +92,7 @@ def test_a_failed_branch_ends_the_run_at_once(app, shape, wait):
     assert [h.status() for h in runs] == ["failed"] * 5
 
 
-@pytest.mark.parametrize("wait", ["sleep", "message"])
+@pytest.mark.parametrize("wait", ["sleep", "message", "not yet"])
 def test_the_first_finished_branch_lets_the_run_go_on(app, wait):
     shipped = []
 
@@ -94,7 +106,7 @@ def test_the_first_finished_branch_lets_the_run_go_on(app, wait):
 
     @app.workflow()
     async def wf():
-        waiting = belaydb.sleep_async(10) if wait == "sleep" else belaydb.recv_async()
+        waiting = begin(app, wait)
         await ship(*await through_wait(waiting, pay()))
 
     runs = [app.start(wf) for _ in range(5)]
@@ -103,7 +115,7 @@ def test_the_first_finished_branch_lets_the_run_go_on(app, wait):
     assert [h.status() for h in runs] == ["completed"] * 5
 
 
-@pytest.mark.parametrize("wait", ["sleep", "message"])
+@pytest.mark.parametrize("wait", ["sleep", "message", "not yet"])
 @pytest.mark.parametrize("fails", [False, True])
 def test_a_branch_left_behind_does_not_suspend_a_finished_run(app, monkeypatch, wait, fails):
     finish = _worker.Worker._finish
@@ -120,7 +132,7 @@ def test_a_branch_left_behind_does_not_suspend_a_finished_run(app, monkeypatch, 
 
     @app.workflow()
     async def wf():
-        waiting = belaydb.sleep_async(10) if wait == "sleep" else belaydb.recv_async()
+        waiting = begin(app, wait)
         left = asyncio.create_task(waiting)
         await pause()
         assert not left.done()

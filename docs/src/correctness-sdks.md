@@ -87,6 +87,12 @@ parallel branch it stopped all async runs of the worker. Now the run fails with
 parallel branches, and held by a process that died. All of them continue with
 the right results. 0.1.0 refuses the upgraded file.
 
+**Steps that say "not yet" (2026-12-28).** Of 13 bugs planted in the Python SDK and 8
+in the TypeScript SDK, one at a time, four got past the first tests: a trace that
+called "not yet" an error, a run that stayed in memory, one that was suspended a
+second late, and a step in a branch that asked about the wrong place and so came
+early. Now there are tests for all four.
+
 **Not covered yet:** power loss through the Python layer (the
 power-loss test drives the Rust engine); lease loss to another
 live worker mid-step is tested with a manual clock, not with two real

@@ -180,7 +180,7 @@ def test_a_cancelled_run_does_not_hide_the_others(other, state):
 
 def test_a_run_that_was_restarted_between_two_answers_is_not_over():
     run = {"id": 5, "name": "CI", "run_attempt": 1, "status": "completed", "conclusion": "failure"}
-    with pytest.raises(watcher.StillRunning):
+    with pytest.raises(belaydb.NotYet):
         watcher.judge([run], {5: [GREEN | {"name": "a"}, BUSY | {"name": "b"}]}, {}, [], [])
 
 
@@ -195,6 +195,28 @@ def test_waiting_for_days_saves_almost_nothing(github, tmp_path, monkeypatch):
     app, told = follow(github, tmp_path, [[BUSY]], monkeypatch, minutes=300)
     assert told == [] and len(github.load()["calls"]) >= 600
     assert app.handle("me/it@c0ffee123456").history() == []
+
+
+def test_it_gives_up_after_three_days_and_not_because_looks_failed(github, tmp_path, monkeypatch):
+    monkeypatch.setattr(watcher, "WAIT", 100 * 60)
+    monkeypatch.setattr(watcher, "OFFLINE", 3)
+    app, told = follow(github, tmp_path, [[BUSY]], monkeypatch, minutes=0)
+    clock_minutes = 0
+
+    def api(path, method="GET"):
+        # Two of three looks fail, for as long as it lasts.
+        if clock_minutes % 3:
+            raise RuntimeError("no network")
+        return github.api(path, method)
+
+    monkeypatch.setattr(watcher, "api", api)
+    for clock_minutes in range(99):
+        app.minute()
+    assert told == []
+    for clock_minutes in range(99, 110):
+        app.minute()
+    assert [title for title, _ in told] == ["me/it c0ffee1 gave up"]
+    assert "not yet" in told[0][1]
 
 
 CHILD = """

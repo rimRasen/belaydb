@@ -58,6 +58,11 @@ plan uses exit criteria, not dates. Current state is tracked in
 - Correctness report v1 (written): a table with the evidence and the gaps of each guarantee
 - Examples for popular agent frameworks.
 
+**After v0.3**
+
+- Steps that [say "not yet"](python.md#waiting-for-something-outside). Built, not
+  released.
+
 **Later (v1.0 candidates)**
 
 - Swift and Kotlin bindings (on-device agents).

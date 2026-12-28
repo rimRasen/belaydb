@@ -43,6 +43,7 @@ from belaydb._errors import (
 )
 from belaydb._fingerprint import fingerprint
 from belaydb._log import emit, run_fields
+from belaydb._parking import wait, wait_async
 from belaydb._telemetry import Recording, Telemetry
 from belaydb._transactions import Transaction
 
@@ -213,6 +214,29 @@ class Retry:
             raise ValueError("max_backoff must be >= initial_backoff")
 
 
+class NotYet(Exception):
+    """Raise it in a step that has nothing to return yet: the step is executed
+    again after `after` seconds (API.md section 21). It is no failure and uses up
+    no retries. `timeout`: how many seconds the step may go on saying so, counted
+    from the first time; then it fails."""
+
+    def __init__(self, after: float, *, timeout: float | None = None) -> None:
+        self.after = _seconds("after", after)
+        self.timeout = None if timeout is None else _seconds("timeout", timeout)
+        super().__init__(after)
+
+    def __str__(self) -> str:
+        return f"not yet; try again in {self.after:g} s"
+
+
+def _seconds(what: str, value: Any) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise TypeError(f"{what} must be a number of seconds")
+    if not math.isfinite(value) or value < 0:
+        raise ValueError(f"{what} must be a finite number >= 0")
+    return value
+
+
 NO_RETRY = Retry(max_attempts=1, initial_backoff=0.0, max_backoff=0.0)
 
 
@@ -367,7 +391,7 @@ class RunContext:
         self.interrupt: _RunInterrupt | None = None
         self.main = Branch(self)
         # Async runs only, and touched only on the event loop: the tasks of
-        # the run, and which of them wait at which step (see _waits.py).
+        # the run, and which of them wait at which step (see _parking.py).
         self.tasks: dict[Any, Branch] = {}
         self.waiting: dict[Any, StepPos] = {}
         self.ask_now: set[Any] = set()
@@ -551,6 +575,51 @@ class RunContext:
             self.suspend()
         return StepError(step.name, payload["type"], payload["message"], count)
 
+    def report_not_yet(
+        self, pos: StepPos, step: StepDef, says: NotYet, args: bytes | None
+    ) -> StepError | None:
+        """Store that the step is to be executed again later. Returns the
+        StepError if it has been saying so for too long."""
+        limit = says.timeout
+        error = {
+            "type": "WaitTimeoutError",
+            "message": "" if limit is None else f'the step still said "not yet" after {limit:g} s',
+        }
+        again, value = self.call(
+            "postpone_step",
+            self.lease,
+            pos.index,
+            step.name,
+            seconds_to_ms(says.after),
+            None if limit is None else seconds_to_ms(limit),
+            encode_json(error),
+            JSON,
+            pos.branch,
+            args,
+        )
+        emit(
+            logging.DEBUG if again else logging.INFO,
+            "step_not_yet" if again else "step_failed",
+            "step %s (%s) of run %s says not yet%s",
+            pos,
+            step.name,
+            self.workflow_id,
+            "" if again else f"; its time is over after {value} tries",
+            **run_fields(self.lease),
+            step=str(pos),
+            step_name=step.name,
+            **(
+                {"wake_at_ms": value}
+                if again
+                else {"error_type": error["type"], "failures": value}
+            ),
+        )
+        return None if again else StepError(step.name, error["type"], error["message"], value)
+
+    def is_due(self, pos: StepPos) -> bool:
+        """False while a step that said "not yet" must not be executed (G18)."""
+        return self.call("postponed_until", self.lease, pos.index, pos.branch) is None
+
     def sleep_ms(self, pos: StepPos, ms: int) -> None:
         wake = self.call("sleep", self.lease, pos.index, SLEEP_STEP_NAME, ms, pos.branch)
         if wake is not None:
@@ -584,6 +653,38 @@ def recorded_value(found: Recorded, step_name: str) -> Any:
 # Step execution
 
 
+# Each `_execute_…` runs the step's function once and stores how it ended. If the
+# function said "not yet", it stores nothing and returns the NotYet. Its caller
+# stores that, waits, and executes the step again. Usually the wait suspends the
+# run, and a replay goes on from there.
+
+
+def _repeat(
+    ctx: RunContext,
+    pos: StepPos,
+    step: StepDef,
+    args_print: bytes | None,
+    execute: Callable[[], Any],
+) -> Any:
+    while True:
+        wait(ctx, pos, lambda: ctx.is_due(pos) or None)
+        if ctx.should_stop():
+            ctx.abandon_for_stop()
+        result = execute()
+        if not isinstance(result, NotYet):
+            return result
+        too_late = ctx.report_not_yet(pos, step, result, args_print)
+        if too_late is not None:
+            raise too_late from result
+
+
+def _note_end(recording: Recording, exc: Exception) -> None:
+    if isinstance(exc, NotYet):
+        recording.ended("not_yet")
+    else:
+        recording.ended("error", type(exc).__name__)
+
+
 def call_sync_step(step: StepDef, args: tuple, kwargs: dict) -> Any:
     branch = current_branch()
     if branch is None:
@@ -596,8 +697,19 @@ def call_sync_step(step: StepDef, args: tuple, kwargs: dict) -> Any:
     found = ctx.lookup(pos, step.name, args_print)
     if found is not None:
         return recorded_value(found, step.name)
-    if ctx.should_stop():
-        ctx.abandon_for_stop()
+    return _repeat(
+        ctx, pos, step, args_print, lambda: _execute_step(ctx, pos, step, args, kwargs, args_print)
+    )
+
+
+def _execute_step(
+    ctx: RunContext,
+    pos: StepPos,
+    step: StepDef,
+    args: tuple,
+    kwargs: dict,
+    args_print: bytes | None,
+) -> Any:
     token = _step_var.set((ctx.workflow_id, pos, ctx.round))
     try:
         with ctx.record_step(pos, step.name) as recording:
@@ -606,9 +718,11 @@ def call_sync_step(step: StepDef, args: tuple, kwargs: dict) -> Any:
                 result = step.fn(*args, **kwargs)
             except Exception as exc:
                 failure = exc
-                recording.ended("error", type(exc).__name__)
+                _note_end(recording, exc)
     finally:
         _step_var.reset(token)
+    if isinstance(failure, NotYet):
+        return failure
     if failure is not None:
         err = ctx.report_failure(pos, step, failure, args_print)
         raise err from failure
@@ -638,18 +752,35 @@ def call_transaction_step(step: StepDef, engine: Any, args: tuple, kwargs: dict)
     found = ctx.lookup(pos, step.name, args_print)
     if found is not None:
         return recorded_value(found, step.name)
-    if ctx.should_stop():
-        ctx.abandon_for_stop()
+    return _repeat(
+        ctx,
+        pos,
+        step,
+        args_print,
+        lambda: _execute_transaction_step(ctx, pos, step, args, kwargs, args_print),
+    )
+
+
+def _execute_transaction_step(
+    ctx: RunContext,
+    pos: StepPos,
+    step: StepDef,
+    args: tuple,
+    kwargs: dict,
+    args_print: bytes | None,
+) -> Any:
     native = ctx.call("begin_step", ctx.lease, pos.index, step.name, pos.branch, args_print)
     try:
         with ctx.record_step(pos, step.name) as recording:
             data, failure = _try_transaction(ctx, pos, step, native, args, kwargs)
             if failure is not None:
-                recording.ended("error", type(failure).__name__)
+                _note_end(recording, failure)
     finally:
         # Before the failure is reported, which is a write of its own. After a
         # commit this does nothing.
         native.rollback()
+    if isinstance(failure, NotYet):
+        return failure
     if failure is not None:
         raise ctx.report_failure(pos, step, failure, args_print) from failure
     return json.loads(data)
@@ -687,7 +818,22 @@ async def _run_async_step(
     # that is not the branch that called it.
     branch = _branch_var.get() or ctx.main
     with branch.working():
-        return await _execute_async_step(ctx, pos, step, args, kwargs, args_print)
+        found = await asyncio.to_thread(ctx.lookup, pos, step.name, args_print)
+    if found is not None:
+        return recorded_value(found, step.name)
+    while True:
+        # Not `working` while it waits: the other branches go on meanwhile, and
+        # when none can, the run is suspended.
+        await wait_async(branch, pos, lambda: ctx.is_due(pos) or None, only_time=True)
+        with branch.working():
+            if ctx.should_stop():
+                ctx.abandon_for_stop()
+            result = await _execute_async_step(ctx, pos, step, args, kwargs, args_print)
+            if not isinstance(result, NotYet):
+                return result
+            too_late = await asyncio.to_thread(ctx.report_not_yet, pos, step, result, args_print)
+            if too_late is not None:
+                raise too_late from result
 
 
 async def _execute_async_step(
@@ -698,11 +844,6 @@ async def _execute_async_step(
     kwargs: dict,
     args_print: bytes | None,
 ) -> Any:
-    found = await asyncio.to_thread(ctx.lookup, pos, step.name, args_print)
-    if found is not None:
-        return recorded_value(found, step.name)
-    if ctx.should_stop():
-        ctx.abandon_for_stop()
     token = _step_var.set((ctx.workflow_id, pos, ctx.round))
     failure: Exception | None = None
     try:
@@ -722,9 +863,11 @@ async def _execute_async_step(
                     result = await coro
             except Exception as exc:
                 failure = exc
-                recording.ended("error", type(exc).__name__)
+                _note_end(recording, exc)
     finally:
         _step_var.reset(token)
+    if isinstance(failure, NotYet):
+        return failure
     if failure is not None:
         err = await asyncio.to_thread(ctx.report_failure, pos, step, failure, args_print)
         raise err from failure

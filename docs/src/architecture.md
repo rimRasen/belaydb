@@ -57,6 +57,8 @@ renew(lease) / release(lease)         extend or give back a lease               
 lookup_step(lease, index, name)       -> None | Some(outcome) | Divergence           (G10)
 sleep(lease, index, name, duration)   -> Elapsed | Sleeping { wake_at }              (G8)
 fail_step(lease, index, name, err, policy) -> RetryScheduled { wake_at } | GaveUp
+postpone_step(lease, step, delay, limit) -> Postponed { until } | TimedOut             (G18)
+postponed_until(lease, step)          -> None | Some(until), asked before each execution (G18)
 next_wake_at()                        earliest pending deadline, for idle workers
 record_step(lease, index, name, outcome)                                             (G3, G6)
 begin_step(lease, step)               -> transaction: execute(sql), commit(result)  (G5, G6)
@@ -76,6 +78,8 @@ get / list / history / queues         operator reads
 ```
 
 **Waiting.** `recv`, `wait_run` and `begin_sleep` never suspend a run themselves: only the SDK knows whether other branches still have work. When none has, it calls `park` with the steps that wait. `park` looks again in the same transaction that gives the lease back. Without that, a message arriving between the last `recv` and the suspension would wake nobody. A stored message and a finished run wake the parked runs that wait for them, in the transaction that stores them.
+
+**A step that says "not yet"** (D217) waits like a parallel sleep: `postpone_step` stores a deadline in `waits` and leaves the run its lease, so other branches go on, and the SDK parks the run when none can. A replay can come before the deadline, for instance when a message wakes another branch. So the SDK asks `postponed_until` before it executes a step.
 
 **Queues** are enforced inside `claim`, in one transaction with handing out the lease, so they hold over all processes. A run counts as running while it has a lease, even an expired one: its worker may still be alive.
 
