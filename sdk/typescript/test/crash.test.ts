@@ -12,6 +12,20 @@ import { pause, tempFile } from "./helpers.ts";
 const PER_KILL = 8;
 const KILLS = Number(process.env.BELAYDB_KILLS ?? 12);
 
+/** Call it again while the database is busy, as `retryable` tells callers to do.
+ * SQLite's write lock isn't fair: on a slow machine two workers can keep it from
+ * this process for longer than the busy timeout of 5 s (seen on Windows). That
+ * breaks no promise. A lock that is never given back still fails the test. */
+async function whenFree<T>(call: () => Promise<T>): Promise<T> {
+  for (let left = 5; ; left--) {
+    try {
+      return await call();
+    } catch (error) {
+      if (!(error instanceof belaydb.StorageError && error.retryable && left > 0)) throw error;
+    }
+  }
+}
+
 test("g1_g3_g4_g5_g8_g9: killed workers lose and repeat nothing", { timeout: 110_000 }, async (t) => {
   const workers = new Set<ChildProcess>();
   const path = tempFile(t, async () => {
@@ -44,8 +58,8 @@ test("g1_g3_g4_g5_g8_g9: killed workers lose and repeat nothing", { timeout: 110
     const batch = Array.from({ length: PER_KILL }, async () => {
       const n = runs.length;
       runs.push(app.handle(`job-${n}`));
-      const run = await app.start(job, [n], { workflowId: `job-${n}` });
-      assert.equal(await run.send(n * 10, { idempotencyKey: "m" }), true);
+      const run = await whenFree(() => app.start(job, [n], { workflowId: `job-${n}` }));
+      assert.equal(await whenFree(() => run.send(n * 10, { idempotencyKey: "m" })), true);
     });
     await Promise.all(batch);
     await pause(Math.random() * 60);
