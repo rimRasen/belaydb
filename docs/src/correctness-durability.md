@@ -70,7 +70,7 @@ the log. After each cut, the upgrade must be there completely or not at all;
 the database must open again and then have exactly the schema and rows of an
 undisturbed upgrade; and every start that was confirmed must be there. 467 power cuts, 216 of
 them before the upgrade was on the disk: nothing lost, nothing half done
-(run by hand on Linux, 2026-12-28). *Negative control:* with `synchronous=NORMAL`, 93 of 433 cuts lost confirmed runs. Two
+(CI run 52280810254, 2026-12-28). *Negative control:* with `synchronous=NORMAL`, 93 of 433 cuts lost confirmed runs. Two
 bugs planted in the upgrade (no transaction around it; the version number
 saved before the changes) were each caught.
 
@@ -83,9 +83,9 @@ one does, an earlier one doesn't), and cuts the power at that moment.
   sequences: 1,563 torn writes and 80 torn sequences, with the same checks.
   Nothing lost, nothing half done.
 - *Work:* `crash-writer` on one growing database, with a random tear in the log or
-  in the database file each time, and all checks of the kill test. 60 power cuts, 59
-  of them with a tear (44 in the log, 15 in the database file): more than 6,000
-  acknowledged calls, all intact (by hand on Linux, seed 1798455105484998687).
+  in the database file each time, and all checks of the kill test. 60 power cuts, 56
+  of them with a tear (43 in the log, 13 in the database file): 7,266
+  acknowledged calls, all intact (same CI run).
 
 *Negative control:* 12 writes to the database file were torn, and then the log that
 repairs them was taken away. In 6 cases the database was then damaged, and the

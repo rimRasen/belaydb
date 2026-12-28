@@ -52,8 +52,8 @@ test.
 | Programs with changed code (G15) | 50,000 random programs | 0 |
 | Schedules (G16) | 3,000 random schedules | 0 |
 | Power cuts, 0.2.0 ([run 51134125152](https://github.com/rimRasen/belaydb/actions/runs/51134125152)) | 100 cuts, 25,074 confirmed calls checked | 0 |
-| Power cuts while opening, 0.3.0 and later (by hand on Linux, 2026-12-28) | 467 cuts: every write and fsync of creating or upgrading a file | 0 |
-| Torn writes, 0.3.0 and later (same run) | 1,643 while opening, 59 during work | 0 |
+| Power cuts while opening, 0.3.0 and later ([run 52280810254](https://github.com/rimRasen/belaydb/actions/runs/52280810254)) | 467 cuts: every write and fsync of creating or upgrading a file | 0 |
+| Torn writes, 0.3.0 and later (same run) | 1,643 while opening, 56 during work | 0 |
 
 All rows but the last three are one nightly run of 2026-12-23 ([run 51303884882](https://github.com/rimRasen/belaydb/actions/runs/51303884882)),
 on the code after 0.2.0. Such a run starts every night, with other seeds. Transaction
