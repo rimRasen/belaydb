@@ -59,6 +59,39 @@ transactions, the test failed within the first kills (540 steps, 543 rows). 11
 bugs planted in the storage layer and the engine were each caught by their
 unit tests.
 
+**Power cuts while a database is opened (since 2026-12-28).** The runs above
+nearly always cut the power long after the database was opened. Opening is one
+short, fixed sequence of writes, so `power_loss_open.rs` tries every point of
+it: a small program opens a database, starts three runs and closes it, and
+LazyFS dies after each write, before each fsync and after each fsync, one after
+the other. There are four ways to start: no file, a file of 0.1.0, a file of
+0.2.0, and a file of 0.2.0 whose process had died, so that a change was still in
+the log. After each cut, the upgrade must be there completely or not at all;
+the database must open again and then have exactly the schema and rows of an
+undisturbed upgrade; and every start that was confirmed must be there. 467 power cuts, 216 of
+them before the upgrade was on the disk: nothing lost, nothing half done
+(CI run 52280810254, 2026-12-28). *Negative control:* with `synchronous=NORMAL`, 93 of 433 cuts lost confirmed runs. Two
+bugs planted in the upgrade (no transaction around it; the version number
+saved before the changes) were each caught.
+
+**Torn writes (since 2026-12-28).** A real disk may keep any part of what was not
+fsynced. `power_loss_torn.rs` uses LazyFS's `torn-op` (only some parts of one
+write reach the disk) and `torn-seq` (of the writes since the last fsync a later
+one does, an earlier one doesn't), and cuts the power at that moment.
+
+- *Opening:* every write of the four openings above was torn in three ways, plus
+  sequences: 1,563 torn writes and 80 torn sequences, with the same checks.
+  Nothing lost, nothing half done.
+- *Work:* `crash-writer` on one growing database, with a random tear in the log or
+  in the database file each time, and all checks of the kill test. 60 power cuts, 56
+  of them with a tear (43 in the log, 13 in the database file): 7,266
+  acknowledged calls, all intact (same CI run).
+
+*Negative control:* 12 writes to the database file were torn, and then the log that
+repairs them was taken away. In 6 cases the database was then damaged, and the
+same checks noticed it. With the log, all 12 were fine. With `synchronous=OFF` planted in the
+storage layer, both torn-write tests failed.
+
 **Before 2026-12-21** these tests inserted rows through the storage layer and
 never called the engine. That version had 93,169 acknowledged writes survive
 100 power cuts (CI run 50515570410, 2026-12-19).
@@ -71,14 +104,14 @@ never called the engine. That version had 93,169 acknowledged writes survive
 - **Directory entries.** A new file is lost if the *folder* is not fsynced as
   well. SQLite does that when it first syncs a new journal or `-wal` file, and
   the database file is in the same folder. That is from reading its source
-  (3.55.0, `unixSync`); LazyFS does not document whether it models this, so no
-  test shows it for a brand-new database.
-- **Torn and reordered writes.** `clear-cache` drops unsynced data cleanly.
-  LazyFS can also tear individual writes (`torn-op`, `torn-seq`); those
-  faults are not injected yet.
-- **Crash during open.** In the power-loss runs no writer was cut before its
-  first acknowledged write, so a power cut during open or the first migration
-  was not exercised (the process-crash test does cover it).
+  (3.55.0, `unixSync`). LazyFS creates and deletes files at once (read in its
+  source, 0.3.1), so no test shows it, not even the ones that create a database.
+- **Every way to tear.** One write or one sequence is torn per power cut, in one
+  file, in halves or quarters. LazyFS sees a write that crosses a 4 KiB boundary
+  as two. Several files torn at once, or a disk that damages data next to
+  the write, are not simulated.
+- **Several processes while opening.** The power is cut while one process opens
+  the database, not while several create or upgrade it together.
 - **macOS and Windows** power loss. LazyFS is Linux only.
 - **Other engine calls.** Sleeps (but see `test_sleep_crash.py` for kills), retries, cancellation, parallel branches,
   queues and timeouts of waits are not part of the crash workload. They commit through the same writer, and
@@ -96,6 +129,15 @@ cargo test -p belaydb-crashtest --test power_loss -- --ignored --test-threads=1
 Each run prints its seed. The seed fixes how long each writer runs before
 the cut; exactly which instruction the cut lands on depends on the OS
 scheduler, so a seed narrows a failure down but cannot replay it exactly.
+
+The tests for opening and for torn writes mount LazyFS themselves and only need
+its executable. The cuts while opening are the same every time; the torn writes
+during work have a seed (`TORN_SEED`, `TORN_ITERATIONS`).
+
+```text
+LAZYFS_BIN=.../lazyfs/build/lazyfs cargo test -p belaydb-crashtest \
+--test power_loss_open --test power_loss_torn -- --include-ignored
+```
 
 ## Other ways to lose data
 

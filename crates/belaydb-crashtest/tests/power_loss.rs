@@ -23,9 +23,10 @@
 //!   database is damaged rather than merely behind: NORMAL may lose the last
 //!   commits (assumption A2), never corrupt the file.
 //!
-//! Not covered: power cuts while the writer is still running (it is killed
-//! first), torn or reordered writes, and the engine calls that `crash_loop.rs`
-//! lists as not covered.
+//! Not covered here: power cuts while the database is opened
+//! (`power_loss_open.rs`), torn or reordered writes and cuts while the writer
+//! is still running (`power_loss_torn.rs`), and the engine calls that
+//! `crash_loop.rs` lists as not covered.
 //!
 //! Limits (stated in spec/guarantees.md, assumption A1): LazyFS models a disk
 //! that honours fsync. Disks and VMs that lie about fsync are out of scope.

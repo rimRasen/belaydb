@@ -10,6 +10,9 @@ use belaydb_core::{EngineResult, Payload, RandomSource, SplitMix64, WorkflowId};
 /// Registered name of every run the writer starts.
 pub const WORKFLOW_NAME: &str = "crash";
 
+/// How many runs `first-open` starts right after opening: `w1` and so on.
+pub const FIRST_RUNS: u64 = 3;
+
 /// Encoding tag of every payload the writer stores.
 pub const ENCODING: &str = "raw";
 

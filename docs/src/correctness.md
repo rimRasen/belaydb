@@ -18,7 +18,7 @@ they exist.
 
 | | Promise | Strongest evidence | Not shown |
 |---|---|---|---|
-| G1 | A started run survives | Kills and power cuts: `g1_g3_g5_g7_g9_g13_g17_acknowledged_calls_survive_power_loss` | Power cuts on macOS and Windows; disks that lie about fsync |
+| G1 | A started run survives | Kills and power cuts: `g1_g3_g5_g7_g9_g13_g17_acknowledged_calls_survive_power_loss`; also at every point of opening a file: `g1_g3_a_power_cut_at_any_point_of_opening_loses_nothing` | Power cuts on macOS and Windows; disks that lie about fsync |
 | G2 | One run per ID | Four connections race for the same 100 IDs: `g2_only_one_of_several_racing_starts_wins` | |
 | G3 | A saved step never runs again | Kills and power cuts, as G1; the simulator: `g3_g6_g7_g8_g10_hold_across_seeds` | As G1 |
 | G4 | An unsaved step may run again, with the same key | Kills of Python workers: `test_g3_g4_g5_crash_recovery_real_processes` | That the service you call honours the key |
@@ -52,8 +52,10 @@ test.
 | Programs with changed code (G15) | 50,000 random programs | 0 |
 | Schedules (G16) | 3,000 random schedules | 0 |
 | Power cuts, 0.2.0 ([run 51134125152](https://github.com/rimRasen/belaydb/actions/runs/51134125152)) | 100 cuts, 25,074 confirmed calls checked | 0 |
+| Power cuts while opening, 0.3.0 and later ([run 52280810254](https://github.com/rimRasen/belaydb/actions/runs/52280810254)) | 467 cuts: every write and fsync of creating or upgrading a file | 0 |
+| Torn writes, 0.3.0 and later (same run) | 1,643 while opening, 56 during work | 0 |
 
-All rows but the last are one nightly run of 2026-12-23 ([run 51303884882](https://github.com/rimRasen/belaydb/actions/runs/51303884882)),
+All rows but the last three are one nightly run of 2026-12-23 ([run 51303884882](https://github.com/rimRasen/belaydb/actions/runs/51303884882)),
 on the code after 0.2.0. Such a run starts every night, with other seeds. Transaction
 steps are in the kills and the power cuts, but not in the simulators.
 
@@ -98,8 +100,8 @@ Python part above it.
 - **An independent review.** Code and tests come from the same authors, so a wrong
   idea can be in both.
 - **Use over months** by other people, on other people's machines.
-- **Real power cuts.** They are simulated, on Linux only, and writes are dropped whole,
-  never torn in half.
+- **Real power cuts.** They are simulated, on Linux only. Torn writes are simulated
+  too, but only simple ones: one write or one sequence per cut.
 - **Bugs in SQLite,** in the operating system or in the disk. We rely on them.
 - **Undetected damage.** SQLite has no checksums: a flipped bit inside a saved result
   can come back as another value.

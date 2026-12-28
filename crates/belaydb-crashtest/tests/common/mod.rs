@@ -14,7 +14,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 mod families;
+pub mod lazyfs;
 mod loops;
+pub mod opening;
 
 use belaydb_core::{Engine, EngineConfig, Outcome, SystemClock, WorkflowStatus};
 use belaydb_crashtest::{
@@ -41,7 +43,7 @@ pub enum Sync {
 }
 
 impl Sync {
-    fn as_env(self) -> &'static str {
+    pub fn as_env(self) -> &'static str {
         match self {
             Sync::Full => "full",
             Sync::Normal => "normal",
@@ -212,8 +214,25 @@ pub fn is_resumed(ack: Ack, first_run: u64) -> bool {
 }
 
 /// Spawn the writer, let it run `run_ms`, kill it, return what it
-/// acknowledged.
+/// acknowledged. A writer that ended before that hit an error, which is a
+/// failure in its own right.
 pub fn run_once(db: &Path, first_run: u64, run_ms: u64, sync: Sync) -> Result<Vec<Ack>, String> {
+    match run_until_killed(db, first_run, run_ms, sync)? {
+        (acks, None) => Ok(acks),
+        (_, Some(early)) => Err(format!(
+            "crash-writer exited on its own before the kill: {early}"
+        )),
+    }
+}
+
+/// Like [`run_once`], but a writer that ended on its own is no error: its
+/// status and stderr come with the calls it had acknowledged by then.
+pub fn run_until_killed(
+    db: &Path,
+    first_run: u64,
+    run_ms: u64,
+    sync: Sync,
+) -> Result<(Vec<Ack>, Option<String>), String> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_crash-writer"))
         .arg(db)
         .arg(first_run.to_string())
@@ -235,20 +254,23 @@ pub fn run_once(db: &Path, first_run: u64, run_ms: u64, sync: Sync) -> Result<Ve
         s
     });
 
-    sleep_ms(run_ms);
-
-    // The writer only ever stops by being killed; if it already exited, it
-    // hit an error, and that is a failure in its own right.
-    let early_exit = child.try_wait().map_err(|e| format!("try_wait: {e}"))?;
+    // Look every few milliseconds, so that a writer whose file system is gone
+    // doesn't cost the whole time.
+    let mut early_exit = None;
+    for left in (0..=run_ms).rev().step_by(5) {
+        early_exit = child.try_wait().map_err(|e| format!("try_wait: {e}"))?;
+        if early_exit.is_some() {
+            break;
+        }
+        sleep_ms(left.min(5));
+    }
     kill(&mut child)?;
     let acks = join(out_reader)??;
     let stderr_text = join(err_reader)?;
-    if let Some(status) = early_exit {
-        return Err(format!(
-            "crash-writer exited on its own ({status}) before the kill: {stderr_text}"
-        ));
-    }
-    Ok(acks)
+    Ok((
+        acks,
+        early_exit.map(|status| format!("{status}: {stderr_text}")),
+    ))
 }
 
 pub fn kill(child: &mut Child) -> Result<(), String> {
