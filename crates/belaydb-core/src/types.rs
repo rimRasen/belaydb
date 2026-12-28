@@ -415,17 +415,29 @@ pub struct RetryingStep {
     pub failed_at_ms: u64,
 }
 
-/// A step that waits for a message or for another run.
+/// A step that waits for a message, for another run, or for its next look.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WaitingStep {
     /// Where in the run it was called.
     pub pos: StepPos,
     /// Step name.
     pub name: String,
-    /// When it gives up, or when a sleep is over, ms since epoch. `None`: never.
+    /// When it gives up, when a sleep is over, or when a step that said "not
+    /// yet" is due, ms since epoch. `None`: never.
     pub deadline_ms: Option<u64>,
     /// It sleeps: it waits for nothing but the deadline.
     pub is_sleep: bool,
+    /// Set if it said "not yet" ([`crate::Engine::postpone_step`]).
+    pub not_yet: Option<NotYetSoFar>,
+}
+
+/// How long a step has been saying "not yet".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotYetSoFar {
+    /// Executions so far, including any that failed.
+    pub attempts: u32,
+    /// When it said so for the first time, ms since epoch.
+    pub since_ms: u64,
 }
 
 /// Everything stored about one run, read in one snapshot.
@@ -439,7 +451,7 @@ pub struct RunDetails {
     pub steps: Vec<StepRecord>,
     /// Steps waiting for a retry, ordered by position.
     pub retrying: Vec<RetryingStep>,
-    /// Steps waiting for a message or another run, ordered by position.
+    /// Steps waiting for a message, another run or a time, ordered by position.
     pub waiting: Vec<WaitingStep>,
     /// Messages nobody has taken yet: topic and count, ordered by topic.
     pub unread: Vec<(String, u64)>,
@@ -605,6 +617,23 @@ pub enum FailOutcome {
     /// The retry budget is spent. The error is now the step's recorded
     /// outcome (`Outcome::Err`) and the workflow continues with it.
     GaveUp {
+        /// Total executions of the step.
+        attempts: u32,
+    },
+}
+
+/// Result of [`crate::Engine::postpone_step`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PostponeOutcome {
+    /// The step may be executed again from `until_ms` on. The caller still
+    /// holds the lease; [`crate::Engine::park`] gives it back.
+    Postponed {
+        /// Wall-clock time, ms since the Unix epoch.
+        until_ms: u64,
+    },
+    /// Its time is over. The error is now the step's recorded outcome
+    /// ([`Outcome::Err`]) and the workflow continues with it.
+    TimedOut {
         /// Total executions of the step.
         attempts: u32,
     },

@@ -21,6 +21,7 @@ await belaydb.sleep_async(seconds: float) -> None # in an async workflow
 - In an async workflow, a sleep suspends the run only when no other branch can
   go on (section 7).
 - A scheduled retry suspends the run in the same way, but at once.
+- A step that says "not yet" (section 21) suspends it like a sleep.
 - Workflow code must not catch `BaseException` broadly (bare `except:`);
   doing so breaks suspension. This is documented, not enforced.
 
@@ -88,7 +89,8 @@ app.run_worker(
 | `run_diverged` (followed by `run_failed`) | WARNING | `error` |
 | `run_given_up` (recovery limit reached) | ERROR | `workflow_id`, `workflow` |
 | `step_retry` | INFO | `step`, `step_name`, `error_type`, `failures`, `wake_at_ms` |
-| `step_failed` (no retries left) | INFO | `step`, `step_name`, `error_type`, `failures` |
+| `step_not_yet` (section 21) | DEBUG | `step`, `step_name`, `wake_at_ms` |
+| `step_failed` (no retries left, or "not yet" for too long) | INFO | `step`, `step_name`, `error_type`, `failures` |
 | `lease_lost` | INFO | |
 | `runs_pruned` (section 16) | INFO | `runs` |
 | `prune_failed` | WARNING | `error` |

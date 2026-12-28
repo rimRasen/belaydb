@@ -51,3 +51,5 @@ The third row is the important one. A branch that looks every minute would other
 - **A workflow function** `wait_until(step, every=60)`: it would need the same engine support and could not take the delay from the answer.
 - **Suspending the run inside the engine call**, as a retry does: see the third row above.
 - **A text for people in `NotYet`**, shown by `belaydb show`: useful, but it is a payload, with the rules for those. Can be added later.
+
+*Checked*: the second simulator predicts every answer; Python workers are killed while their steps say "not yet"; 34 bugs planted one at a time (13 engine, 13 Python, 8 TypeScript) are all noticed, four of them only after new tests. Numbers in `docs/src/correctness-engine.md` and `docs/src/correctness-sdks.md`. Not tested: power loss of its own.

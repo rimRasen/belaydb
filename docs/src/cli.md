@@ -35,7 +35,7 @@ Every command takes `--json`.
 |---|---|
 | `ready` | Waiting for a worker |
 | `running` | A worker holds a valid lease on it |
-| `sleeping` | Waiting for a deadline: a durable sleep or the delay before a retry |
+| `sleeping` | Waiting for a deadline: a durable sleep, the delay before a retry, or the next try of a step that said "not yet" |
 | `waiting` | Waiting for a message or for another run, possibly with a deadline |
 | `completed`, `failed`, `cancelled` | Finished |
 

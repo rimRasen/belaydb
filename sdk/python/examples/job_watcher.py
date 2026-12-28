@@ -8,7 +8,7 @@ You get a desktop notification when all jobs are green, when one really failed, 
 when a run waits for an approval; that one is yours to give, on GitHub. Close it, restart the computer,
 start it again: it goes on where it was.
 
-Needs `pip install belaydb` and GitHub's `gh`, logged in. What it changes on
+Needs belaydb after 0.3.0 (`belaydb.NotYet`) and GitHub's `gh`, logged in. What it changes on
 GitHub is only that: it restarts jobs that GitHub dropped.
 
     python -m belaydb list ~/job_watcher.db         what is being watched
@@ -25,7 +25,8 @@ from pathlib import Path
 import belaydb
 
 LOOK_EVERY = 60  # seconds
-LOOKS = 3 * 24 * 60  # three days for each round of waiting
+WAIT = 3 * 24 * 60 * 60  # three days for each round of waiting
+OFFLINE = 24 * 60  # failed looks in a row, one a minute: a day without network
 MAX_RESTARTS = 50
 SOUND = {"success", "skipped", "neutral"}
 
@@ -74,12 +75,8 @@ def notify(title: str, text: str) -> None:
         pass  # the line in the terminal has to do
 
 
-class StillRunning(Exception):
-    """Nothing to decide yet. The step is retried a minute later."""
-
-
 def judge(runs: list[dict], jobs: dict[int, list[dict]], holds: dict, restarted: list, asked: list) -> dict:
-    """What the jobs of a commit add up to. Raises StillRunning."""
+    """What the jobs of a commit add up to. Raises NotYet while they are running."""
     failed, cancelled, dropped, approvals, asks, busy = [], [], [], [], [], not runs
     for run in runs:
         attempt = [run["id"], run["run_attempt"]]
@@ -120,7 +117,7 @@ def judge(runs: list[dict], jobs: dict[int, list[dict]], holds: dict, restarted:
     if dropped:
         return {"state": "dropped", "jobs": dropped}
     if busy:
-        raise StillRunning
+        raise belaydb.NotYet(LOOK_EVERY, timeout=WAIT)
     # Last, because whoever cancelled it knows. It must not end the watch of the other runs.
     return {"state": "cancelled" if cancelled else "green", "jobs": cancelled}
 
@@ -128,10 +125,10 @@ def judge(runs: list[dict], jobs: dict[int, list[dict]], holds: dict, restarted:
 def make_app(db: str | Path, **options) -> belaydb.App:
     app = belaydb.App(db, **options)
 
-    # One step that is retried, not a loop that sleeps: a loop would save a
+    # One step that says "not yet", not a loop that sleeps: a loop would save a
     # step for every look and read thousands of them again after each restart.
-    # A failed look, because the network is down, is retried the same way.
-    @app.step(name="look", retry=belaydb.Retry(LOOKS, initial_backoff=LOOK_EVERY, max_backoff=LOOK_EVERY))
+    # The retries are only for looks that fail, because the network is down.
+    @app.step(name="look", retry=belaydb.Retry(OFFLINE, initial_backoff=LOOK_EVERY, max_backoff=LOOK_EVERY))
     def look(repo: str, commit: str, restarted: list, asked: list) -> dict:
         runs = pages(f"repos/{repo}/actions/runs?head_sha={commit}", "workflow_runs")
         jobs = {r["id"]: pages(f"repos/{repo}/actions/runs/{r['id']}/jobs", "jobs") for r in runs}

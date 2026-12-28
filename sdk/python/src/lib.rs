@@ -15,10 +15,11 @@ use std::time::Duration;
 
 use belaydb_core::{
     ChildStart, Clock, Engine as CoreEngine, EngineConfig, EngineError, FailOutcome,
-    Lease as CoreLease, ManualClock as CoreManualClock, Outcome, ParkOutcome, Payload, PruneFilter,
-    QueueLimits, RateLimit, RetryPolicy, RunRef, Schedule, SendOutcome, SleepOutcome, SplitMix64,
-    StartOutcome, StepCall, StepPos, StepTransaction, SystemClock, WaitOutcome, WorkerId,
-    WorkflowId, WorkflowInfo, WorkflowStatus, step_idempotency_key,
+    Lease as CoreLease, ManualClock as CoreManualClock, Outcome, ParkOutcome, Payload,
+    PostponeOutcome, PruneFilter, QueueLimits, RateLimit, RetryPolicy, RunRef, Schedule,
+    SendOutcome, SleepOutcome, SplitMix64, StartOutcome, StepCall, StepPos, StepTransaction,
+    SystemClock, WaitOutcome, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus,
+    step_idempotency_key,
 };
 use belaydb_storage::rusqlite::types::Value;
 use belaydb_storage::{
@@ -851,6 +852,57 @@ impl Engine {
             } => ("retry".to_owned(), failures, Some(wake_at_ms)),
             FailOutcome::GaveUp { attempts } => ("gave_up".to_owned(), attempts, None),
         })
+    }
+
+    /// The step says "not yet" (G18). (True, until_ms): it is executed again
+    /// from then on, and the lease is kept. (False, attempts): it said so
+    /// longer than `timeout_ms`, and `error` is now its outcome.
+    #[allow(clippy::too_many_arguments)] // mirrors the Python call signature
+    #[pyo3(signature = (lease, index, name, delay_ms, timeout_ms, error, encoding,
+                        branch = "", fingerprint = None))]
+    fn postpone_step(
+        &self,
+        py: Python<'_>,
+        lease: &Lease,
+        index: u32,
+        name: &str,
+        delay_ms: u64,
+        timeout_ms: Option<u64>,
+        error: &[u8],
+        encoding: &str,
+        branch: &str,
+        fingerprint: Option<&[u8]>,
+    ) -> PyResult<(bool, u64)> {
+        let engine = self.open()?;
+        let at = pos(branch, index)?;
+        let error = payload(error, encoding)?;
+        let out = py
+            .detach(|| {
+                let call = StepCall::new(name, fingerprint);
+                let limit = timeout_ms.map(|t| (ms(t), error));
+                engine.postpone_step(&lease.inner, at, call, ms(delay_ms), limit)
+            })
+            .map_err(|e| engine_err(py, e))?;
+        Ok(match out {
+            PostponeOutcome::Postponed { until_ms } => (true, until_ms),
+            PostponeOutcome::TimedOut { attempts } => (false, u64::from(attempts)),
+        })
+    }
+
+    /// Until when a step that said "not yet" must not be executed (ms), or
+    /// None if it may be now.
+    #[pyo3(signature = (lease, index, branch = ""))]
+    fn postponed_until(
+        &self,
+        py: Python<'_>,
+        lease: &Lease,
+        index: u32,
+        branch: &str,
+    ) -> PyResult<Option<u64>> {
+        let engine = self.open()?;
+        let at = pos(branch, index)?;
+        py.detach(|| engine.postponed_until(&lease.inner, at))
+            .map_err(|e| engine_err(py, e))
     }
 
     fn complete(

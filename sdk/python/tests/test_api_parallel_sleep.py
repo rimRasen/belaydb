@@ -55,7 +55,7 @@ def test_sleep_does_not_interrupt_a_step_beside_it(app, clock):
     @app.step()
     async def slow():
         executed.append(1)
-        await asyncio.sleep(1.3)  # longer than _IDLE_SECONDS in _waits.py
+        await asyncio.sleep(1.3)  # longer than _IDLE_SECONDS in _parking.py
         return "slow"
 
     @app.workflow()

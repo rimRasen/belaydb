@@ -221,3 +221,30 @@ test("telemetry must be the API", (t) => {
   assert.throws(() => new belaydb.App(path, { telemetry: true as never }), /OpenTelemetry API/);
   assert.ok(!existsSync(path));
 });
+
+test("a step that says not yet is no error", async (t) => {
+  const { app, clock, drain } = fixture(t, { telemetry: otel });
+  let looks = 0;
+  const say = (): void => {
+    if (++looks % 2 === 1) throw new belaydb.NotYet(1000);
+  };
+  const look = app.step("look", say);
+  const lookTx = app.transactionStep("look tx", say);
+  await app.start(app.workflow("looks", async () => {
+    await look();
+    await lookTx();
+  }), []);
+  for (let i = 0; i < 3; i++) {
+    await drain();
+    clock.advanceMs(1000);
+  }
+  const steps = spans().filter((s) => s.name.startsWith("step look"));
+  assert.deepEqual(
+    steps.map((s) => [s.name, s.attributes["belaydb.outcome"]]),
+    [["step look", "not_yet"], ["step look", "ok"], ["step look tx", "not_yet"], ["step look tx", "ok"]],
+  );
+  for (const step of steps) {
+    assert.equal(step.attributes["error.type"], undefined);
+    assert.notEqual(step.status.code, otel.SpanStatusCode.ERROR);
+  }
+});

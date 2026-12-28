@@ -30,6 +30,7 @@ from belaydb._log import JsonLogFormatter
 from belaydb._native import ManualClock, sqlite_version, version
 from belaydb._patches import patched, patched_async
 from belaydb._runtime import (
+    NotYet,
     Retry,
     continue_as_new,
     current_workflow_id,
@@ -64,6 +65,7 @@ __all__ = [
     "NotFoundError",
     "NotInStepError",
     "NotInWorkflowError",
+    "NotYet",
     "PayloadTooLargeError",
     "Retry",
     "ScheduleInfo",

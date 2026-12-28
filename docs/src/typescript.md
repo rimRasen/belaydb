@@ -93,6 +93,24 @@ Python. The names here:
 | `belaydb.start_child(flow, 1)` | `await startChild(flow, [1])` |
 | `app.queue("q", max_running=5)` | `await app.queue("q", { maxRunning: 5 })` |
 
+## Waiting for something outside
+
+A step that has nothing to return yet says so, and is executed again later:
+
+```ts
+const waitForBuild = app.step("waitForBuild", async (build: string) => {
+  const state = await askTheServer(build);
+  // Asked again in a minute, for up to three days.
+  if (state === "running") throw new NotYet(60_000, { timeoutMs: 3 * 24 * 3_600_000 });
+  return state;
+});
+```
+
+This is no failure and uses up no retries, and the history doesn't grow. After
+three days the step fails with a `StepError` whose `errorType` is
+`"WaitTimeoutError"`. [More about it](python.md#waiting-for-something-outside), in
+the Python guide.
+
 ## Your own tables
 
 `app.transactionStep` commits your SQL and the step's result together, so it

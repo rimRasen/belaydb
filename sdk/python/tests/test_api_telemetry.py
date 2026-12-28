@@ -162,6 +162,37 @@ def test_replays_suspensions_and_errors(tmp_path, clock, otel, spans):
     assert "unique-run-id" not in str(runs) + str(steps)
 
 
+def test_a_step_that_says_not_yet_is_no_error(tmp_path, clock, spans):
+    looks = []
+
+    def say():
+        looks.append(1)
+        if len(looks) % 2 == 1:
+            raise belaydb.NotYet(1)
+
+    with belaydb.App(tmp_path / "t.db", clock=clock, telemetry=True) as app:
+        look = app.step(name="look")(say)
+        look_tx = app.transaction_step(name="look tx")(lambda t: say())
+
+        @app.workflow(name="looks")
+        def flow():
+            look()
+            look_tx()
+
+        app.start(flow)
+        for _ in range(3):
+            drain(app)
+            clock.advance(1)
+    steps = [s for s in spans() if s.name.startswith("step look")]
+    assert [(s.name, s.attributes["belaydb.outcome"]) for s in steps] == [
+        ("step look", "not_yet"),
+        ("step look", "ok"),
+        ("step look tx", "not_yet"),
+        ("step look tx", "ok"),
+    ]
+    assert all("error.type" not in s.attributes and s.status.is_ok for s in steps)
+
+
 def test_every_kind_of_step_reports_its_error(tmp_path, spans):
     with belaydb.App(tmp_path / "t.db", telemetry=True) as app:
         once = belaydb.Retry(max_attempts=1)

@@ -36,7 +36,8 @@ Both are called with parentheses (`@app.workflow()`), always.
   2. otherwise runs the function; on return, records the JSON-encoded result
      and returns it **as decoded from JSON** (so the first run and a replay
      see the same value, e.g. tuples become lists);
-  3. on an exception (any `Exception` subclass): reports the failure. If the
+  3. on `belaydb.NotYet`: executes it again later (section 21);
+  4. on any other exception (any `Exception` subclass): reports the failure. If the
      retry policy allows another attempt, the run is suspended (section 5)
      and the call does not return. If not, the failure is recorded and
      `belaydb.StepError` is raised into the workflow (also on replay).
@@ -49,7 +50,8 @@ Both are called with parentheses (`@app.workflow()`), always.
      does not catch fails the run with error type `"StepError"`.
 - **Retry.** `belaydb.Retry(max_attempts: int = 3, initial_backoff: float =
   1.0, max_backoff: float = 60.0)`, seconds. `max_attempts` counts all
-  executions, so `1` means no retry. Default when `retry` is omitted: no retry
+  executions that fail in a row, so `1` means no retry. A "not yet" (section 21)
+  starts the count again. Default when `retry` is omitted: no retry
   (`max_attempts=1`). Invalid values raise `ValueError` at construction.
   Delays follow the engine: exponential, capped, with equal jitter.
 - **Timeout** (`timeout=` seconds) is supported on `async def` steps only. It

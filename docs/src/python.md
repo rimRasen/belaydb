@@ -245,29 +245,40 @@ an async step from a sync workflow, raises `TypeError`.
 
 ## Waiting for something outside
 
+> `NotYet` is new and not released yet: it comes after 0.3.0.
+
 To wait until a build is over or a file arrives, don't write a loop of a step and
 a sleep. Every round would be saved, and all of them are read again whenever the
-run goes on. Let **one step** fail until it's time, and let belaydb retry it:
+run goes on. Let **one step** say "not yet":
 
 ```python
-class NotYet(Exception):
-    pass
-
-@app.step(retry=belaydb.Retry(3 * 24 * 60, initial_backoff=60, max_backoff=60))
+@app.step(retry=belaydb.Retry(max_attempts=5))
 def wait_for_build(build: str) -> str:
     state = ask_the_server(build)
     if state == "running":
-        raise NotYet  # asked again in a minute, for up to three days
+        # Asked again in a minute, for up to three days.
+        raise belaydb.NotYet(60, timeout=3 * 24 * 3600)
     return state
 ```
+
+"Not yet" is not a failure. It uses up none of the five tries, which are left for a
+server that doesn't answer, and it isn't an error in the log. After three days
+the step fails with a `StepError` whose `error_type` is `"WaitTimeoutError"`.
+Without `timeout` it asks for ever.
+
+Only the number of tries and two times are saved meanwhile. The run uses no worker
+between two tries, and in async workflows other branches go on. `belaydb show`
+says how often the step has asked, and since when.
+
+Up to 0.3.0, let the step raise an error of your own and retry it:
+`retry=belaydb.Retry(3 * 24 * 60, initial_backoff=60, max_backoff=60)`.
 
 If a workflow really has to loop for months, `belaydb.continue_as_new` (new in
 0.3.0) starts it over with an empty history: see
 [Workflows that run for months](long-running.md).
 
-Only a counter is saved meanwhile, and the run uses no worker between two attempts.
 [`job_watcher.py`](https://github.com/rimRasen/belaydb/blob/main/sdk/python/examples/job_watcher.py)
-is a complete program that works like this: it watches the GitHub jobs of a commit.
+is a complete program that waits like this: it watches the GitHub jobs of a commit.
 
 ## Testing with a manual clock
 

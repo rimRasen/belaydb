@@ -3,8 +3,9 @@ import { NotInStepError, SqlError, StepError, failureOf, translate } from "./err
 import { fingerprint } from "./fingerprint.ts";
 import { toJson } from "./json.ts";
 import { type Core, type Recorded, type StepRef, type Transaction as NativeTransaction, native, translated } from "./native.ts";
-import { type Branch, type Operation, type Position, type Run, never, scope } from "./run.ts";
+import { type Branch, type Position, type Run, never, scope } from "./run.ts";
 import { type SqlParams, type SqlResult, bindings, sqlResult } from "./sql.ts";
+import type { Recording } from "./telemetry.ts";
 
 /** When a failed step is tried again. */
 export interface Retry {
@@ -86,6 +87,23 @@ export function checkName(kind: string, name: unknown): string {
   return text;
 }
 
+/** Throw it in a step that has nothing to return yet: the step is executed again
+ * after `afterMs`. It is no failure and uses up no retries (API.md 18). */
+export class NotYet extends Error {
+  readonly afterMs: number;
+  readonly timeoutMs: number | undefined;
+
+  /** `timeoutMs`: how long the step may go on saying so, counted from the first
+   * time; then it fails. */
+  constructor(afterMs: number, options: { timeoutMs?: number } = {}) {
+    super(`not yet; try again in ${afterMs} ms`);
+    this.name = "NotYet";
+    this.afterMs = checkMs("afterMs", afterMs);
+    const { timeoutMs } = options;
+    this.timeoutMs = timeoutMs === undefined ? undefined : checkMs("timeoutMs", timeoutMs);
+  }
+}
+
 // ---------------------------------------------------------------------------
 
 /** What code outside a workflow, or inside a step, gets: a plain call. */
@@ -100,9 +118,9 @@ export function callStep<A extends unknown[], R>(
 ): Promise<Awaited<R>> {
   const current = scope.getStore();
   if (!current || current.step) return plain(fn, args);
-  return recorded(def, current.branch, args, async (run, step, op) => {
-    void op;
+  return recorded(def, current.branch, args, async (run, step) => {
     const outcome = await execute(def, current.branch, step, fn, args);
+    if ("error" in outcome && outcome.error instanceof NotYet) return outcome.error;
     if ("error" in outcome) throw await reportFailure(run, def, step, outcome.error);
     // Not JSON: thrown into the workflow, and nothing is recorded.
     const data = toJson(outcome.value, `the result of step ${JSON.stringify(def.name)}`);
@@ -111,12 +129,14 @@ export function callStep<A extends unknown[], R>(
   });
 }
 
-/** An operation that returns the recorded result, or calls `perform` for it. */
+/** An operation that returns the recorded result, or calls `perform` for it.
+ * If that returns a NotYet, `perform` is called again later. Usually the run is
+ * suspended meanwhile, and a replay goes on from there. */
 function recorded<R>(
   def: StepDef,
   branch: Branch,
   args: unknown[],
-  perform: (run: Run, step: StepRef, op: Operation) => Promise<string>,
+  perform: (run: Run, step: StepRef) => Promise<string | NotYet>,
 ): Promise<R> {
   const { run } = branch;
   return branch.operation(`step ${JSON.stringify(def.name)}`, async (op) => {
@@ -125,11 +145,20 @@ function recorded<R>(
     const step = stepRef(branch.next(), def.name, def.checkArgs ? fingerprint(args) : undefined);
     const found = await run.call((engine) => engine.lookupStep(run.lease, step));
     if (found) return stepValue(run, def.name, found) as R;
-    if (run.stopping) {
-      op.block(); // start nothing new; the run is handed back
-      return never<R>();
+    for (;;) {
+      // Not before its time, if it has said "not yet" (G18).
+      await op.until(step, true, async () => {
+        const until = await run.call((engine) => engine.postponedUntil(run.lease, step));
+        return until === null ? true : null;
+      });
+      if (run.stopping) {
+        op.block(); // start nothing new; the run is handed back
+        return never<R>();
+      }
+      const done = await perform(run, step);
+      if (!(done instanceof NotYet)) return JSON.parse(done) as R;
+      await reportNotYet(run, def, step, done);
     }
-    return JSON.parse(await perform(run, step, op)) as R;
   });
 }
 
@@ -192,12 +221,47 @@ async function execute<A extends unknown[], R>(
     recording.ended("ok");
     return { value };
   } catch (error) {
-    recording.ended("error", failureOf(error).type);
+    noteEnd(recording, error);
     return { error };
   } finally {
     recording.end();
     clearTimeout(timer);
   }
+}
+
+function noteEnd(recording: Recording, error: unknown): void {
+  if (error instanceof NotYet) recording.ended("not_yet");
+  else recording.ended("error", failureOf(error).type);
+}
+
+/** Store that the step is to be executed again later. Throws a StepError if it
+ * has been saying so for too long. */
+async function reportNotYet(run: Run, def: StepDef, step: StepRef, says: NotYet): Promise<void> {
+  const { afterMs, timeoutMs } = says;
+  const failure = {
+    type: "WaitTimeoutError",
+    message: timeoutMs === undefined ? "" : `the step still said "not yet" after ${timeoutMs} ms`,
+  };
+  const { untilMs, attempts } = await run.call((engine) =>
+    engine.postponeStep(run.lease, step, afterMs, JSON.stringify(failure), timeoutMs),
+  );
+  const place = step.branch ? `${step.branch}/${step.index}` : String(step.index);
+  const text = `step ${place} (${def.name}) of run ${run.lease.workflowId} says not yet`;
+  const common = { step: place, stepName: def.name };
+  if (attempts === undefined) {
+    const wakeAtMs = untilMs;
+    run.emit({ level: "debug", event: "step_not_yet", message: text, ...common, wakeAtMs });
+    return;
+  }
+  run.emit({
+    level: "info",
+    event: "step_failed",
+    message: `${text}; its time is over after ${attempts} tries`,
+    ...common,
+    errorType: failure.type,
+    failures: attempts,
+  });
+  throw new StepError(def.name, failure.type, failure.message, attempts, { cause: says });
 }
 
 /** Report a failed try. Never settles if the step will be tried again. */
@@ -313,7 +377,7 @@ export function callTransactionStep<A extends unknown[], R>(
         result = { value: recording.within(() => scope.run(inStep, () => fn(open, ...args))) };
       } catch (e) {
         error = e;
-        recording.ended("error", failureOf(e).type);
+        noteEnd(recording, e);
       }
       if (run.dead) return await never<string>();
       if (result) {
@@ -343,6 +407,7 @@ export function callTransactionStep<A extends unknown[], R>(
       tx.rollback();
       recording.end();
     }
+    if (error instanceof NotYet) return error;
     throw await reportFailure(run, def, step, error);
   });
 }

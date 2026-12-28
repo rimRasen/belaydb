@@ -23,8 +23,9 @@ pub use engine::{
 pub use error::{EngineError, EngineResult};
 pub use rng::{RandomSource, SplitMix64};
 pub use types::{
-    Claimed, FailOutcome, Lease, MAX_FINGERPRINT_LEN, MAX_ID_LEN, Outcome, ParkOutcome, Payload,
-    RetryPolicy, RetryingStep, RunDetails, RunFilter, RunRef, RunState, Schedule, ScheduleInfo,
-    SendOutcome, SleepOutcome, StartOutcome, StepCall, StepPos, StepRecord, WaitOutcome,
-    WaitingStep, WorkerId, WorkflowId, WorkflowInfo, WorkflowStatus, step_idempotency_key,
+    Claimed, FailOutcome, Lease, MAX_FINGERPRINT_LEN, MAX_ID_LEN, NotYetSoFar, Outcome,
+    ParkOutcome, Payload, PostponeOutcome, RetryPolicy, RetryingStep, RunDetails, RunFilter,
+    RunRef, RunState, Schedule, ScheduleInfo, SendOutcome, SleepOutcome, StartOutcome, StepCall,
+    StepPos, StepRecord, WaitOutcome, WaitingStep, WorkerId, WorkflowId, WorkflowInfo,
+    WorkflowStatus, step_idempotency_key,
 };

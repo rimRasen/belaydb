@@ -579,18 +579,20 @@ fn write_details(out: &mut dyn Write, run: &RunDetails, payloads: bool) -> io::R
         ]
     });
     let waiting = run.waiting.iter().map(|s| {
-        let (state, until) = if s.is_sleep {
-            ("sleeping", "until")
-        } else {
-            ("waiting", "at most until")
+        let (state, until) = match s.not_yet {
+            Some(_) => ("not yet", "again at"),
+            None if s.is_sleep => ("sleeping", "until"),
+            None => ("waiting", "at most until"),
         };
         let until = s.deadline_ms.map(|at| format!("{until} {}", utc(at)));
         vec![
             s.pos.to_string(),
             s.name.clone(),
             state.to_owned(),
-            String::new(),
-            String::new(),
+            s.not_yet.map_or(String::new(), |n| n.attempts.to_string()),
+            // When it began to say so; its last look is not known.
+            s.not_yet
+                .map_or(String::new(), |n| format!("since {}", utc(n.since_ms))),
             until.unwrap_or_default(),
         ]
     });
@@ -735,6 +737,10 @@ fn details_json(run: &RunDetails, payloads: bool) -> Value {
                 "name": s.name,
                 "deadline_ms": s.deadline_ms,
                 "is_sleep": s.is_sleep,
+                "not_yet": s.not_yet.map(|n| json!({
+                    "attempts": n.attempts,
+                    "since_ms": n.since_ms,
+                })),
             })
         })
         .collect();

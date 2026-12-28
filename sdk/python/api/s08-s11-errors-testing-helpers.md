@@ -19,7 +19,7 @@ All public errors derive from `belaydb.BelayError(Exception)`.
 | `WorkflowCancelledError` | `handle.result()` of a cancelled run |
 | `NotFailedError` | `handle.retry()` of a run that is not failed |
 | `PayloadTooLargeError` | Input, step result or workflow result over `max_payload_bytes` |
-| `StepError` | Inside a workflow: a step failed for good; `.step_name`, `.error_type`, `.message`, `.attempts` |
+| `StepError` | Inside a workflow: a step failed for good; `.step_name`, `.error_type`, `.message`, `.attempts` (all executions) |
 | `DivergenceError` | Replay called a different step than the history has, or fewer |
 | `NotInWorkflowError` | `sleep`, or a function of sections 12, 13 and 18, outside a workflow |
 | `NotInStepError` | `idempotency_key()` outside a step |
@@ -27,6 +27,8 @@ All public errors derive from `belaydb.BelayError(Exception)`.
 
 `.error_type` of a `WorkflowFailedError` can also be `"RecoveryLimitError"`
 (section 2, `max_recoveries`); there is no exception class of that name.
+
+`NotYet` (section 21) is not in the list: it is no error.
 
 Warning categories, both `UserWarning`s: `DurabilityWarning` (section 2) and
 `InputMismatchWarning` (section 4).
