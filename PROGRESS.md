@@ -10,9 +10,8 @@ What to do next. Finished work moves to `progress/` (M0 to M5 and the 2026-12-21
 The owner said on 2026-12-22: keep working through the milestones, and fix any bug on the way. Releases need their word.
 1. **Launch posts** (PLAN §12): drafts are in `drafts/` (ignored by Git, only on this machine). The owner posts them, after using belaydb for a while with `job_watcher.py`.
 2. On this machine TypeScript 7 fails under a path over 260 characters: copy `sdk/typescript` to a short path.
-3. **M3 follow-ups:** torn-write faults; power cut during open.
-4. **`belaydb doctor`** (assumption A1, D120): hints about disks that lie about fsync. Decide first what it can honestly claim.
-5. **Small engine follow-up (D124):** name filter on `claim`.
+3. **`belaydb doctor`** (assumption A1, D120): hints about disks that lie about fsync. Decide first what it can honestly claim.
+4. **Small engine follow-up (D124):** name filter on `claim`.
 
 ## To investigate
 - **"disk I/O error", once (2026-12-24, Windows, under load):** the test of G17 with kills got it when it opened the file with Python's own `sqlite3` (3.50.4) after all belaydb processes had ended. Not reproduced in 18 repetitions and 609 other databases with 1,218 kills, all of them intact. The cause is unknown; a virus scanner that holds the log for a moment would fit. If it comes back, print `sqlite_errorname`.
