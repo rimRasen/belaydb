@@ -1,6 +1,6 @@
 name: Power loss
 
-# Simulated power loss on LazyFS (crates/belaydb-crashtest/tests/power_loss.rs).
+# Simulated power loss on LazyFS (crates/belaydb-crashtest/tests/power_loss*.rs).
 # LazyFS keeps writes in its own cache until fsync; "lazyfs::clear-cache"
 # drops everything unsynced, which is what a disk holds after a power cut.
 
@@ -42,6 +42,7 @@ jobs:
             echo "LAZYFS_FIFO=$RUNNER_TEMP/faults.fifo"
             echo "LAZYFS_FIFO_COMPLETED=$RUNNER_TEMP/faults_completed.fifo"
             echo "LAZYFS_LOG=$RUNNER_TEMP/lazyfs.log"
+            echo "LAZYFS_BIN=$RUNNER_TEMP/lazyfs-src/lazyfs/build/lazyfs"
           } >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -65,7 +66,7 @@ jobs:
 
       # Build before mounting so the build itself never touches LazyFS.
       - name: Build tests
-        run: cargo test -p belaydb-crashtest --test power_loss --no-run
+        run: cargo test -p belaydb-crashtest --test 'power_loss*' --no-run
 
       - name: Mount LazyFS
         run: |
@@ -117,6 +118,18 @@ jobs:
           cargo test -p belaydb-crashtest --test power_loss --
           --ignored --exact g1_g3_g5_g7_g9_g13_g17_acknowledged_calls_survive_power_loss
           --test-threads=1 --nocapture
+
+      # These mount a LazyFS of their own for every power cut (LAZYFS_BIN), and
+      # contain their negative controls.
+      - name: G1/G3 with a power cut at every point of opening a database
+        run: >
+          cargo test -p belaydb-crashtest --test power_loss_open --
+          --include-ignored --test-threads=1 --nocapture
+
+      - name: G1/G3/G5/G7/G9/G13/G17 with torn writes
+        run: >
+          cargo test -p belaydb-crashtest --test power_loss_torn --
+          --include-ignored --test-threads=1 --nocapture
 
       - name: Unmount LazyFS
         if: always()

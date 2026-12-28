@@ -201,8 +201,3 @@ starts with `belaydb_`, which all new engine tables must.
 user's SQL `Sql`, `TransactionTooLong`, `TransactionOver`, `InsideTransaction`. Only `Busy` is reported as retryable
 (`is_retryable()`). SQLite "busy" and "locked" errors are both mapped to
 `Busy`.
-
-## Not done yet
-
-- Torn-write faults and a power cut during open; see the
-  [correctness report](correctness.md).
