@@ -11,7 +11,7 @@ All notable changes, by release. Versions follow [Semantic Versioning](https://s
 - Rust crates: `Engine::postpone_step` and `postponed_until`; `WaitingStep` has `not_yet`.
 - **When you upgrade:** the database gets format 13, which 0.3.0 can't read.
 
-## [0.3.0] - 2026-12-24
+## [0.3.0] - 2026-12-29
 
 - Changing workflow code while runs are unfinished: `if belaydb.patched("name"):` (Python; `patched_async` in async workflows) and `await patched("name")` (TypeScript). Runs that were already past that point keep the old code, all others take the new. `belaydb show` lists the changes that a run took. See [Changing workflow code](https://github.com/rimRasen/belaydb/blob/v0.3.0/docs/src/changing-code.md).
 - Schedules: `app.schedule("weekly", "0 8 * * MON", workflow, timezone="Europe/Berlin")` starts a workflow by the calendar, one run per planned time with any number of workers. Also `app.unschedule`, `app.schedules`, and the commands `belaydb schedules` and `unschedule`. See [Schedules](https://github.com/rimRasen/belaydb/blob/v0.3.0/docs/src/schedules.md).
