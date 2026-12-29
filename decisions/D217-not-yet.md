@@ -53,3 +53,5 @@ The third row is the important one. A branch that looks every minute would other
 - **A text for people in `NotYet`**, shown by `belaydb show`: useful, but it is a payload, with the rules for those. Can be added later.
 
 *Checked*: the second simulator predicts every answer; Python workers are killed while their steps say "not yet"; 34 bugs planted one at a time (13 engine, 13 Python, 8 TypeScript) are all noticed, four of them only after new tests. Numbers in `docs/src/correctness-engine.md` and `docs/src/correctness-sdks.md`. Not tested: power loss of its own.
+
+**D218. After a release, `main` gets the day of publication in the changelog (2026-12-29).** The tag `v0.3.0` has the planned day, 2026-12-24, in its `CHANGELOG.md`; the release came out on 2026-12-29. Rejected: a new commit with the right date before the tag, because every check, the dry run and the nightly run would have had to pass again for one line, while GitHub was short of Macs.
